@@ -2,6 +2,8 @@
 //! Hold one immutable snapshot so key releases match their presses.
 mod client;
 mod host;
+#[cfg(feature = "updates")]
+pub mod package;
 pub use host::KEYS as BUNDLED_KEYS;
 
 pub fn bundled_client() -> Vec<(u32, u8)> {
@@ -22,7 +24,7 @@ mod managed {
     use std::{collections::BTreeMap, sync::LazyLock};
     use streaming_updates::{Module, Result, selected};
     type Host = Vec<(u8, u16, u16)>;
-    type Client = BTreeMap<u32, u8>;
+    pub(super) type Client = BTreeMap<u32, u8>;
     fn host_map(bytes: &[u8]) -> Result<Host> {
         let rows: Host = serde_json::from_slice(bytes)?;
         if rows.is_empty()
@@ -41,7 +43,7 @@ mod managed {
         }
         Ok(rows)
     }
-    fn client_map(bytes: &[u8]) -> Result<Client> {
+    pub(super) fn client_map(bytes: &[u8]) -> Result<Client> {
         let rows: Vec<(u32, u8)> = serde_json::from_slice(bytes)?;
         let map: Client = rows.iter().copied().collect();
         if map.is_empty()
@@ -84,7 +86,7 @@ mod managed {
         LazyLock::new(|| load(&HOST, host_map).unwrap_or_else(|| host::KEYS.to_vec()));
     pub fn vk(s: u32) -> Option<u8> {
         static MAP: LazyLock<Option<Client>> = LazyLock::new(|| load(&CLIENT, client_map));
-        match &*MAP {
+        match super::package::map().or_else(|| MAP.as_ref()) {
             Some(m) => m.get(&s).copied(),
             None => client::vk(s),
         }

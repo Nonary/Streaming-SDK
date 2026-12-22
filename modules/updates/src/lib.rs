@@ -27,6 +27,9 @@ pub struct Module<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
+    // A legacy map-only pin must never gain permission to supply executable code.
+    #[serde(default)]
+    native: bool,
     repository: String,
     key: String,
 }
@@ -51,6 +54,7 @@ struct State {
     current: Option<Signed>,
     previous: Option<Signed>,
 }
+#[derive(Clone)]
 pub struct Installed {
     pub version: Version,
     pub path: PathBuf,
@@ -96,10 +100,31 @@ impl Store {
         }
         let mut sources: BTreeMap<String, Source> =
             serde_json::from_slice(&read(File::open(&path)?, 65536)?)?;
-        Ok(sources.remove(m.id).map(|source| Self {
-            root: path.with_extension("installed").join(m.id).join(m.target),
-            source,
-        }))
+        if m.id == "client.decode"
+            && m.contract == "ml-ffmpeg/1"
+            && std::env::var_os("STREAMING_MODULAR_CLIENT").is_some()
+        {
+            return Ok(None);
+        }
+        let Some(source) = sources.remove(m.id) else {
+            return Ok(None);
+        };
+        if matches!(m.id, "host.input" | "client.input") && (m.target != "any") != source.native {
+            return Ok(None);
+        }
+        if m.id == "host.encode"
+            && m.contract == "vibe-ffmpeg/1"
+            && std::env::var_os("STREAMING_MODULAR_HOST").is_some()
+        {
+            return Ok(None);
+        }
+        let mut root = path.with_extension("installed").join(m.id).join(m.target);
+        // Private ABI builds may reuse a logical ID previously used for a
+        // portable bridge. Keep rollback and replay protection per baseline.
+        if m.contract.starts_with("distribution/2/") {
+            root.push(hex::encode(Sha256::digest(m.contract.as_bytes())));
+        }
+        Ok(Some(Self { root, source }))
     }
     fn fetch(&self, name: &str, limit: usize) -> Result<Vec<u8>> {
         let base = &self.source.repository;
@@ -276,5 +301,34 @@ pub fn library_format(bytes: &[u8]) -> Result<()> {
         Ok(())
     } else {
         Err("invalid library format".into())
+    }
+}
+
+/// Resolve a pin without contacting its repository.
+pub fn configured(module: &Module) -> Result<bool> {
+    Ok(Store::open(module)?.is_some())
+}
+
+impl Installed {
+    /// Extract a verified package member to an immutable, digest-named path.
+    pub fn member(&self, bytes: &[u8]) -> Result<Installed> {
+        library_format(bytes)?;
+        let path = self.path.with_file_name(format!(
+            "member-{}.{}",
+            hex::encode(Sha256::digest(bytes)),
+            std::env::consts::DLL_EXTENSION
+        ));
+        if !File::open(&path)
+            .ok()
+            .and_then(|f| read(f, bytes.len()).ok())
+            .is_some_and(|v| v == bytes)
+        {
+            atomic(&path, bytes)?;
+        }
+        Ok(Installed {
+            version: self.version.clone(),
+            path,
+            bytes: bytes.to_vec(),
+        })
     }
 }

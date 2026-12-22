@@ -87,7 +87,7 @@ fn main() -> Result<()> {
     }
     let lock = File::open(root.join("components.json"))?;
     lock.lock()?;
-    for component in components {
+    for component in &components {
         let file = Path::new(&component.file);
         if file.file_name() != Some(file.as_os_str())
             || file.extension().and_then(|v| v.to_str()) != Some(env::consts::DLL_EXTENSION)
@@ -97,6 +97,12 @@ fn main() -> Result<()> {
         component.prepare(root)?;
     }
     let mut cmd = Command::new(root.join("streaming-runtime"));
+    if components.iter().any(|c| c.id == "host.encode") {
+        cmd.env("STREAMING_MODULAR_HOST", "1");
+    }
+    if components.iter().any(|c| c.id == "client.decode") {
+        cmd.env("STREAMING_MODULAR_CLIENT", "1");
+    }
     cmd.args(args);
     #[cfg(unix)]
     {

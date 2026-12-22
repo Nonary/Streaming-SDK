@@ -1,4 +1,4 @@
-//! Built-in encoder adapters for the optional NVIDIA TrueHDR runtime.
+//! Built-in encoder adapters for NVIDIA TrueHDR and Windows Auto HDR.
 //! Capture and output policy remain with the host and codec providers.
 
 use vibeshine_sdk::encoder::RtxHdrSettings;
@@ -10,7 +10,20 @@ pub mod linux;
 mod windows;
 
 #[cfg(target_os = "windows")]
-pub use self::windows::{Outcome, TrueHdr};
+pub use self::windows::{Outcome, TrueHdr, WindowsHdr};
+
+/// Choose once per D3D11 session. Enabling an effect is a separate host decision.
+pub fn use_auto_hdr(nvidia: bool, request_auto: bool) -> bool {
+    request_auto || !nvidia
+}
+
+#[test]
+fn windows_hdr_selection() {
+    assert!(!use_auto_hdr(true, false));
+    assert!(use_auto_hdr(true, true));
+    assert!(use_auto_hdr(false, false));
+    assert!(use_auto_hdr(false, true));
+}
 
 /// Overlay controls translated to the pinned Windows TrueHDR shim ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

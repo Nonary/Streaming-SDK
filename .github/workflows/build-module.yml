@@ -11,8 +11,8 @@ on:
           - host.input
           - client.decode
           - host.encode
-          - core.vrr
-          - core.video-repair.fsr3
+          - client.vrr
+          - client.frame-repair
 permissions:
   contents: read
 jobs:
@@ -26,22 +26,25 @@ jobs:
           persist-credentials: false
       - if: inputs.module == 'host.encode' || inputs.module == 'client.decode'
         run: sudo apt-get update && sudo apt-get install -y libavcodec-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev
-      - if: startsWith(inputs.module, 'core.')
+      - if: inputs.module == 'client.vrr' || inputs.module == 'client.frame-repair'
         run: sudo apt-get update && sudo apt-get install -y libavutil-dev libsdl2-dev libgl-dev
       - working-directory: modules
         run: |
           mkdir dist
           case "$MODULE" in
             client.input|host.input)
-              cargo run --locked -p streaming-input --features updates --example input-map -- export "$MODULE" > "dist/$MODULE.json" ;;
+              cargo run --locked -p streaming-input --features updates --example input-map -- export "$MODULE" > "dist/$MODULE.json"
+              if [[ "$MODULE" == client.input ]]; then
+                python3 pack-input.py dist/client.input.bin --keys dist/client.input.json
+              fi ;;
             client.decode|host.encode)
               bash build-codecs.sh "$MODULE" dist ;;
-            core.vrr|core.video-repair.fsr3)
+            client.vrr|client.frame-repair)
               source=client/core-vrr
-              if [[ "$MODULE" != core.vrr ]]; then source=client/core-repair; fi
+              if [[ "$MODULE" != client.vrr ]]; then source=client/core-repair; fi
               cmake -S "$source" -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
               cmake --build build --parallel 2
-              cp "build/$MODULE.so" dist/ ;;
+              cp build/core.*.so dist/ ;;
             *) exit 2 ;;
           esac
       - uses: actions/upload-artifact@v4

@@ -1,0 +1,18 @@
+[package]
+name = "streaming-redirection"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+client = ["dep:streaming-updates", "dep:serde", "dep:serde_json"]
+host = ["dep:vibeshine-desktop-clipboard"]
+
+[dependencies]
+streaming-updates = { path = "../updates", optional = true }
+vibeshine-desktop-clipboard = { path = "../host/desktop-clipboard", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[lints]
+workspace = true

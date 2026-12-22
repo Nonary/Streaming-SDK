@@ -18,7 +18,7 @@ def check(root, tsuki, host, clip, artifacts):
     plugins = root / "core-plugins"
     plugins.mkdir()
     names = ("client.input", "host.input", "host.encode", "client.decode",
-             "core.vrr", "core.video-repair.fsr3")
+             "client.vrr", "client.frame-repair")
     key = root / "test.key"
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
     der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "der"])
@@ -85,15 +85,15 @@ def check(root, tsuki, host, clip, artifacts):
     exercise("host.encode", host, "encode-check", root/"state.sqlite", "--synthetic",
              "--codec", "h264", "--output", root/"frame.h264")
     exercise("client.decode", client, "video-fixture", clip)
-    for name, folder, binding in [("core.vrr", "core-vrr", "video-pacing.json"),
-                                  ("core.video-repair.fsr3", "core-repair", "video-repair.json")]:
+    for name, folder, binding in [("client.vrr", "core-vrr", "video-pacing.json"),
+                                  ("client.frame-repair", "core-repair", "video-repair.json")]:
         shutil.copy2(modules/"client"/folder/binding, plugins/binding)
         meta = json.loads((plugins/binding).read_text())
-        artifact = artifacts/folder/(name+".so")
+        artifact = artifacts/folder/(meta["id"]+".so")
         shutil.copy2(artifact, plugins)
         publish(root/name, key, artifact, name, meta["contract"], target, "2.0.0")
         command(name, "update")
-        exercise(name, client, "plugins", "check-pacing" if name == "core.vrr" else "check-media")
+        exercise(name, client, "plugins", "check-pacing" if name == "client.vrr" else "check-media")
     assert before == [hashlib.sha256(path.read_bytes()).digest() for path in (host, client)]
     print("Both executable hashes unchanged")
 

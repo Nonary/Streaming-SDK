@@ -675,6 +675,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-redirection"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "streaming-updates",
+ "vibeshine-desktop-clipboard",
+]
+
+[[package]]
 name = "streaming-updates"
 version = "0.1.0"
 dependencies = [
@@ -823,6 +833,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vibeshine-sdk",
+ "vibeshine-virtual-screen",
  "windows",
 ]
 
@@ -837,6 +848,7 @@ dependencies = [
  "rustix",
  "streaming-layers",
  "streaming-updates",
+ "vibeshine-encode-pyrowave",
  "vibeshine-encode-truehdr",
  "vibeshine-sdk",
  "windows",
@@ -858,6 +870,7 @@ dependencies = [
 name = "vibeshine-encode-truehdr"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libloading",
  "vibeshine-sdk",
  "windows",

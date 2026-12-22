@@ -1,6 +1,9 @@
 //! Session-owned Virtual Screen management. Capture consumes the verified
 //! output separately. The engine has no stream enforcement capability.
 
+#[cfg(all(feature = "capture", target_os = "linux"))]
+pub use vibeshine_virtual_screen as capture;
+
 use serde::Deserialize;
 use vibeshine_sdk::settings::{Component, Field, FieldKind, Schema};
 

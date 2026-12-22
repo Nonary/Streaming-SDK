@@ -51,6 +51,82 @@ pub enum Outcome {
     Fallback(&'static str),
 }
 
+unsafe extern "C" {
+    fn streaming_auto_open(device: *mut c_void) -> *mut c_void;
+    fn streaming_auto_close(handle: *mut c_void);
+    fn streaming_auto_convert(
+        handle: *mut c_void,
+        source: *mut c_void,
+        peak: i32,
+        output: *mut *mut c_void,
+    ) -> i32;
+}
+
+pub struct WindowsHdr {
+    nvidia: Option<TrueHdr>,
+    auto: Option<NonZeroUsize>,
+    failed: bool,
+}
+
+impl WindowsHdr {
+    pub fn for_adapter(nvidia: bool) -> Self {
+        let requested = std::env::var("STREAMING_HDR_PROVIDER").as_deref() == Ok("auto-hdr");
+        Self {
+            nvidia: (!super::use_auto_hdr(nvidia, requested)).then(TrueHdr::new),
+            auto: None,
+            failed: false,
+        }
+    }
+
+    pub fn prepare(
+        &mut self,
+        device: &ID3D11Device5,
+        source: &ID3D11Texture2D,
+        tuning: Parameters,
+    ) -> Outcome {
+        if let Some(model) = &mut self.nvidia {
+            return model.prepare(device, source, tuning);
+        }
+        if self.auto.is_none() && !self.failed {
+            // SAFETY: the initializer retains its own reference to this device.
+            self.auto = NonZeroUsize::new(unsafe { streaming_auto_open(device.as_raw()) } as usize);
+            self.failed = self.auto.is_none();
+        }
+        let Some(handle) = self.auto else {
+            return Outcome::Fallback("Windows Auto HDR could not initialize");
+        };
+        let mut output = std::ptr::null_mut();
+        // SAFETY: the handle belongs to this session, source stays live for the
+        // call and the converter transfers one COM reference on success.
+        match unsafe {
+            streaming_auto_convert(
+                handle.get() as *mut _,
+                source.as_raw(),
+                tuning.peak_brightness,
+                &mut output,
+            )
+        } {
+            0 => Outcome::Fallback("Windows Auto HDR is initializing"),
+            1 if !output.is_null() => {
+                // SAFETY: the converter returned an owned ID3D11Texture2D.
+                Outcome::Ready(unsafe { ID3D11Texture2D::from_raw(output) })
+            }
+            _ => {
+                Outcome::Fallback("Windows Auto HDR transform unavailable for this device or frame")
+            }
+        }
+    }
+}
+
+impl Drop for WindowsHdr {
+    fn drop(&mut self) {
+        if let Some(handle) = self.auto.take() {
+            // SAFETY: uniquely owned handle from streaming_auto_open.
+            unsafe { streaming_auto_close(handle.get() as *mut _) };
+        }
+    }
+}
+
 pub struct TrueHdr {
     state: State,
     device: Option<ID3D11Device>,

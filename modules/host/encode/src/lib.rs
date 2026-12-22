@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "windows")]
 pub mod amf;
+#[cfg(feature = "pyrowave")]
+pub use vibeshine_encode_pyrowave as pyrowave;
 #[cfg(target_os = "windows")]
 mod amf_gate;
 #[cfg(any(

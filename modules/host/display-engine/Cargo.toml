@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+capture = ["dep:vibeshine-virtual-screen"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 vibeshine-sdk = { workspace = true, features = ["json"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+vibeshine-virtual-screen = { path = "../virtual-screen", optional = true }
 rustix = { version = "1.1", features = ["fs", "net", "process"] }
 serde_json = "1"
 

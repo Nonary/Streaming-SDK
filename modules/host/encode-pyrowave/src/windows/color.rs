@@ -33,7 +33,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     time::{Duration, Instant},
 };
-use vibeshine_encode_truehdr::{Outcome, TrueHdr, WindowsTuning};
+use vibeshine_encode_truehdr::{Outcome, WindowsHdr, WindowsTuning};
 use vibeshine_sdk::{
     encoder::{
         BitDepth, Chroma, EncoderConfig, EncoderError, EncoderErrorKind, NativeFormat, NativeFrame,
@@ -166,7 +166,7 @@ impl Completion {
 }
 
 struct Rtx {
-    feature: Option<TrueHdr>,
+    feature: Option<WindowsHdr>,
     disabled_reason: Option<&'static str>,
     outcome: crate::hdr_outcome::HdrOutcome,
 }
@@ -178,8 +178,8 @@ impl Rtx {
         }
         // SAFETY: capture already resolved this exact DXGI adapter.
         let feature = unsafe { input.capture_device.adapter.GetDesc() }
-            .is_ok_and(|desc| desc.VendorId == 0x10de)
-            .then(TrueHdr::new);
+            .ok()
+            .map(|desc| WindowsHdr::for_adapter(desc.VendorId == 0x10de));
         Some(Self {
             feature,
             disabled_reason: None,
@@ -214,7 +214,7 @@ impl Rtx {
             (_, Some(reason)) => Outcome::Fallback(reason),
             (Some(feature), None) => feature.prepare(device, source, tuning.parameters),
             (None, None) => {
-                Outcome::Fallback("The selected capture adapter did not expose NVIDIA RTX HDR")
+                Outcome::Fallback("The selected capture adapter could not be identified")
             }
         };
         let reason = match outcome {

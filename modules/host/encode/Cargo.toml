@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+pyrowave = ["dep:vibeshine-encode-pyrowave"]
 updates = ["dep:streaming-updates", "ffmpeg"]
 default = ["ffmpeg", "native-nvenc"]
 ffmpeg = [
@@ -19,6 +20,7 @@ software-av1 = ["ffmpeg"]
 native-nvenc = ["dep:libc", "dep:libloading", "dep:rustix", "dep:vibeshine-encode-truehdr"]
 
 [dependencies]
+vibeshine-encode-pyrowave = { path = "../encode-pyrowave", optional = true }
 streaming-updates = { path = "../../updates", optional = true }
 vibeshine-sdk = { workspace = true }
 libloading = { version = "0.8.9", optional = true }

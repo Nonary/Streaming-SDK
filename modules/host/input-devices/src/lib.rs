@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "linux")]
 use std::io;
 
+#[cfg(target_os = "linux")]
 use vibeshine_sdk::logging::Logger;
 #[cfg(target_os = "linux")]
 use vibeshine_sdk::logging::{FailureAction, Warning};

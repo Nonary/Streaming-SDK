@@ -11,41 +11,46 @@ Select just the crates you use. This example assumes an SDK checkout at `sdk/` b
 streaming-input = { path = "sdk/modules/input", features = ["updates"] }
 streaming-updates = { path = "sdk/modules/updates" }
 streaming-decode = { path = "sdk/modules/decode" }
-vibeshine-encode = { path = "sdk/modules/host/encode", features = ["updates"] }
+vibeshine-encode = { path = "sdk/modules/host/encode", features = ["pyrowave"] }
+vibeshine-display-engine = { path = "sdk/modules/host/display-engine", features = ["capture"] }
+streaming-redirection = { path = "sdk/modules/redirection", features = ["client"] }
 ```
 
 For a client, call `streaming_input::vk(scancode)`. For a host, iterate `streaming_input::KEYS`. Leave off the input crate's `updates` feature for a dependency-free built-in map. The [input-map example](input/examples/input-map.rs) is a standalone consumer including its update commands. Call `streaming_updates::command` only with an app-approved module descriptor. A custom module specifies its own ID, contract, target, bundled version, size limit and validator. Read the verified bytes or file path with `streaming_updates::selected` when creating the provider. Keep that provider alive for the entire session.
 
-### Independently downloadable artifacts
+## Release units
 
-| App | Module ID | Contract | Update boundary |
-| --- | --- | --- | --- |
-| Tsuki | `client.input` | `sdl-vk/1` | Complete JSON table of SDL scancode and virtual key pairs |
-| Amaterasu | `host.input` | `vk-hid-evdev/1` | Complete JSON table of virtual key, HID usage and evdev code triples |
-| Tsuki | `client.decode` | `ml-ffmpeg/1` | Linux FFmpeg decoder, including VA-API |
-| Amaterasu | `host.encode` | `vibe-ffmpeg/1` | Linux FFmpeg C bridge, including compatible GPU operations |
-| Tsuki | `core.vrr` | `video-pacing/1` | Bundled Linux or Windows pacing library |
-| Tsuki | `core.video-repair.fsr3` | `video-repair/1` | Bundled Linux or Windows repair library |
+The table describes the modular Linux distribution. Each ID has one signing pin, version and rollback history. Providers can remain separate source crates. Run `modules list` on the installed executable for its exact ID, signing contract, target and bundled version.
 
-The FFmpeg libraries implement C calls used by the Rust adapters. Keep struct layouts, capabilities and system dependencies compatible. `host.encode` replaces the FFmpeg bridge alone. `host.encoder` below replaces the Rust encoding provider, including native NVENC.
+| Release | Contents |
+| --- | --- |
+| `host.encode` | FFmpeg, platform encoders, PyroWave and HDR conversion. The Windows implementation includes NVIDIA TrueHDR and Windows Auto HDR. |
+| `host.input` | Keyboard mapping, packet decoding, controllers, DualSense and Linux uinput |
+| `host.display` | Display management and virtual-screen capture |
+| `host.redirection` | Desktop clipboard service with existing read and write grants |
+| `host.audio`, `host.apollo`, `host.remote-sessions`, `host.steam` | Independent host providers |
+| `client.decode` | FFmpeg and, when enabled, PyroWave decoding and Vulkan device ownership |
+| `client.render` | SDL HUD and PyroWave presentation when enabled. A regular build accepts an SDL or DXGI render provider. |
+| `client.input` | One package containing a keyboard map, desktop provider and SDL or Windows controller providers |
+| `client.audio` | One `audio-output/1` provider for both local Opus and stereo workers |
+| `client.redirection` | Clipboard paste limits. Both sides retain their existing authorization checks. USB/IP is not implemented. |
+| `client.vrr`, `client.frame-repair`, `client.transport` | VRR, frame repair and Common-C with ENet, each independently replaceable |
+
+### Migration
+
+Build the new package once. Replace previous pins for `host.encoder`, `host.pyrowave`, `host.truehdr` and the standalone FFmpeg bridge with a matching `host.encode` distribution feed. Replace `host.virtual-screen` and `host.display-engine` with `host.display`. Move clipboard, Steam and Apollo to `host.redirection`, `host.steam` and `host.apollo`. The transport update ID is now `client.transport`. Re-sign compatible VRR and repair payloads as `client.vrr` and `client.frame-repair`. Keep installed provider IDs, filenames, settings and grants unchanged. A renamed signed manifest needs a new signature.
+
+A data-only key for the old keyboard maps cannot authorize executable input updates. Replace the pin with a trusted native publisher and set `"native": true` on the input entry. The modular host needs this for `host.input`. The client still accepts a map-only source without that flag. Remove superseded per-provider pins after migration. A packaged custom binding retains its own identity. Legacy Tsuki commands remain available for existing bindings.
 
 ### Tsuki provider updates
 
 Run `moonlight-7 modules list` on the installed package. Each row gives the ID, contract, target and bundled version to use with `publish.py`. Every [provider slot](https://github.com/Nonary/Tsuki/blob/main/docs/core-plugins.md) supports versioned package bindings. This includes launcher resources, protocol data, session hooks, host and session providers, pacing, decode, rendering, filters, repair, video sources, drawing, controllers, desktop input, audio and data output. A binding that shares a library follows the library owner's update. A binding without a valid version needs a package revision first.
 
-For linked defaults such as `core.sdl-render` and `core.sdl-gamepad`, publish a [native provider](../client/include) implementing the listed C contract and exact ID. The original implementation stays in the executable for fallback. Install both GameStream host and session replacements before first activation. Thereafter update either independently while preserving their shared protocol. Use a Qt RCC for the launcher and JSON for client protocol data. Keep the existing settings schema and permissions. Use `plugins check-media` to verify the installed native tables.
+For a linked default in a regular build, publish a [native provider](../client/include) implementing the listed C contract and exact ID. The original implementation stays in the executable for fallback. Install both GameStream host and session replacements before first activation. Thereafter update either independently while preserving their shared protocol. Use a Qt RCC for the launcher and JSON for client protocol data. Keep the existing settings schema and permissions. Use `plugins check-media` to verify the installed native tables.
 
 ### Linux modular packages
 
-The modular build adds the following independently signed libraries. Ordinary Cargo builds retain static linking for these components.
-
-| Package | IDs |
-| --- | --- |
-| Amaterasu | `host.input-devices`, `host.audio`, `host.desktop-clipboard`, `host.remote-sessions`, `host.apollo-compat`, `host.steam-library` |
-| Amaterasu | `host.virtual-screen`, `host.display-engine`, `host.encoder`, `host.truehdr`, `host.pyrowave` |
-| Tsuki | `core.common-c` (Common-C and ENet together) |
-
-The [input device crate](host/input-devices) includes packet decoding, Linux controllers and uinput, and Windows desktop input. The host still checks session permissions and owns its driver integrations. The optional layer harness supports tests and service integration.
+Ordinary Cargo builds keep their load-time libraries linked. Their individual FFmpeg bridge and map contracts continue to work. A Linux distribution adds the combined host and client libraries listed above. Install CMake, Python 3, SDL2, OpenGL, FreeType, a C++ compiler and the normal codec dependencies. PyroWave builds require the client’s matching Moonlight Qt source checkout and qmake. Build a precompiled archive with `STREAMING_SHARED=1` for modular linking, or let the client build it from source. Set `M7_PYRO_LIB_DIR` to an empty string for a standard-only package.
 
 Start with a recursive app checkout, the app's usual native build dependencies and pinned sources, Rust, binutils, glibc and patchelf. From the app root, fetch dependencies once, then choose the matching build command. The output directory must be new. Package the whole directory alongside the app's ordinary assets and core plugins.
 
@@ -66,7 +71,7 @@ To ship a fix, keep the original package as the baseline, build the edited sourc
 
 ```sh
 python3 -B sdk/modules/distribution.py publish out/host out/input-feed /private/input.pem \
-  out/candidate/bundled/libvibeshine_input_devices.so host.input-devices 0.1.1
+  out/candidate/bundled/libvibeshine_input_devices.so host.input 0.1.1
 python3 -B sdk/modules/test-distribution.py out/host
 ```
 
@@ -79,6 +84,7 @@ Use a private directory controlled by the application or service account. Set `S
 ```json
 {
   "client.input": {
+    "native": true,
     "repository": "https://updates.example.org/client.input",
     "key": "<64 hex digits>"
   },
@@ -100,14 +106,18 @@ moonlight-7 modules rollback client.input
 vibeshine-core modules update host.encode
 ```
 
-Status shows the selected version for the next launch. Restart the host or start a new viewer process when convenient. Running sessions are never restarted by these commands. Verification repeats before use. Invalid local data falls back to bundled defaults. Rollback selects the previous verified version, then the bundled one. Network updates cannot reinstall a rolled-back release. Publish a higher version to roll forward. If native initialization fails, roll back before retrying. Keep old artifacts until no process uses them.
+Status shows the selected version for the next launch. Restart the host or start a new viewer process when convenient. Running sessions are never restarted by these commands. Verification repeats before use. Invalid local data falls back to bundled defaults. An unverifiable client redirection policy disables paste for that process. Rollback selects the previous verified version, then the bundled one. Network updates cannot reinstall a rolled-back release. Publish a higher version to roll forward. If native initialization fails, roll back before retrying. Keep old artifacts until no process uses them.
 
 ## Publish one module
 
-Run from this directory. The **Build a module** GitHub workflow produces individual Linux artifacts for signing. Alternatively, build just the implementation that changed locally.
+Run from this directory. For private distribution libraries use `distribution.py publish` above. The **Build a module** workflow builds unsigned input, VRR, repair and standalone bridge artifacts. For the shared audio output use a native `core.opus-sdl` provider with the `audio-output/1` table. The client sends decoded PCM to the output selected by either worker.
+
+For input, use `pack-input.py` with any combination of `--keys`, `--desktop` (`core.sdl-desktop`), `--controller` (`core.sdl-gamepad`) and Windows `--xinput` (`core.xinput`). Each release is a complete selection. Missing parts use the built-in implementation. Sign the result as `client.input` with the `client-input/1` contract and the target triple. For a data-only client redirection policy use `{"clipboard_max_bytes":65535}`, contract `redirection/1` and target `any`. Zero disables paste.
 
 ```sh
 cargo run --locked -p streaming-input --features updates --example input-map -- export client.input > client.input.json
+python3 pack-input.py client.input.bin --keys client.input.json
+# Separate bridge builds for ordinary clients and hosts
 bash build-codecs.sh host.encode out
 bash build-codecs.sh client.decode out
 cmake -S client/core-vrr -B out/core-vrr -DCMAKE_BUILD_TYPE=Release
@@ -119,8 +129,8 @@ cmake --build out/core-repair
 Use the target distribution's FFmpeg, GPU and SDL development libraries. Keep the release signing key outside the repository and release directory. Use a stable semantic version strictly higher than both the bundled version and the last release for that module. Pass `any` for input data and the application's Rust target triple for a native module.
 
 ```sh
-python3 publish.py out/feed/client.input /private/input.pem client.input.json client.input sdl-vk/1 any 0.1.1
-python3 publish.py out/feed/host.encode /private/encoder.pem out/host.encode.so host.encode vibe-ffmpeg/1 x86_64-unknown-linux-gnu 0.1.1
+python3 publish.py out/feed/client.input /private/input.pem client.input.bin client.input client-input/1 x86_64-unknown-linux-gnu 0.1.1
+python3 publish.py out/feed/client.vrr /private/vrr.pem out/core-vrr/core.vrr.so client.vrr video-pacing/1 x86_64-unknown-linux-gnu 2.0.0
 ```
 
 Publish the digest file before replacing `latest.json`. The signing tool uses OpenSSL Ed25519. The verifier checks the exact signed manifest, ID, contract, platform, size, stable version and digest before activation. A new ABI or new permissions require an app release.

@@ -13,17 +13,14 @@ from publish import publish
 
 HERE = Path(__file__).resolve().parent
 HOST = {
-    "host.apollo-compat": "apollo",
-    "host.remote-sessions": "remote_sessions",
-    "host.desktop-clipboard": "desktop_clipboard",
-    "host.input-devices": "input_devices",
-    "host.audio": "audio",
-    "host.display-engine": "display_engine",
-    "host.virtual-screen": "virtual_screen",
-    "host.steam-library": "steam_library",
-    "host.encoder": "encode",
-    "host.pyrowave": "encode_pyrowave",
-    "host.truehdr": "encode_truehdr",
+    "host.apollo": "vibeshine_apollo",
+    "host.remote-sessions": "vibeshine_remote_sessions",
+    "host.redirection": "streaming_redirection",
+    "host.input": "vibeshine_input_devices",
+    "host.audio": "vibeshine_audio",
+    "host.display": "vibeshine_display_engine",
+    "host.steam": "vibeshine_steam_library",
+    "host.encode": "vibeshine_encode",
 }
 
 
@@ -50,8 +47,8 @@ def stage_host(src, build, profile, cargo):
     sdk = staging / "sdk"
     # One shared SDK owns common dependency instances. Cargo rejects duplicate
     # copies of a dependency across Rust dylibs.
-    for manifest in [sdk/"host/Cargo.toml", *(sdk/"modules/host").glob("*/Cargo.toml")]:
-        if manifest.parent.name == "layers":
+    for manifest in [sdk/"host/Cargo.toml", sdk/"modules/redirection/Cargo.toml", *(sdk/"modules/host").glob("*/Cargo.toml")]:
+        if manifest.parent.name in {"layers", "desktop-clipboard", "encode-pyrowave", "encode-truehdr", "virtual-screen"}:
             continue
         with manifest.open("a") as f:
             f.write('\n[lib]\ncrate-type = ["dylib"]\n')
@@ -78,7 +75,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
                    cwd=staging, env=env, check=True)
     target = build.parent/"cargo"/profile
     return target/"vibeshine-core", {
-        key: target/f"libvibeshine_{stem}.so" for key, stem in HOST.items()
+        key: target/f"lib{stem}.so" for key, stem in HOST.items()
     }, [target/"libvibeshine_sdk.so", *Path(output("rustc", "--print", "target-libdir")).glob("libstd-*.so")]
 
 
@@ -96,7 +93,7 @@ def assemble(root, exe, providers, support, launcher):
     base = hashlib.sha256(output("rustc", "-vV").encode())
     for path in [backend, *support, *providers.values()]:
         base.update(bytes.fromhex(digest(path)))
-    contract = "distribution/1/" + base.hexdigest()
+    contract = "distribution/2/" + base.hexdigest()
     components = []
     for name, path in providers.items():
         shutil.copy2(path, root/"bundled"/path.name)
@@ -159,7 +156,7 @@ def main():
     sign = actions.add_parser("publish")
     for field in ("package", "directory", "key", "artifact"):
         sign.add_argument(field, type=Path)
-    sign.add_argument("module", choices=[*HOST, "core.common-c"])
+    sign.add_argument("module", choices=[*HOST, "client.transport", "client.decode", "client.render"])
     sign.add_argument("version")
     args = parser.parse_args()
     if args.action == "publish":
@@ -183,7 +180,15 @@ def main():
         subprocess.run([*cargo, "build", "--locked", "--offline", *flags, "-p", "moonlight-7",
                         "--bin", "moonlight-7", "--target-dir", target], cwd=source, env=env, check=True)
         assemble(args.package.resolve(), target/profile/"moonlight-7",
-                 {"core.common-c": Path(env["STREAMING_COMMON_LIBRARY"])}, [], launcher)
+                 {"client.transport": Path(env["STREAMING_COMMON_LIBRARY"]),
+                  "client.decode": target/profile/"libstreaming_decode.so",
+                  "client.render": target/profile/"libstreaming_render.so"}, [], launcher)
+        for folder in ("core-vrr", "core-repair"):
+            subprocess.run(["cmake", "-S", HERE/"client"/folder, "-B", build/folder,
+                            "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"], check=True)
+            subprocess.run(["cmake", "--build", build/folder, "--parallel", "4"], check=True)
+            subprocess.run(["cmake", "--install", build/folder, "--prefix", args.package.resolve()],
+                           check=True)
 
 
 if __name__ == "__main__":

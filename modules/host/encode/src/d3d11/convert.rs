@@ -9,7 +9,7 @@ use std::{
     slice, thread,
     time::{Duration, Instant},
 };
-use vibeshine_encode_truehdr::{Outcome, TrueHdr, WindowsTuning};
+use vibeshine_encode_truehdr::{Outcome, WindowsHdr, WindowsTuning};
 use vibeshine_sdk::{
     encoder::{
         ColorInfo, ColorRange, ColorSpace, ControlResult, EncoderConfig, EncoderError as Error,
@@ -30,8 +30,8 @@ use windows::{
 
 const SHADER: &str = include_str!("convert.hlsl");
 const QUERY_WARNING: Duration = Duration::from_millis(100);
-const NO_NVIDIA_RTX_HDR: &str =
-    "The selected encoder device has no compatible NVIDIA D3D11 RTX HDR route";
+const NO_HDR_DEVICE: &str =
+    "The selected encoder device has no compatible D3D11 HDR conversion route";
 const NEUTRAL_CONVERSION: &str = "The frame uses neutral SDR-to-PQ conversion.";
 const NEUTRAL_CONFIGURED_WHITE: &str =
     "The converter uses neutral SDR-to-PQ at the configured SDR white level.";
@@ -111,7 +111,7 @@ pub(crate) struct Converter {
 struct RtxProcessing {
     settings: RtxHdrSettings,
     device: Option<ID3D11Device5>,
-    feature: TrueHdr,
+    feature: WindowsHdr,
     last_fallback: Option<Decision>,
 }
 
@@ -124,10 +124,8 @@ impl RtxProcessing {
         });
         Self {
             settings,
-            device: nvidia
-                .then(|| device.cast::<ID3D11Device5>().ok())
-                .flatten(),
-            feature: TrueHdr::new(),
+            device: device.cast::<ID3D11Device5>().ok(),
+            feature: WindowsHdr::for_adapter(nvidia),
             last_fallback: None,
         }
     }
@@ -145,7 +143,7 @@ impl RtxProcessing {
             unsupported(reason).warning(
                 "encoder.convert",
                 FailureAction::Degrade,
-                "The D3D11 encoder could not use RTX HDR",
+                "The D3D11 encoder could not apply HDR enhancement",
                 outcome,
             ),
         );
@@ -155,7 +153,7 @@ impl RtxProcessing {
 
     fn source(&mut self, parent: &Source) -> std::result::Result<ID3D11Texture2D, &'static str> {
         let Some(device) = &self.device else {
-            return Err(NO_NVIDIA_RTX_HDR);
+            return Err(NO_HDR_DEVICE);
         };
         let tuning = WindowsTuning::from(self.settings);
         match self
@@ -484,7 +482,7 @@ impl Converter {
         if settings.enabled && self.rtx.device.is_none() {
             *decision = self
                 .rtx
-                .fallback(NO_NVIDIA_RTX_HDR, NEUTRAL_CONFIGURED_WHITE, logger);
+                .fallback(NO_HDR_DEVICE, NEUTRAL_CONFIGURED_WHITE, logger);
         } else {
             *decision = Decision::fulfilled();
         }
@@ -732,7 +730,7 @@ impl Converter {
                     Err(reason) => Some((reason, NEUTRAL_CONVERSION)),
                 }
             } else {
-                Some((NO_NVIDIA_RTX_HDR, NEUTRAL_CONFIGURED_WHITE))
+                Some((NO_HDR_DEVICE, NEUTRAL_CONFIGURED_WHITE))
             }
         } else {
             None
@@ -919,14 +917,14 @@ mod tests {
         let mut rtx = RtxProcessing {
             settings: RtxHdrSettings::default(),
             device: None,
-            feature: TrueHdr::new(),
+            feature: WindowsHdr::for_adapter(true),
             last_fallback: None,
         };
-        let fallback = rtx.fallback(NO_NVIDIA_RTX_HDR, NEUTRAL_CONFIGURED_WHITE, &logger);
+        let fallback = rtx.fallback(NO_HDR_DEVICE, NEUTRAL_CONFIGURED_WHITE, &logger);
         fallback.check_result(true).unwrap();
         assert_eq!(fallback.explanation(), logged.try_recv().ok().as_ref());
         assert_eq!(
-            rtx.fallback(NO_NVIDIA_RTX_HDR, NEUTRAL_CONFIGURED_WHITE, &logger),
+            rtx.fallback(NO_HDR_DEVICE, NEUTRAL_CONFIGURED_WHITE, &logger),
             fallback
         );
         assert!(logged.try_recv().is_err());

@@ -5,6 +5,9 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
 vibeshine-sdk = { workspace = true }
 

@@ -67,3 +67,10 @@ fixture.target = fixture
 fixture.depends = libm7pyro.a $$PWD/fixture.cpp
 fixture.commands = $(CXX) $(CXXFLAGS) $(INCPATH) $$PWD/fixture.cpp libm7pyro.a -lSDL2 -ldl -pthread -o fixture
 QMAKE_EXTRA_TARGETS += fixture
+
+# In modular builds the presentation unit links against the decoder's dispatch table.
+equals(STREAMING_SHARED, 1) {
+    DEFINES += VOLK_DEFAULT_VISIBILITY
+    QMAKE_CFLAGS -= -fvisibility=hidden
+    QMAKE_CXXFLAGS -= -fvisibility=hidden
+}
