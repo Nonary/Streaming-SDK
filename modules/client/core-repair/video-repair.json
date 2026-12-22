@@ -1,0 +1,10 @@
+{
+  "contract": "video-repair/1",
+  "id": "core.video-repair.fsr3",
+  "name": "FSR Frame Smoothing",
+  "version": "0.3.22",
+  "settings": [
+    {"key":"enabled","kind":"boolean","label":"Enable FSR Frame Smoothing","default":false,
+     "help":"Uses AMD FSR to smooth uneven frame timing. Linux uses Vulkan for PyroWave and OpenGL for other codecs. Windows uses scheduled VRR for full smoothing. Uses the VRR frame interval tolerance. Allow one extra frame of latency. Save and reconnect to apply."}
+  ]
+}

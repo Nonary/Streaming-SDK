@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 420" width="1200" height="420">
+  <!-- To export, run in this directory for each tile
+       rsvg-convert -i desktop -o desktop.png tiles.svg -->
+  <defs>
+    <linearGradient id="shade" x1=".2" y1="0" x2=".65" y2="1">
+      <stop stop-color="#111429" stop-opacity=".30"/>
+      <stop offset=".64" stop-color="#0c1023" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#090b18" stop-opacity=".98"/>
+    </linearGradient>
+    <g id="ground">
+      <path fill="currentColor" d="M0 0H300V420H0Z"/>
+      <path fill="url(#shade)" d="M0 0H300V420H0Z"/>
+      <g fill="none" stroke="currentColor" transform="translate(150 194)">
+        <circle r="113" stroke-opacity=".32"/>
+        <circle r="100" stroke-opacity=".16"/>
+        <path d="M125.83-61.37A140 50-26 0 1-125.83 61.37A140 50-26 0 1 125.83-61.37Z" stroke-opacity=".4"/>
+        <circle cx="101.6" cy="-49.5" r="4" fill="currentColor"/>
+      </g>
+      <circle cx="150" cy="194" r="86" fill="#0d1126"/>
+      <path fill="currentColor" d="M58 102l2.3 6.7L67 111l-6.7 2.3L58 120l-2.3-6.7L49 111l6.7-2.3z"/>
+      <circle cx="240" cy="274" r="2.5" fill="currentColor"/>
+    </g>
+  </defs>
+  <g id="desktop" color="#a5b0ff">
+    <use xlink:href="#ground"/>
+    <g stroke-linecap="round" stroke-linejoin="round" stroke-width="6" fill="none">
+      <rect x="94" y="150" width="112" height="76" rx="8" stroke="#fff"/>
+      <path d="M150 228v11m-22 2h44" stroke="#fff"/>
+      <path d="M110 207l25-25 17 16 22-23 16 17" stroke="currentColor"/>
+      <circle cx="128" cy="169" r="5" fill="currentColor"/>
+    </g>
+  </g>
+  <g id="virtual" color="#63dfd3" transform="translate(300 0)">
+    <use xlink:href="#ground"/>
+    <g fill="#0d1126" stroke-width="6" stroke-linejoin="round">
+      <rect x="96" y="144" width="89" height="65" rx="8" stroke="currentColor" stroke-dasharray="12 6"/>
+      <rect x="117" y="166" width="89" height="65" rx="8" stroke="#fff"/>
+      <path d="M161 183v31m-16-16h32" stroke="currentColor" stroke-linecap="round"/>
+    </g>
+  </g>
+  <g id="input" color="#f9b660" transform="translate(600 0)">
+    <use xlink:href="#ground"/>
+    <g fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="94" y="155" width="112" height="71" rx="9" stroke="#fff"/>
+      <path d="M111 173h2m16 0h2m16 0h2m16 0h2m16 0h2M111 190h2m16 0h2m16 0h2m-37 17h31" stroke="currentColor"/>
+      <path d="M158 185l46 21-18 6 12 18-10 7-12-18-11 15z" fill="#fff" stroke="#0d1126" stroke-width="9" paint-order="stroke"/>
+    </g>
+  </g>
+  <g id="terminate" color="#ff897f" transform="translate(900 0)">
+    <use xlink:href="#ground"/>
+    <circle cx="150" cy="194" r="52" fill="none" stroke="#fff" stroke-width="6"/>
+    <rect x="127" y="171" width="46" height="46" rx="6" fill="currentColor"/>
+  </g>
+</svg>
+

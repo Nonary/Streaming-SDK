@@ -1,0 +1,15 @@
+[
+  {
+    "kind": "group",
+    "children": [
+      {
+        "kind": "field",
+        "key": "card"
+      },
+      {
+        "kind": "field",
+        "key": "connector"
+      }
+    ]
+  }
+]

@@ -1,0 +1,51 @@
+name: Build a module
+on:
+  workflow_dispatch:
+    inputs:
+      module:
+        description: Module to build for Linux
+        required: true
+        type: choice
+        options:
+          - client.input
+          - host.input
+          - client.decode
+          - host.encode
+          - core.vrr
+          - core.video-repair.fsr3
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      MODULE: ${{ inputs.module }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: inputs.module == 'host.encode' || inputs.module == 'client.decode'
+        run: sudo apt-get update && sudo apt-get install -y libavcodec-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev
+      - if: startsWith(inputs.module, 'core.')
+        run: sudo apt-get update && sudo apt-get install -y libavutil-dev libsdl2-dev libgl-dev
+      - working-directory: modules
+        run: |
+          mkdir dist
+          case "$MODULE" in
+            client.input|host.input)
+              cargo run --locked -p streaming-input --features updates --example input-map -- export "$MODULE" > "dist/$MODULE.json" ;;
+            client.decode|host.encode)
+              bash build-codecs.sh "$MODULE" dist ;;
+            core.vrr|core.video-repair.fsr3)
+              source=client/core-vrr
+              if [[ "$MODULE" != core.vrr ]]; then source=client/core-repair; fi
+              cmake -S "$source" -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+              cmake --build build --parallel 2
+              cp "build/$MODULE.so" dist/ ;;
+            *) exit 2 ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ inputs.module }}-linux-x86_64
+          path: modules/dist/
+          if-no-files-found: error

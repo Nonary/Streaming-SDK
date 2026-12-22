@@ -1,0 +1,275 @@
+//! Opt-in, per-module updates. The distribution supplies the allowed module
+//! contracts. Only a local operator can pin a repository and signing key.
+use ed25519_dalek::{Signature, VerifyingKey};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub type Validator = fn(&[u8]) -> Result<()>;
+
+pub struct Module<'a> {
+    pub id: &'a str,
+    pub contract: &'a str,
+    pub bundled: &'a str,
+    /// Use "any" only for portable data.
+    pub target: &'a str,
+    pub limit: usize,
+    pub validate: Validator,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    repository: String,
+    key: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    id: String,
+    contract: String,
+    target: String,
+    version: Version,
+    sha256: String,
+    size: usize,
+}
+#[derive(Clone, Deserialize, Serialize)]
+struct Signed {
+    manifest: String,
+    signature: String,
+}
+#[derive(Default, Deserialize, Serialize)]
+struct State {
+    highest: Option<Version>,
+    current: Option<Signed>,
+    previous: Option<Signed>,
+}
+pub struct Installed {
+    pub version: Version,
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+}
+struct Store {
+    root: PathBuf,
+    source: Source,
+}
+fn read(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err("module exceeds size limit".into());
+    }
+    Ok(bytes)
+}
+fn atomic(file: &Path, bytes: &[u8]) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(file.parent().ok_or("no module directory")?)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(file)?;
+    Ok(())
+}
+impl Store {
+    fn open(m: &Module) -> Result<Option<Self>> {
+        let Some(path) = std::env::var_os("STREAMING_MODULES").map(PathBuf::from) else {
+            return Ok(None);
+        };
+        if !path.is_absolute()
+            || !m.target.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !m
+                .target
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+            || !m.id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !m
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        {
+            return Err("expected absolute module configuration and safe module ID".into());
+        }
+        let mut sources: BTreeMap<String, Source> =
+            serde_json::from_slice(&read(File::open(&path)?, 65536)?)?;
+        Ok(sources.remove(m.id).map(|source| Self {
+            root: path.with_extension("installed").join(m.id).join(m.target),
+            source,
+        }))
+    }
+    fn fetch(&self, name: &str, limit: usize) -> Result<Vec<u8>> {
+        let base = &self.source.repository;
+        if Path::new(base).is_absolute() {
+            return read(File::open(Path::new(base).join(name))?, limit);
+        }
+        if !base.starts_with("https://") || base.contains(['?', '#', '@']) {
+            return Err("use HTTPS or an absolute repository path".into());
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .into();
+        let mut response = agent
+            .get(format!("{}/{name}", base.trim_end_matches('/')))
+            .call()?;
+        if response.status() != 200 {
+            return Err("unexpected module response".into());
+        }
+        read(response.body_mut().as_reader(), limit)
+    }
+    fn state(&self) -> Result<State> {
+        match File::open(self.root.join("state.json")) {
+            Ok(f) => Ok(serde_json::from_slice(&read(f, 65536)?)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn verify(&self, m: &Module, s: &Signed) -> Result<Manifest> {
+        let mut raw = [0; 32];
+        hex::decode_to_slice(&self.source.key, &mut raw)?;
+        let key = VerifyingKey::from_bytes(&raw)?;
+        key.verify_strict(
+            s.manifest.as_bytes(),
+            &Signature::from_slice(&hex::decode(&s.signature)?)?,
+        )?;
+        let meta: Manifest = serde_json::from_str(&s.manifest)?;
+        if meta.id != m.id
+            || meta.contract != m.contract
+            || meta.target != m.target
+            || meta.size == 0
+            || meta.size > m.limit
+            || meta.sha256.len() != 64
+            || !meta.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || !meta.version.pre.is_empty()
+            || !meta.version.build.is_empty()
+            || meta.version <= Version::parse(m.bundled)?
+        {
+            return Err("incompatible module or version at/below bundled version".into());
+        }
+        Ok(meta)
+    }
+    fn load(&self, m: &Module, s: &Signed, download: bool) -> Result<Installed> {
+        let meta = self.verify(m, s)?;
+        let path = self.root.join(format!(
+            "{}.{}",
+            meta.sha256,
+            if m.target == "any" {
+                "json"
+            } else {
+                std::env::consts::DLL_EXTENSION
+            }
+        ));
+        let bytes = if download {
+            self.fetch(&meta.sha256, meta.size)?
+        } else {
+            read(File::open(&path)?, meta.size)?
+        };
+        if bytes.len() != meta.size || hex::encode(Sha256::digest(&bytes)) != meta.sha256 {
+            return Err("module digest mismatch".into());
+        }
+        (m.validate)(&bytes)?;
+        if download
+            && !File::open(&path)
+                .ok()
+                .and_then(|f| read(f, meta.size).ok())
+                .is_some_and(|v| v == bytes)
+        {
+            atomic(&path, &bytes)?
+        }
+        Ok(Installed {
+            version: meta.version,
+            path,
+            bytes,
+        })
+    }
+    fn action(&self, m: &Module, action: &str) -> Result<String> {
+        fs::create_dir_all(&self.root)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join("lock"))?;
+        lock.try_lock()?;
+        let mut state = self.state()?;
+        let file = self.root.join("state.json");
+        match action {
+            "status" => {
+                return Ok(match &state.current {
+                    Some(s) => self.load(m, s, false)?.version.to_string(),
+                    None => m.bundled.into(),
+                });
+            }
+            "rollback" => {
+                if state.current.is_none() {
+                    return Err("already using bundled module".into());
+                }
+                state.current = state
+                    .previous
+                    .take()
+                    .filter(|prev| self.load(m, prev, false).is_ok());
+            }
+            "check" | "update" => {
+                let offer: Signed = serde_json::from_slice(&self.fetch("latest.json", 8192)?)?;
+                let meta = self.verify(m, &offer)?;
+                if state.highest.as_ref().is_some_and(|v| meta.version <= *v) {
+                    if state.highest.as_ref() == Some(&meta.version)
+                        && state
+                            .current
+                            .as_ref()
+                            .is_some_and(|s| s.manifest == offer.manifest)
+                    {
+                        self.load(m, &offer, false)?;
+                        return Ok(format!("{} already installed", meta.version));
+                    }
+                    return Err("replayed or conflicting module version".into());
+                }
+                if action == "check" {
+                    return Ok(format!("{} available", meta.version));
+                }
+                self.load(m, &offer, true)?;
+                state.highest = Some(meta.version);
+                state.previous = state.current.replace(offer);
+            }
+            _ => return Err("expected status, check, update or rollback".into()),
+        }
+        let version = match &state.current {
+            Some(s) => self.verify(m, s)?.version.to_string(),
+            None => m.bundled.into(),
+        };
+        atomic(&file, &serde_json::to_vec(&state)?)?;
+        Ok(format!("{version} selected for next launch"))
+    }
+}
+/// Recheck the signature, target and bytes before each new selection.
+pub fn selected(m: &Module) -> Result<Option<Installed>> {
+    let Some(store) = Store::open(m)? else {
+        return Ok(None);
+    };
+    store
+        .state()?
+        .current
+        .map(|s| store.load(m, &s, false))
+        .transpose()
+}
+pub fn command(m: &Module, action: &str) -> Result<()> {
+    let store = Store::open(m)?.ok_or("no pinned source for this module in STREAMING_MODULES")?;
+    println!("{} {}", m.id, store.action(m, action)?);
+    Ok(())
+}
+
+pub const TARGET: &str = env!("MODULE_TARGET");
+
+/// Reject obvious format mismatches before passing signed bytes to the platform loader.
+pub fn library_format(bytes: &[u8]) -> Result<()> {
+    let magic: &[u8] = if cfg!(windows) { b"MZ" } else { b"\x7fELF" };
+    if bytes.starts_with(magic) {
+        Ok(())
+    } else {
+        Err("invalid library format".into())
+    }
+}

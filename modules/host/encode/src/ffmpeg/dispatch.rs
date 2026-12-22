@@ -1,0 +1,82 @@
+// One library for all encoder contexts, including DMA and CUDA operations.
+// Reject incomplete builds before the first call can allocate an opaque handle.
+#[cfg(all(feature = "updates", target_os = "linux"))]
+fn library() -> Option<&'static libloading::Library> {
+    use std::sync::OnceLock;
+    static LIB: OnceLock<Option<libloading::Library>> = OnceLock::new();
+    LIB.get_or_init(|| match load() {
+        Ok(lib) => lib,
+        Err(_) => {
+            eprintln!("host.encode unavailable or incompatible, using bundled encoder");
+            None
+        }
+    })
+    .as_ref()
+}
+
+#[cfg(all(feature = "updates", target_os = "linux"))]
+fn load() -> streaming_updates::Result<Option<libloading::Library>> {
+    let Some(update) = streaming_updates::selected(&crate::MODULE)? else {
+        return Ok(None);
+    };
+    // SAFETY: only an operator-pinned native publisher can supply this ABI.
+    let lib = unsafe { libloading::Library::new(update.path)? };
+    for symbol in [
+        "vibe_has_codec",
+        "vibe_encoder_open",
+        "vibe_encoder_free",
+        "vibe_encoder_submit",
+        "vibe_encoder_flush",
+        "vibe_encoder_retire_svt",
+        "vibe_encoder_poll",
+        "vibe_encoder_has_deferred",
+        "vibe_encoder_decode_probe",
+        "vibe_encoder_probe_render_node",
+        #[cfg(vibeshine_ffmpeg_dma)]
+        "vibe_encoder_submit_dma",
+        #[cfg(vibeshine_ffmpeg_dma)]
+        "vibe_encoder_stop_dma",
+        #[cfg(vibeshine_ffmpeg_vaapi_dma)]
+        "vibe_encoder_prepare_vaapi_lut",
+        #[cfg(any(vibeshine_ffmpeg_vaapi_dma, vibeshine_ffmpeg_cuda))]
+        "vibe_submit_gpu",
+        #[cfg(vibeshine_ffmpeg_cuda)]
+        "vibe_encoder_prepare_cuda",
+    ] {
+        // Only check presence. The declarations below supply the precise type.
+        unsafe {
+            lib.get::<*const ()>(symbol.as_bytes())?;
+        }
+    }
+    Ok(Some(lib))
+}
+
+// Generate the linked declarations and the dynamic calls from the same types.
+// Each function pointer is resolved once, outside subsequent frame processing.
+macro_rules! encoder_api {
+    ($( $(#[$attr:meta])* fn $name:ident($( $(#[$param:meta])* $arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?; )*) => {
+        #[cfg(not(all(feature="updates",target_os="linux")))]
+        unsafe extern "C" {
+            $($(#[$attr])* fn $name($($(#[$param])* $arg:$ty),*) $(-> $ret)?;)*
+        }
+        $(
+            #[cfg(all(feature="updates",target_os="linux"))]
+            $(#[$attr])*
+            #[allow(clippy::too_many_arguments)]
+            unsafe fn $name($($(#[$param])* $arg:$ty),*) $(-> $ret)? {
+                type Call = unsafe extern "C" fn($($(#[$param])* $arg:$ty),*) $(-> $ret)?;
+                static CALL: std::sync::OnceLock<Call> = std::sync::OnceLock::new();
+                let call = CALL.get_or_init(|| {
+                    unsafe extern "C" {fn $name($($(#[$param])* $arg:$ty),*) $(-> $ret)?;}
+                    match crate::ffmpeg::ffi::library() {
+                        // SAFETY: load validated the full symbol set. LIB is never unloaded.
+                        Some(lib)=>unsafe { *lib.get::<Call>(stringify!($name).as_bytes()).expect("validated encoder export") },
+                        None=>$name,
+                    }
+                });
+                // SAFETY: the wrapper forwards the exact C declaration and its caller's invariants.
+                unsafe { call($($(#[$param])* $arg),*) }
+            }
+        )*
+    }
+}

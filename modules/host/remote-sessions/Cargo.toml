@@ -1,0 +1,19 @@
+[package]
+name = "vibeshine-remote-sessions"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vibeshine-sdk = { workspace = true, features = ["interfaces"] }
+
+[lints]
+workspace = true
+
+[features]
+worker = ["vibeshine-sdk/worker"]
+
+[[bin]]
+name = "vibeshine-session-menu-worker"
+path = "src/worker.rs"
+required-features = ["worker"]

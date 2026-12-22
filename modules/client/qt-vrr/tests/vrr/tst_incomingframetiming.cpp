@@ -1,0 +1,110 @@
+#include "../../app/streaming/video/incomingframetiming.h"
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+int failures = 0;
+
+void check(bool condition, const char* description)
+{
+    if (!condition) {
+        std::fprintf(stderr, "FAIL: %s\n", description);
+        ++failures;
+    }
+}
+
+void expectScore(const IncomingFrameTiming& timing, double expected, const char* description)
+{
+    const auto score = timing.score();
+    check(score && std::abs(*score - expected) < 0.000001, description);
+}
+
+struct Stream {
+    IncomingFrameTiming timing;
+    uint32_t frame;
+    uint32_t timestamp;
+
+    explicit Stream(uint64_t toleranceUs = 500,
+                    uint32_t firstFrame = 1, uint32_t firstStamp = 0)
+        : timing(toleranceUs), frame(firstFrame), timestamp(firstStamp)
+    {
+        timing.observe(frame, timestamp);
+    }
+
+    void next(uint32_t ticks, uint32_t frames = 1)
+    {
+        frame += frames;
+        timestamp += ticks;
+        timing.observe(frame, timestamp);
+    }
+
+    void run(int count, uint32_t ticks)
+    {
+        for (int i = 0; i < count; ++i) next(ticks);
+    }
+};
+}
+
+int main()
+{
+    Stream rates;
+    rates.run(2, 750);
+    check(!rates.timing.score(), "wait for independent host cadence evidence");
+    rates.run(20, 750);
+    rates.run(20, 1500);
+    rates.run(20, 3000);
+    rates.run(20, 4590);
+    rates.run(20, 750);
+    expectScore(rates.timing, 100, "sustained rate changes and steady 51 ms output carry no loss");
+
+    Stream jitter, boundary, tight(200);
+    for (int i = 0; i < 200; ++i) {
+        jitter.next(i % 2 ? 801 : 999); // 8.9 and 11.1 ms around 10 ms
+        boundary.next(i % 2 ? 855 : 945);
+        tight.next(i % 2 ? 855 : 945);
+    }
+    expectScore(jitter.timing, 94, "alternating host intervals expose error on both frames");
+    expectScore(boundary.timing, 100, "the 500 us tolerance includes its boundary");
+    expectScore(tight.timing, 97, "the same timestamps honor a tighter 200 us tolerance");
+
+    Stream weighted;
+    weighted.run(10, 900);
+    weighted.next(1080);
+    expectScore(weighted.timing, 100.*(1.-1800./112000.), "a final outlier is visible immediately");
+    weighted.run(10, 900);
+    expectScore(weighted.timing, 100.*(1.-1800./212000.), "12 ms with 1.5 ms excess costs 1.8 ms");
+
+    // The standalone default covers 20 seconds of source time.
+    Stream expiry;
+    expiry.run(10, 900);
+    expiry.next(1080);
+    expiry.run(1990, 900);
+    check(expiry.timing.score() && *expiry.timing.score() < 100, "loss remains within twenty seconds of host time");
+    expiry.run(10, 900);
+    expectScore(expiry.timing, 100, "host time expires the host history");
+    expiry.next(1800000);
+    check(!expiry.timing.score(), "a long interruption expires old evidence");
+
+    Stream wrap(500, UINT32_MAX - 2, UINT32_MAX - 1799);
+    wrap.run(8, 900);
+    expectScore(wrap.timing, 100, "frame and RTP wrap through zero");
+
+    Stream gap;
+    gap.run(8, 900);
+    gap.next(4500, 3);
+    gap.run(8, 1500);
+    gap.timing.observe(gap.frame - 1, gap.timestamp - 1);
+    gap.next(0);
+    gap.run(8, 750);
+    expectScore(gap.timing, 100, "missing, reordered and repeated samples do not make cadence evidence");
+    gap.next(UINT32_MAX - 10000);
+    check(!gap.timing.score(), "an RTP clock restart starts a new history");
+    gap.run(8, 3000);
+    expectScore(gap.timing, 100, "cadence reacquires after a clock restart");
+
+    Stream absent;
+    absent.run(20, 0);
+    check(!absent.timing.score(), "absent RTP reports unavailable host timing");
+    return failures == 0 ? 0 : 1;
+}

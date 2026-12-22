@@ -1,0 +1,16 @@
+[package]
+name = "vibeshine-steam-library"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vibeshine-sdk = { workspace = true }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"

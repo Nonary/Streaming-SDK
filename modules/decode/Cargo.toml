@@ -1,0 +1,12 @@
+[package]
+name = "streaming-decode"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+streaming-updates = { path = "../updates" }
+libloading = "0.8.9"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

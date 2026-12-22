@@ -1,0 +1,1050 @@
+diff --git a/pyrowave_c.cpp b/pyrowave_c.cpp
+--- a/pyrowave_c.cpp
++++ b/pyrowave_c.cpp
+@@ -13,10 +13,16 @@
+ #include "scaler.hpp"
+ #include "thread_id.hpp"
+ 
++#include <memory>
++
+ #ifdef __linux__
++#include <chrono>
+ #include <cmath>
+ #include <cstring>
++#include <mutex>
+ #include <new>
++#include <shared_mutex>
++#include <string>
+ #include <vector>
+ #include <unistd.h>
+ #endif
+@@ -39,6 +45,254 @@
+ 
+ static NullLogger null_logger;
+ 
++namespace
++{
++#ifdef __linux__
++std::timed_mutex dispatch_admission;
++std::shared_timed_mutex dispatch_access;
++thread_local unsigned dispatch_depth;
++
++// Nested calls between public C entry points share the original scope. A
++// waiting dispatch writer therefore cannot deadlock an existing reader.
++class DispatchRead
++{
++public:
++	DispatchRead()
++	{
++		if (!dispatch_depth)
++		{
++			std::lock_guard<std::timed_mutex> admitted(dispatch_admission);
++			lock = std::shared_lock<std::shared_timed_mutex>(dispatch_access);
++		}
++		dispatch_depth++;
++	}
++
++	~DispatchRead()
++	{
++		dispatch_depth--;
++	}
++
++private:
++	std::shared_lock<std::shared_timed_mutex> lock;
++};
++
++class DispatchWrite
++{
++public:
++	DispatchWrite()
++	{
++		if (dispatch_depth)
++			return;
++		// An explicit reloader cannot permanently block other initializations
++		// if a driver operation on an existing provider fails to return.
++		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
++		std::unique_lock<std::timed_mutex> admitted(dispatch_admission, std::defer_lock);
++		if (!admitted.try_lock_until(deadline))
++			return;
++		lock = std::unique_lock<std::shared_timed_mutex>(dispatch_access, std::defer_lock);
++		if (lock.try_lock_until(deadline))
++			dispatch_depth++;
++	}
++
++	~DispatchWrite()
++	{
++		if (lock.owns_lock())
++			dispatch_depth--;
++	}
++
++	explicit operator bool() const { return lock.owns_lock(); }
++
++private:
++	std::unique_lock<std::shared_timed_mutex> lock;
++};
++
++// Each context still owns an independent logical device. Retiring one session
++// cannot destroy the process-owned compatibility instance or require a reload
++// of the global table before a replacement uses it.
++class CompatInstanceFactory final : public InstanceFactory
++{
++public:
++	VkInstance create_instance(const VkInstanceCreateInfo *source) override
++	{
++		if (instance)
++			return instance;
++
++		// Store only the data Granite reads again during later compatibility
++		// opens. Creation-only pNext chains can point to Granite's stack.
++		try
++		{
++			info = *source;
++			info.pNext = nullptr;
++			application = *source->pApplicationInfo;
++			application.pNext = nullptr;
++			application_name = application.pApplicationName ? application.pApplicationName : "";
++			engine_name = application.pEngineName ? application.pEngineName : "";
++			application.pApplicationName = application_name.c_str();
++			application.pEngineName = engine_name.c_str();
++			info.pApplicationInfo = &application;
++
++			save_names(source->ppEnabledExtensionNames, source->enabledExtensionCount, extensions, extension_names);
++			save_names(source->ppEnabledLayerNames, source->enabledLayerCount, layers, layer_names);
++			info.ppEnabledExtensionNames = extension_names.empty() ? nullptr : extension_names.data();
++			info.ppEnabledLayerNames = layer_names.empty() ? nullptr : layer_names.data();
++		}
++		catch (const std::bad_alloc &)
++		{
++			return VK_NULL_HANDLE;
++		}
++		if (vkCreateInstance(source, nullptr, &instance) != VK_SUCCESS)
++			return VK_NULL_HANDLE;
++		get_proc = Context::get_instance_proc_addr();
++		return instance;
++	}
++
++	const VkInstanceCreateInfo *get_existing_create_info() override { return instance ? &info : nullptr; }
++	bool factory_owns_created_instance() override { return true; }
++	VkInstance get() const { return instance; }
++	PFN_vkGetInstanceProcAddr get_proc_addr() const { return get_proc; }
++
++	void restore_dispatch() const
++	{
++		if (instance)
++		{
++			Context::init_loader(get_proc);
++			volkLoadInstance(instance);
++		}
++	}
++
++private:
++	static void save_names(const char *const *names, uint32_t count,
++	                       std::vector<std::string> &values, std::vector<const char *> &pointers)
++	{
++		values.clear();
++		pointers.clear();
++		values.reserve(count);
++		pointers.reserve(count);
++		for (uint32_t i = 0; i < count; i++)
++			values.emplace_back(names[i]);
++		for (const auto &name : values)
++			pointers.push_back(name.c_str());
++	}
++
++	VkInstance instance = VK_NULL_HANDLE;
++	PFN_vkGetInstanceProcAddr get_proc = nullptr;
++	VkInstanceCreateInfo info = {};
++	VkApplicationInfo application = {};
++	std::string application_name, engine_name;
++	std::vector<std::string> extensions, layers;
++	std::vector<const char *> extension_names, layer_names;
++};
++
++CompatInstanceFactory &compat_factory()
++{
++	// Keep the instance available to retiring devices until the OS reclaims
++	// process resources. Static exit callbacks have no host shutdown deadline.
++	alignas(CompatInstanceFactory) static unsigned char storage[sizeof(CompatInstanceFactory)];
++	static const auto factory = new (storage) CompatInstanceFactory;
++	return *factory;
++}
++
++bool init_compat_instance_with_dispatch(Context &context, CompatInstanceFactory &factory)
++{
++	static const VkApplicationInfo application = {
++		VK_STRUCTURE_TYPE_APPLICATION_INFO, nullptr,
++		"pyrowave-c", 0, "Granite", 0, VK_API_VERSION_1_1
++	};
++	context.set_application_info(&application);
++	context.set_instance_factory(&factory);
++	if (factory.get())
++		context.reuse_global_instance_dispatch();
++	else if (!Context::init_loader(nullptr, true))
++		return false;
++	return context.init_instance(nullptr, 0, CONTEXT_CREATION_ENABLE_VIDEO_FEATURE_ONLY_BIT);
++}
++
++bool init_compat_instance(Context &context)
++{
++	auto &factory = compat_factory();
++	{
++		DispatchRead guard;
++		if (factory.get())
++			return init_compat_instance_with_dispatch(context, factory);
++	}
++
++	DispatchWrite guard;
++	return guard && init_compat_instance_with_dispatch(context, factory);
++}
++
++struct RestoreCompatDispatch
++{
++	~RestoreCompatDispatch() { compat_factory().restore_dispatch(); }
++};
++#else
++struct DispatchRead
++{
++	~DispatchRead() {}
++};
++#endif
++}
++
++#ifdef __linux__
++extern "C" PYROWAVE_PUBLIC_API PFN_vkGetInstanceProcAddr
++pyrowave_vibeshine_get_vk_instance_proc_addr_v1()
++{
++	DispatchRead dispatch;
++	return compat_factory().get_proc_addr();
++}
++
++static bool ensure_compat_instance()
++{
++	auto &factory = compat_factory();
++	{
++		DispatchRead dispatch;
++		if (factory.get())
++			return true;
++	}
++	DispatchWrite dispatch;
++	if (!dispatch)
++		return false;
++	if (factory.get())
++		return true;
++	Context context;
++	return init_compat_instance_with_dispatch(context, factory);
++}
++
++extern "C" PYROWAVE_PUBLIC_API pyrowave_result
++pyrowave_vibeshine_render_node_uuid_v1(int64_t major, int64_t minor, uint8_t *uuid)
++{
++	if (!uuid || major != 226 || minor < 128)
++		return PYROWAVE_ERROR_INVALID_ARGUMENT;
++	Util::set_thread_logging_interface(&null_logger);
++	if (!ensure_compat_instance())
++		return PYROWAVE_ERROR_NO_VULKAN;
++
++	DispatchRead dispatch;
++	VkPhysicalDevice devices[64];
++	const auto instance = compat_factory().get();
++	uint32_t count = 0;
++	if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS ||
++	    !count || count > sizeof(devices) / sizeof(devices[0]) ||
++	    vkEnumeratePhysicalDevices(instance, &count, devices) != VK_SUCCESS)
++		return PYROWAVE_ERROR_NO_VULKAN;
++
++	const uint8_t nil_uuid[VK_UUID_SIZE] = {};
++	for (uint32_t i = 0; i < count; i++)
++	{
++		VkPhysicalDeviceDrmPropertiesEXT drm = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT };
++		VkPhysicalDeviceIDProperties id = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &drm };
++		VkPhysicalDeviceProperties2 properties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id };
++		vkGetPhysicalDeviceProperties2(devices[i], &properties);
++		if (drm.hasRender && drm.renderMajor == major && drm.renderMinor == minor &&
++		    memcmp(id.deviceUUID, nil_uuid, VK_UUID_SIZE) != 0)
++		{
++			memcpy(uuid, id.deviceUUID, VK_UUID_SIZE);
++			return PYROWAVE_SUCCESS;
++		}
++	}
++	return PYROWAVE_ERROR_NO_VULKAN;
++}
++#endif
++
+ extern "C" {
+ void pyrowave_get_api_version(uint32_t *major, uint32_t *minor, uint32_t *patch)
+ {
+@@ -78,26 +332,32 @@
+ 	// TODO: Find a better way to do this.
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
++#ifndef __linux__
+ 	if (!Context::init_loader(nullptr))
+ 		return PYROWAVE_ERROR_NO_VULKAN;
++#endif
+ 
+ 	auto *dev = new pyrowave_device_opaque();
+ 	dev->context.set_num_thread_indices(1);
+ 	dev->context.set_system_handles({});
+ 
++	// Just enable video extensions so that we can use video image usage, but don't bother creating queues for it, etc.
++#ifdef __linux__
++	if (!init_compat_instance(dev->context))
++#else
+ 	VkApplicationInfo app_info = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
+ 	app_info.apiVersion = VK_API_VERSION_1_1;
+ 	app_info.pApplicationName = "pyrowave-c";
+ 	app_info.pEngineName = "Granite";
+ 	dev->context.set_application_info(&app_info);
+-
+-	// Just enable video extensions so that we can use video image usage, but don't bother creating queues for it, etc.
+ 	if (!dev->context.init_instance(nullptr, 0, CONTEXT_CREATION_ENABLE_VIDEO_FEATURE_ONLY_BIT))
++#endif
+ 	{
+ 		delete dev;
+ 		return PYROWAVE_ERROR_NO_VULKAN;
+ 	}
+ 
++	DispatchRead dispatch;
+ 	uint32_t count;
+ 	if (vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, nullptr) != VK_SUCCESS)
+ 	{
+@@ -178,15 +438,17 @@
+ 	return pyrowave_create_device_by_compat(0, 0, nullptr, nullptr, nullptr, VK_QUEUE_GLOBAL_PRIORITY_MEDIUM, device);
+ }
+ 
+-static std::mutex global_device_lock;
+-
+ pyrowave_result pyrowave_create_device(const pyrowave_device_create_info *info, pyrowave_device *out_device)
+ {
+ 	// TODO: Find a better way to do this.
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+-	// Safety against concurrent device creations since we're setting global function pointer state here.
+-	std::lock_guard<std::mutex> holder{global_device_lock};
++#ifdef __linux__
++	DispatchWrite dispatch;
++	if (!dispatch)
++		return PYROWAVE_ERROR_NO_VULKAN;
++	RestoreCompatDispatch restore;
++#endif
+ 
+ 	if (!Context::init_loader(info->GetInstanceProcAddr))
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+@@ -243,7 +505,7 @@
+ 	instance.info = info;
+ 	device.info = info;
+ 
+-	auto dev = new pyrowave_device_opaque;
++	std::unique_ptr<pyrowave_device_opaque> dev(new pyrowave_device_opaque);
+ 	dev->context.set_instance_factory(&instance);
+ 	dev->context.set_device_factory(&device);
+ 
+@@ -268,12 +530,13 @@
+ 				cb(userdata);
+ 		});
+ 
+-	*out_device = dev;
++	*out_device = dev.release();
+ 	return PYROWAVE_SUCCESS;
+ }
+ 
+ void pyrowave_device_report_performance_stats(pyrowave_device device, pyrowave_message_cb cb, void *userdata, bool reset)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	device->device.timestamp_log([=](const std::string &tag, const TimestampIntervalReport &report)
+@@ -336,12 +599,12 @@
+ #endif
+ 
+ 	type_info.semaphoreType = VK_SEMAPHORE_TYPE_BINARY;
+-	vkGetPhysicalDeviceExternalSemaphoreProperties(device->device.get_physical_device(), &sem_info, &sem_props);
++	device->device.get_instance_table().vkGetPhysicalDeviceExternalSemaphoreProperties(device->device.get_physical_device(), &sem_info, &sem_props);
+ 	if (!(sem_props.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT))
+ 		return false;
+ 
+ 	type_info.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+-	vkGetPhysicalDeviceExternalSemaphoreProperties(device->device.get_physical_device(), &sem_info, &sem_props);
++	device->device.get_instance_table().vkGetPhysicalDeviceExternalSemaphoreProperties(device->device.get_physical_device(), &sem_info, &sem_props);
+ 	if (!(sem_props.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT))
+ 		return false;
+ 
+@@ -350,7 +613,7 @@
+ 	// at least gotten confused when trying to use TIMELINE type here in the past.
+ 	sem_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
+ 	sem_info.pNext = nullptr;
+-	vkGetPhysicalDeviceExternalSemaphoreProperties(device->device.get_physical_device(), &sem_info, &sem_props);
++	device->device.get_instance_table().vkGetPhysicalDeviceExternalSemaphoreProperties(device->device.get_physical_device(), &sem_info, &sem_props);
+ 	if (!(sem_props.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT))
+ 		return false;
+ #endif
+@@ -426,6 +689,7 @@
+ 
+ bool pyrowave_device_confirm_interop_support(pyrowave_device device)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	if (!device->device.get_device_features().supports_external)
+ 		return false;
+@@ -450,10 +714,34 @@
+ 
+ void pyrowave_device_destroy(pyrowave_device device)
+ {
++	if (!device)
++		return;
++
++#ifdef __linux__
++	auto retirement = device->context.defer_device_retirement();
++	if (retirement.mutex())
++		retirement.lock();
++#endif
+ 	Util::set_thread_logging_interface(&null_logger);
++	delete device;
++}
+ 
++#ifdef __linux__
++// A busy return leaves all state owned by the caller, including the device.
++// Once destruction starts, the host still supervises the owning thread.
++PYROWAVE_PUBLIC_API uint32_t
++pyrowave_vibeshine_try_destroy_device_v1(pyrowave_device device, uint32_t timeout_ms)
++{
++	if (!device)
++		return 2;
++	auto retirement = device->context.defer_device_retirement();
++	if (retirement.mutex() && !retirement.try_lock_for(std::chrono::milliseconds(timeout_ms)))
++		return 1;
++	Util::set_thread_logging_interface(&null_logger);
+ 	delete device;
++	return 0;
+ }
++#endif
+ 
+ struct pyrowave_sync_object_opaque
+ {
+@@ -464,6 +752,7 @@
+ pyrowave_result
+ pyrowave_sync_object_create(const pyrowave_sync_object_create_info *info, pyrowave_sync_object *out_sync)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	if (!info->device)
+@@ -518,6 +807,7 @@
+ pyrowave_result
+ pyrowave_sync_object_export_handle(pyrowave_sync_object sync, pyrowave_os_handle *handle)
+ {
++	DispatchRead dispatch;
+ 	if (!sync)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+@@ -536,6 +826,7 @@
+ pyrowave_result
+ pyrowave_sync_object_cpu_wait(pyrowave_sync_object sync, uint64_t value, uint64_t timeout)
+ {
++	DispatchRead dispatch;
+ 	if (!sync || sync->semaphore->get_semaphore_type() != VK_SEMAPHORE_TYPE_TIMELINE)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+@@ -546,6 +837,7 @@
+ pyrowave_result
+ pyrowave_sync_object_cpu_signal(pyrowave_sync_object sync, uint64_t value)
+ {
++	DispatchRead dispatch;
+ 	if (!sync || sync->semaphore->get_semaphore_type() != VK_SEMAPHORE_TYPE_TIMELINE)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+@@ -569,6 +861,7 @@
+ 
+ void pyrowave_sync_object_destroy(pyrowave_sync_object sync)
+ {
++	DispatchRead dispatch;
+ 	auto *device = sync->device;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	delete sync;
+@@ -583,6 +876,7 @@
+ 
+ pyrowave_result pyrowave_image_create(const pyrowave_image_create_info *info, pyrowave_image *out_image)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	if (!info->device || !info->image_create_info)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+@@ -656,6 +950,7 @@
+ 
+ VkImage pyrowave_image_get_handle(pyrowave_image image)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	return image->img->get_image();
+ }
+@@ -859,10 +1154,15 @@
+ 
+ void pyrowave_image_destroy(pyrowave_image image)
+ {
++	DispatchRead dispatch;
+ 	auto *device = image->device;
+ 	Util::set_thread_logging_interface(&null_logger);
++	const bool dma_buf = image->img->get_create_info().external.memory_handle_type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+ 	delete image;
+
+-	// Pump frame contexts through to make sure memory gets freed eventually.
+-	device->next_frame_context();
++	// The producer may block its next flip until the last import disappears.
++	// Revisit the context that queued the deferred free before returning.
++	const unsigned count = dma_buf ? device->get_num_frame_contexts() : 1u;
++	for (unsigned i = 0; i < count; ++i)
++		device->next_frame_context();
+ }
+@@ -907,6 +1207,7 @@
+ pyrowave_result
+ pyrowave_encoder_create(const pyrowave_encoder_create_info *info, pyrowave_encoder *encoder)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	if (!info->device)
+@@ -1178,6 +1479,7 @@
+                             const pyrowave_gpu_buffers *buffers,
+                             const pyrowave_rate_control *rate_control)
+ {
++	DispatchRead dispatch;
+ 	auto *device = encoder->device;
+ 	WrappedViewBuffers views = {};
+ 	if (!views.wrap(device, buffers, VK_IMAGE_USAGE_SAMPLED_BIT))
+@@ -1412,6 +1714,7 @@
+                                               const pyrowave_scaled_encode_info *scaling_info,
+                                               const pyrowave_rate_control *rate_control)
+ {
++	DispatchRead dispatch;
+     return encode_gpu_scaled(encoder, acquire, release, scaling_info, rate_control, nullptr);
+ }
+ 
+@@ -1425,6 +1728,7 @@
+                                         const pyrowave_rate_control *rate_control,
+                                         const float *ycbcr_transform)
+ {
++	DispatchRead dispatch;
+     if (!ycbcr_transform || scaling_info->view.view_format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
+         scaling_info->view.view_format == VK_FORMAT_G16_B16R16_2PLANE_420_UNORM)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+@@ -1435,6 +1739,7 @@
+ pyrowave_encoder_encode_cpu(pyrowave_encoder encoder, const pyrowave_cpu_buffer *buffers,
+ 										const pyrowave_rate_control *rate_control)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	int num_planes = buffers->format == PYROWAVE_CPU_BUFFER_FORMAT_NV12 ? 2 : 3;
+ 	auto *device = encoder->device;
+@@ -1596,6 +1901,7 @@
+ pyrowave_encoder_compute_num_packets_with_padding(
+ 		pyrowave_encoder encoder, size_t packet_boundary, size_t padding_size, size_t *num_packets)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+@@ -1621,6 +1927,7 @@
+ pyrowave_encoder_compute_num_critical_packets(
+ 		pyrowave_encoder encoder, int bands, size_t packet_boundary, size_t padding_size, size_t *num_packets)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+@@ -1646,6 +1953,7 @@
+ 		pyrowave_encoder encoder, pyrowave_packet *packets, size_t packet_boundary, size_t padding_size,
+ 		size_t *out_packets, void *bitstream, size_t size)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+@@ -1671,6 +1979,7 @@
+ 		pyrowave_encoder encoder, const void **mapped_bitstream, size_t *mapped_bitstream_size,
+ 		const void **mapped_metadata, size_t *mapped_metadata_size)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+@@ -1704,6 +2013,7 @@
+ pyrowave_encoder_compute_block_active_words(pyrowave_encoder encoder,
+ 		int bands, uint32_t *words, size_t word_count)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	if (bands < 0 || bands > 4)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+@@ -1736,6 +2046,7 @@
+ 
+ void pyrowave_encoder_destroy(pyrowave_encoder encoder)
+ {
++	DispatchRead dispatch;
+ 	auto *device = encoder->device;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	delete encoder;
+@@ -1771,6 +2082,7 @@
+ pyrowave_result
+ pyrowave_decoder_create(const pyrowave_decoder_create_info *info, pyrowave_decoder *decoder)
+ {
++	DispatchRead dispatch;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	if (!info->device)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+@@ -1836,6 +2148,7 @@
+                                    const pyrowave_gpu_sync_operation *release,
+                                    const pyrowave_gpu_buffers *buffers)
+ {
++	DispatchRead dispatch;
+ 	if (decoder->pyro_device->cmd && (acquire || release))
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+@@ -1924,6 +2237,7 @@
+ pyrowave_result
+ pyrowave_decoder_decode_cpu_buffer_async(pyrowave_decoder decoder, const pyrowave_cpu_buffer *buffers, int context_index)
+ {
++	DispatchRead dispatch;
+ 	if (decoder->pyro_device->cmd)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+@@ -2116,6 +2430,7 @@
+ pyrowave_result
+ pyrowave_decoder_decode_cpu_buffer_complete(pyrowave_decoder decoder, const pyrowave_cpu_buffer *buffers, int context_index)
+ {
++	DispatchRead dispatch;
+ 	if (context_index >= PYROWAVE_MAX_FRAME_CONTEXTS)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+@@ -2152,6 +2467,7 @@
+ 
+ void pyrowave_decoder_destroy(pyrowave_decoder decoder)
+ {
++	DispatchRead dispatch;
+ 	auto *device = decoder->device;
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	delete decoder;
+@@ -2168,6 +2484,7 @@
+ // Flush queued library command buffers before proving borrowed input retired.
+ extern "C" PYROWAVE_PUBLIC_API void pyrowave_amaterasu_wait_idle_v1(pyrowave_device device)
+ {
++	DispatchRead dispatch;
+ 	device->device.wait_idle();
+ }
+ 
+@@ -2178,6 +2495,7 @@
+ pyrowave_amaterasu_probe_color_v1(pyrowave_encoder encoder, bool hdr, bool ten_bit, size_t budget,
+                                  const float *ycbcr_transform)
+ {
++	DispatchRead dispatch;
+     if (!encoder || !budget)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+     auto *device = encoder->device;
+@@ -2228,6 +2546,7 @@
+ extern "C" PYROWAVE_PUBLIC_API uint32_t
+ pyrowave_amaterasu_frame_fence_signaled_v1(pyrowave_encoder encoder)
+ {
++	DispatchRead dispatch;
+     return encoder && !encoder->pyro_device->cmd && encoder->contexts[encoder->context].queued_fence &&
+            encoder->contexts[encoder->context].queued_fence->wait_timeout(0) ? 1u : 0u;
+ }
+@@ -2369,7 +2688,16 @@
+     }
+     if (entries > encoder->device->get_gpu_properties().limits.maxImageDimension2D)
+         return nullptr;
+-    std::vector<uint16_t> rgba(entries * 4);
++    std::vector<uint16_t> rgba, next_entries;
++    try
++    {
++        rgba.resize(entries * 4);
++        next_entries.assign(lut, lut + entries * 3);
++    }
++    catch (const std::bad_alloc &)
++    {
++        return nullptr;
++    }
+     for (size_t i = 0; i < entries; i++)
+     {
+         std::memcpy(&rgba[i * 4], &lut[i * 3], 3 * sizeof(*lut));
+@@ -2382,7 +2710,7 @@
+     auto image = encoder->device->create_image(info, &initial);
+     if (!image)
+         return nullptr;
+-    encoder->gamma_entries.assign(lut, lut + entries * 3);
++    encoder->gamma_entries = std::move(next_entries);
+     encoder->gamma_image = std::move(image);
+     return encoder->gamma_image.get();
+ }
+@@ -2527,6 +2855,7 @@
+ extern "C" PYROWAVE_PUBLIC_API pyrowave_result
+ pyrowave_vibeshine_truehdr_create_v1(pyrowave_encoder encoder, TrueHdrBuffers **out)
+ {
++    DispatchRead dispatch;
+     auto size = packed_size(encoder);
+     if (!size || !out)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+@@ -2550,6 +2879,7 @@
+ extern "C" PYROWAVE_PUBLIC_API void
+ pyrowave_vibeshine_truehdr_destroy_v1(TrueHdrBuffers *buffers)
+ {
++    DispatchRead dispatch;
+     // All CUDA imports must be synchronized and destroyed before this call.
+     delete buffers;
+ }
+@@ -2557,6 +2887,7 @@
+ extern "C" PYROWAVE_PUBLIC_API pyrowave_result
+ pyrowave_vibeshine_truehdr_export_v1(TrueHdrBuffers *buffers, TrueHdrExport *out)
+ {
++    DispatchRead dispatch;
+     if (!buffers || !out || buffers->external)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+     out[0] = out[1] = {-1, 0, 0};
+@@ -2579,6 +2910,7 @@
+                                            const pyrowave_scaled_encode_info *source, const uint16_t *lut,
+                                            size_t entries)
+ {
++    DispatchRead dispatch;
+     if (!buffers || !source || buffers->external)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+     auto result = pack_rgb(buffers->encoder, *source, sync, sync, *buffers->sdr, buffers->pq.get(),
+@@ -2599,6 +2931,7 @@
+ pyrowave_vibeshine_truehdr_finish_v1(TrueHdrBuffers *buffers, const pyrowave_scaled_encode_info *target,
+                                     const pyrowave_rate_control *rate, const float *transform)
+ {
++    DispatchRead dispatch;
+     if (!buffers || !buffers->external || buffers->async_frame || !valid_pq_target(target, rate, transform))
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+     // The caller has synchronized CUDA before returning ownership. Mark the
+@@ -2611,6 +2944,7 @@
+ extern "C" PYROWAVE_PUBLIC_API pyrowave_result
+ pyrowave_vibeshine_truehdr_cancel_v1(TrueHdrBuffers *buffers)
+ {
++    DispatchRead dispatch;
+     if (!buffers || !buffers->external)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+     // Cancellation is permitted only after the caller has proved that CUDA no
+@@ -2632,6 +2966,7 @@
+ extern "C" PYROWAVE_PUBLIC_API pyrowave_result
+ pyrowave_vibeshine_truehdr_export_timeline_v1(TrueHdrBuffers *buffers, int *fd)
+ {
++    DispatchRead dispatch;
+     if (!buffers || !fd || buffers->external)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+     *fd = -1;
+@@ -2653,6 +2988,7 @@
+         const pyrowave_scaled_encode_info *source, uint64_t *ready_value,
+         const uint16_t *lut, size_t entries)
+ {
++    DispatchRead dispatch;
+     if (!buffers || !source || !ready_value || buffers->external || !buffers->timeline ||
+         buffers->timeline_value > UINT64_MAX - 2)
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+@@ -2685,6 +3021,7 @@
+         TrueHdrBuffers *buffers, const pyrowave_scaled_encode_info *target,
+         const pyrowave_rate_control *rate, const float *transform)
+ {
++    DispatchRead dispatch;
+     if (!buffers || !buffers->external || !buffers->async_frame || !valid_pq_target(target, rate, transform))
+         return PYROWAVE_ERROR_INVALID_ARGUMENT;
+     // The caller queued the corresponding CUDA signal before this call.
+@@ -2712,6 +3049,7 @@
+         const pyrowave_rate_control *rate, const float *transform, float white_nits,
+         const uint16_t *lut, size_t entries)
+ {
++    DispatchRead dispatch;
+     auto size = packed_size(encoder);
+     if (!size || !valid_pq_target(source, rate, transform) ||
+         !std::isfinite(white_nits) || white_nits < 1.0f || white_nits > 1000.0f)
+@@ -2746,6 +3084,7 @@
+         const pyrowave_gpu_sync_operation *release, const pyrowave_scaled_encode_info *source,
+         const pyrowave_rate_control *rate, const float *transform, const uint16_t *lut, size_t entries)
+ {
++    DispatchRead dispatch;
+     auto size = packed_size(encoder, 8);
+     if (!size || !source || !rate || !rate->maximum_bitstream_size || !transform ||
+         !valid_gamma(lut, entries) || source->input_color_space != source->output_color_space)
+diff --git a/Granite/vulkan/context.cpp b/Granite/vulkan/context.cpp
+--- a/Granite/vulkan/context.cpp
++++ b/Granite/vulkan/context.cpp
+@@ -28,6 +28,7 @@
+ #include "bitops.hpp"
+ #include <vector>
+ #include <mutex>
++#include <new>
+ #include <algorithm>
+ #include <string.h>
+ 
+@@ -292,6 +293,22 @@
+ 	return true;
+ }
+ 
++#ifdef __linux__
++std::unique_lock<std::recursive_timed_mutex> Context::defer_device_retirement() const
++{
++	// Concurrent device teardown can deadlock the proprietary NVIDIA ICD.
++	// Use the same mutex when the C API acquires it before releasing the device
++	// and when an owned VkDevice is destroyed during context rollback.
++	if (!owned_device || device == VK_NULL_HANDLE || ext.driver_id != VK_DRIVER_ID_NVIDIA_PROPRIETARY)
++		return {};
++	// A timed-out provider may still be retiring when the process exits.
++	using RetirementMutex = std::recursive_timed_mutex;
++	alignas(RetirementMutex) static unsigned char storage[sizeof(RetirementMutex)];
++	static const auto nvidia_retirement = new (storage) RetirementMutex;
++	return std::unique_lock<RetirementMutex>(*nvidia_retirement, std::defer_lock);
++}
++#endif
++
+ void Context::destroy_device()
+ {
+ 	if (device != VK_NULL_HANDLE)
+@@ -308,6 +325,11 @@
+ 
+ 	if (owned_device && device != VK_NULL_HANDLE)
+ 	{
++#ifdef __linux__
++		auto retirement = defer_device_retirement();
++		if (retirement.mutex())
++			retirement.lock();
++#endif
+ 		device_table.vkDestroyDevice(device, nullptr);
+ 		device = VK_NULL_HANDLE;
+ 		owned_device = false;
+@@ -318,13 +340,13 @@
+ {
+ #ifdef VULKAN_DEBUG
+ 	if (debug_messenger)
+-		vkDestroyDebugUtilsMessengerEXT(instance, debug_messenger, nullptr);
++		instance_table.vkDestroyDebugUtilsMessengerEXT(instance, debug_messenger, nullptr);
+ 	debug_messenger = VK_NULL_HANDLE;
+ #endif
+ 
+ 	if (owned_instance && instance != VK_NULL_HANDLE)
+ 	{
+-		vkDestroyInstance(instance, nullptr);
++		instance_table.vkDestroyInstance(instance, nullptr);
+ 		instance = VK_NULL_HANDLE;
+ 		owned_instance = false;
+ 	}
+@@ -834,7 +856,14 @@
+ 		ext.num_instance_extensions = uint32_t(enabled_instance_extensions.size());
+ 	}
+ 
+-	volkLoadInstance(instance);
++	if (reuse_instance_dispatch)
++	{
++		if (!instance_factory || owned_instance || volkGetLoadedInstance() != instance)
++			return false;
++	}
++	else
++		volkLoadInstance(instance);
++	volkLoadInstanceTable(&instance_table, instance);
+ 
+ #if defined(VULKAN_DEBUG)
+ 	if (ext.supports_debug_utils)
+diff --git a/Granite/vulkan/context.hpp b/Granite/vulkan/context.hpp
+--- a/Granite/vulkan/context.hpp
++++ b/Granite/vulkan/context.hpp
+@@ -22,6 +22,10 @@
+ 
+ #pragma once
+ 
++#ifdef __linux__
++#include <mutex>
++#endif
++
+ #include "vulkan_headers.hpp"
+ #include "logging.hpp"
+ #include "vulkan_common.hpp"
+@@ -267,6 +271,9 @@
+ 	// If these interface are set, factory->create() calls are used instead of global vkCreateInstance and vkCreateDevice.
+ 	// For deeper API interop scenarios.
+ 	void set_instance_factory(InstanceFactory *factory);
++	// For a caller which serializes global Volk dispatch and keeps this exact
++	// factory-owned instance and its existing table alive.
++	void reuse_global_instance_dispatch() { reuse_instance_dispatch = true; }
+ 	void set_device_factory(DeviceFactory *factory);
+ 
+ 	// Only takes effect if profiles are enabled in build. (GRANITE_VULKAN_PROFILES)
+@@ -320,6 +327,15 @@
+ 		return instance;
+ 	}
+ 
++	const VolkInstanceTable &get_instance_table() const
++	{
++		return instance_table;
++	}
++
++#ifdef __linux__
++	std::unique_lock<std::recursive_timed_mutex> defer_device_retirement() const;
++#endif
++
+ 	VkPhysicalDevice get_gpu() const
+ 	{
+ 		return gpu;
+@@ -412,10 +428,12 @@
+ 
+ private:
+ 	InstanceFactory *instance_factory = nullptr;
++	bool reuse_instance_dispatch = false;
+ 	DeviceFactory *device_factory = nullptr;
+ 	VkDevice device = VK_NULL_HANDLE;
+ 	VkInstance instance = VK_NULL_HANDLE;
+ 	VkPhysicalDevice gpu = VK_NULL_HANDLE;
++	VolkInstanceTable instance_table = {};
+ 	VolkDeviceTable device_table = {};
+ 	SystemHandles handles;
+ 	VkPhysicalDeviceProperties gpu_props = {};
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -129,6 +129,10 @@
+     target_compile_definitions(pyrowave-shared PRIVATE PYROWAVE_EXPORT_SYMBOLS)
+     target_compile_options(pyrowave-shared PRIVATE ${PYROWAVE_CXX_FLAGS})
+     target_include_directories(pyrowave-shared PRIVATE shaders Granite/video)
++    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
++        # Keep process-owned Vulkan dispatch and its instance across provider opens.
++        target_link_options(pyrowave-shared PRIVATE "LINKER:-z,nodelete")
++    endif()
+ 
+     add_executable(pyrowave-c-test pyrowave_c_test.cpp)
+     target_link_libraries(pyrowave-c-test PRIVATE pyrowave-shared granite-volk-headers)
+diff --git a/Granite/vulkan/device.cpp b/Granite/vulkan/device.cpp
+--- a/Granite/vulkan/device.cpp
++++ b/Granite/vulkan/device.cpp
+@@ -169,7 +169,7 @@
+ 		// D3D12_FENCE used to be BINARY type before timelines were introduced to Vulkan.
+ 		if (type != VK_SEMAPHORE_TYPE_BINARY && handle_type != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT)
+ 			info.pNext = &type_info;
+-		vkGetPhysicalDeviceExternalSemaphoreProperties(gpu, &info, &props);
++		get_instance_table().vkGetPhysicalDeviceExternalSemaphoreProperties(gpu, &info, &props);
+ 
+ 		features = props.externalSemaphoreFeatures;
+ 
+@@ -915,14 +915,14 @@
+ 		workarounds.broken_present_fence = true;
+ #endif
+ 
+-	if (ext.supports_tooling_info && vkGetPhysicalDeviceToolPropertiesEXT)
++	if (ext.supports_tooling_info && get_instance_table().vkGetPhysicalDeviceToolPropertiesEXT)
+ 	{
+ 		uint32_t count = 0;
+-		vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, nullptr);
++		get_instance_table().vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, nullptr);
+ 		Util::SmallVector<VkPhysicalDeviceToolPropertiesEXT> tool_props(count);
+ 		for (auto &t : tool_props)
+ 			t = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TOOL_PROPERTIES_EXT };
+-		vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, tool_props.data());
++		get_instance_table().vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, tool_props.data());
+ 		for (auto &t : tool_props)
+ 		{
+ 			LOGI("  Detected attached tool:\n");
+@@ -2832,9 +2832,9 @@
+ 		return;
+ 
+ 	uint32_t count;
+-	vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(gpu, &count, nullptr);
++	get_instance_table().vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(gpu, &count, nullptr);
+ 	std::vector<VkTimeDomainEXT> domains(count);
+-	if (vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(gpu, &count, domains.data()) != VK_SUCCESS)
++	if (get_instance_table().vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(gpu, &count, domains.data()) != VK_SUCCESS)
+ 		return;
+ 
+ 	bool supports_device_domain = false;
+@@ -5218,7 +5218,7 @@
+ 		external_buffer_props_info.handleType = create_info.external.memory_handle_type;
+ 		external_buffer_props_info.usage = VkBufferUsageFlags(usage2.usage);
+ 		external_buffer_props_info.flags = info.flags;
+-		vkGetPhysicalDeviceExternalBufferProperties(gpu, &external_buffer_props_info, &external_buffer_props);
++		get_instance_table().vkGetPhysicalDeviceExternalBufferProperties(gpu, &external_buffer_props_info, &external_buffer_props);
+ 
+ 		bool supports_import = (external_buffer_props.externalMemoryProperties.externalMemoryFeatures &
+ 		                        VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+@@ -5439,13 +5439,13 @@
+ 	if (ext.supports_format_feature_flags2)
+ 	{
+ 		properties2.pNext = properties3;
+-		vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
++		get_instance_table().vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
+ 	}
+ 	else
+ 	{
+ 		// Skip properties3 and synthesize the results instead.
+ 		properties2.pNext = properties3->pNext;
+-		vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
++		get_instance_table().vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
+ 
+ 		properties3->optimalTilingFeatures = properties2.formatProperties.optimalTilingFeatures;
+ 		properties3->linearTilingFeatures = properties2.formatProperties.linearTilingFeatures;
+@@ -5473,7 +5473,7 @@
+ 	info.usage = usage;
+ 	info.flags = flags;
+ 
+-	VkResult res = vkGetPhysicalDeviceImageFormatProperties2(gpu, &info, properties2);
++	VkResult res = get_instance_table().vkGetPhysicalDeviceImageFormatProperties2(gpu, &info, properties2);
+ 	return res == VK_SUCCESS;
+ }
+ 
+@@ -5897,6 +5897,11 @@
+ 	return *table;
+ }
+ 
++const VolkInstanceTable &Device::get_instance_table() const
++{
++	return ctx->get_instance_table();
++}
++
+ #ifndef GRANITE_RENDERDOC_CAPTURE
+ bool Device::init_renderdoc_capture()
+ {
+diff --git a/Granite/vulkan/device.hpp b/Granite/vulkan/device.hpp
+--- a/Granite/vulkan/device.hpp
++++ b/Granite/vulkan/device.hpp
+@@ -252,6 +252,7 @@
+ 	void init_external_swapchain(const std::vector<ImageHandle> &swapchain_images);
+ 	void init_frame_contexts(unsigned count);
+ 	const VolkDeviceTable &get_device_table() const;
++	const VolkInstanceTable &get_instance_table() const;
+ 
+ 	// Profiling
+ 	bool init_performance_counters(CommandBuffer::Type type, const std::vector<std::string> &names);
+diff --git a/Granite/vulkan/memory_allocator.cpp b/Granite/vulkan/memory_allocator.cpp
+--- a/Granite/vulkan/memory_allocator.cpp
++++ b/Granite/vulkan/memory_allocator.cpp
+@@ -575,7 +575,7 @@
+ 		if (device->get_device_features().supports_memory_budget)
+ 			props.pNext = &budget_props;
+ 
+-		vkGetPhysicalDeviceMemoryProperties2(device->get_physical_device(), &props);
++		device->get_instance_table().vkGetPhysicalDeviceMemoryProperties2(device->get_physical_device(), &props);
+ 
+ 		for (uint32_t i = 0; i < num_heaps; i++)
+ 		{
+diff --git a/Granite/vulkan/query_pool.cpp b/Granite/vulkan/query_pool.cpp
+--- a/Granite/vulkan/query_pool.cpp
++++ b/Granite/vulkan/query_pool.cpp
+@@ -115,7 +115,7 @@
+ 		return;
+ 
+ 	uint32_t num_counters = 0;
+-	if (vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
++	if (device->get_instance_table().vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
+ 			device->get_physical_device(),
+ 			queue_family_index,
+ 			&num_counters,
+@@ -128,7 +128,7 @@
+ 	counters.resize(num_counters, { VK_STRUCTURE_TYPE_PERFORMANCE_COUNTER_KHR });
+ 	counter_descriptions.resize(num_counters, { VK_STRUCTURE_TYPE_PERFORMANCE_COUNTER_DESCRIPTION_KHR });
+ 
+-	if (vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
++	if (device->get_instance_table().vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
+ 			device->get_physical_device(),
+ 			queue_family_index,
+ 			&num_counters,
+@@ -301,7 +301,7 @@
+ 	results.resize(active_indices.size());
+ 
+ 	uint32_t num_passes = 0;
+-	vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR(device->get_physical_device(),
++	device->get_instance_table().vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR(device->get_physical_device(),
+ 	                                                        &performance_info, &num_passes);
+ 
+ 	if (num_passes != 1)

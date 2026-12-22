@@ -1,0 +1,25 @@
+[package]
+name = "vibeshine-virtual-screen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vibeshine-sdk = { workspace = true, features = ["json"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "time"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+
+[dev-dependencies]
+vibeshine = { package = "streaming-layers", path = "../layers" }
+vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
+
+[lints.rust]
+unsafe_code = "deny"

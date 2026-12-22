@@ -1,0 +1,195 @@
+diff --git a/Granite/video/scaler.cpp b/Granite/video/scaler.cpp
+index 87087ce..defd0d0 100644
+--- a/Granite/video/scaler.cpp
++++ b/Granite/video/scaler.cpp
+@@ -384,6 +384,15 @@ void VideoScaler::rescale(CommandBuffer &cmd, const RescaleInfo &info)
+ 	ubo->gamma_space_transform[1] = vec4(y_row * luma_scale, luma_offset);
+ 	ubo->gamma_space_transform[2] = vec4(cb_row * chroma_scale, ycbcr_chroma_midpoint);
+ 
++	if (info.ycbcr_transform)
++	{
++		for (unsigned row = 0; row < 3; row++)
++		{
++			const float *c = info.ycbcr_transform + 4 * row;
++			ubo->gamma_space_transform[row] = vec4(c[0], c[1], c[2], c[3]);
++		}
++	}
++
+ 	const Primaries bt709 = {
+ 		{ 0.640f, 0.330f },
+ 		{ 0.300f, 0.600f },
+diff --git a/Granite/video/scaler.hpp b/Granite/video/scaler.hpp
+index 9742212..b047732 100644
+--- a/Granite/video/scaler.hpp
++++ b/Granite/video/scaler.hpp
+@@ -47,6 +47,8 @@ public:
+ 
+ 		bool skip_dither;
+ 		bool force_linear_filtering;
++		// Optional row-major Cr, Y, Cb coefficients for RGB input.
++		const float *ycbcr_transform = nullptr;
+ 	};
+ 
+ 	void set_ycbcr_chroma_midpoint(float midpoint);
+diff --git a/Granite/vulkan/memory_allocator.cpp b/Granite/vulkan/memory_allocator.cpp
+index 3cb8098..c79a896 100644
+--- a/Granite/vulkan/memory_allocator.cpp
++++ b/Granite/vulkan/memory_allocator.cpp
+@@ -1649,7 +1649,11 @@ void DescriptorBufferAllocator::free_buffer_view(const CachedBufferView &view)
+ 
+ void take_ownership_imported_external_memory_handle(const ExternalHandle &handle)
+ {
+-	if (bool(handle) && ExternalHandle::memory_handle_type_imports_by_reference(handle.memory_handle_type))
++	if (bool(handle) && (ExternalHandle::memory_handle_type_imports_by_reference(handle.memory_handle_type)
++#ifndef _WIN32
++	    || handle.memory_handle_type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
++#endif
++	    ))
+ 	{
+ #ifdef _WIN32
+ 		::CloseHandle(handle.handle);
+diff --git a/pyrowave_c.cpp b/pyrowave_c.cpp
+index 1654a18..0e0005f 100644
+--- a/pyrowave_c.cpp
++++ b/pyrowave_c.cpp
+@@ -1172,12 +1172,12 @@ pyrowave_encoder_encode_gpu(pyrowave_encoder encoder,
+ 	return pyrowave_encoder_encode_gpu_inner(encoder, acquire, release, views, rate_control);
+ }
+ 
+-pyrowave_result
+-pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder encoder,
+-                                   const pyrowave_gpu_sync_operation *acquire,
+-                                   const pyrowave_gpu_sync_operation *release,
+-                                   const pyrowave_scaled_encode_info *scaling_info,
+-                                   const pyrowave_rate_control *rate_control)
++static pyrowave_result encode_gpu_scaled(pyrowave_encoder encoder,
++                                         const pyrowave_gpu_sync_operation *acquire,
++                                         const pyrowave_gpu_sync_operation *release,
++                                         const pyrowave_scaled_encode_info *scaling_info,
++                                         const pyrowave_rate_control *rate_control,
++                                         const float *ycbcr_transform)
+ {
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+@@ -1253,6 +1253,7 @@ pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder encoder,
+ 	info.crop_rect = scaling_info->crop_rect;
+ 	info.skip_dither = scaling_info->skip_dither;
+ 	info.force_linear_filtering = scaling_info->force_linear_filtering;
++	info.ycbcr_transform = ycbcr_transform;
+ 	encoder->scaler.set_ycbcr_chroma_midpoint(scaling_info->ycbcr_chroma_midpoint);
+ 	encoder->scaler.set_ycbcr_range(scaling_info->ycbcr_range, ycbcr_range_bit_depth);
+ 
+@@ -1388,9 +1389,35 @@ pyrowave_encoder_set_frame_context(pyrowave_encoder encoder, int context)
+ 	return PYROWAVE_SUCCESS;
+ }
+ 
++pyrowave_result
++pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder encoder,
++                                              const pyrowave_gpu_sync_operation *acquire,
++                                              const pyrowave_gpu_sync_operation *release,
++                                              const pyrowave_scaled_encode_info *scaling_info,
++                                              const pyrowave_rate_control *rate_control)
++{
++    return encode_gpu_scaled(encoder, acquire, release, scaling_info, rate_control, nullptr);
++}
++
++// The caller supplies three affine coefficients rows in Cr, Y, Cb order.
++// The scaler copies the rows into its uniforms during this call.
++extern "C" PYROWAVE_PUBLIC_API pyrowave_result
++pyrowave_amaterasu_encode_scaled_color_v1(pyrowave_encoder encoder,
++                                        const pyrowave_gpu_sync_operation *acquire,
++                                        const pyrowave_gpu_sync_operation *release,
++                                        const pyrowave_scaled_encode_info *scaling_info,
++                                        const pyrowave_rate_control *rate_control,
++                                        const float *ycbcr_transform)
++{
++    if (!ycbcr_transform || scaling_info->view.view_format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
++        scaling_info->view.view_format == VK_FORMAT_G16_B16R16_2PLANE_420_UNORM)
++        return PYROWAVE_ERROR_INVALID_ARGUMENT;
++    return encode_gpu_scaled(encoder, acquire, release, scaling_info, rate_control, ycbcr_transform);
++}
++
+ pyrowave_result
+ pyrowave_encoder_encode_cpu(pyrowave_encoder encoder, const pyrowave_cpu_buffer *buffers,
+-                            const pyrowave_rate_control *rate_control)
++										const pyrowave_rate_control *rate_control)
+ {
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	int num_planes = buffers->format == PYROWAVE_CPU_BUFFER_FORMAT_NV12 ? 2 : 3;
+@@ -2115,3 +2142,76 @@ void pyrowave_decoder_destroy(pyrowave_decoder decoder)
+ 	device->next_frame_context();
+ }
+ }
++
++// Amaterasu requires failure-preserving DMA-BUF import ownership semantics.
++extern "C" PYROWAVE_PUBLIC_API uint32_t pyrowave_amaterasu_import_fd_contract_v1()
++{
++	return 1;
++}
++
++// Flush queued library command buffers before proving borrowed input retired.
++extern "C" PYROWAVE_PUBLIC_API void pyrowave_amaterasu_wait_idle_v1(pyrowave_device device)
++{
++	device->device.wait_idle();
++}
++
++// Exercise the GPU conversion and encoder without any CPU pixel upload. This
++// qualifies the device path; importing a particular capture allocation remains
++// a separate operation and may still fail.
++extern "C" PYROWAVE_PUBLIC_API pyrowave_result
++pyrowave_amaterasu_probe_color_v1(pyrowave_encoder encoder, bool hdr, bool ten_bit, size_t budget,
++                                 const float *ycbcr_transform)
++{
++    if (!encoder || !budget)
++        return PYROWAVE_ERROR_INVALID_ARGUMENT;
++    auto *device = encoder->device;
++    auto info = ImageCreateInfo::immutable_2d_image(
++        encoder->width, encoder->height,
++        hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM);
++    info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
++    info.layout = ImageLayout::General;
++    info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++    auto image = device->create_image(info);
++    if (!image)
++        return PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY;
++    auto cmd = device->request_command_buffer(encoder->pyro_device->queue_type);
++    cmd->image_barrier(*image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
++                      VK_PIPELINE_STAGE_2_NONE, 0,
++                      VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
++    VkClearValue value = {};
++    value.color.float32[0] = value.color.float32[1] = value.color.float32[2] = 0.75f;
++    value.color.float32[3] = 1.0f;
++    cmd->clear_image(*image, value);
++    cmd->image_barrier(*image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
++                      VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
++                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++    device->submit(cmd);
++    pyrowave_scaled_encode_info scaling = {};
++    scaling.view.image = image->get_image();
++    scaling.view.width = encoder->width;
++    scaling.view.height = encoder->height;
++    scaling.view.image_format = scaling.view.view_format = info.format;
++    scaling.view.layout = VK_IMAGE_LAYOUT_GENERAL;
++    scaling.view.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
++    scaling.view.swizzle = VK_COMPONENT_SWIZZLE_IDENTITY;
++    scaling.input_color_space = scaling.output_color_space =
++        hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++    scaling.intermediate_plane_format = ten_bit ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
++    scaling.ycbcr_chroma_midpoint = hdr ? 512.0f / 1023.0f : 128.0f / 255.0f;
++    scaling.skip_dither = true;
++    pyrowave_rate_control rate = {};
++    rate.maximum_bitstream_size = budget;
++    auto result = pyrowave_amaterasu_encode_scaled_color_v1(encoder, nullptr, nullptr, &scaling, &rate,
++                                                            ycbcr_transform);
++    device->wait_idle();
++    return result;
++}
++
++// Called under the encoder lock after readback of this submission. Its fence
++// covers both the scaled input read and the foreign-queue ownership release.
++extern "C" PYROWAVE_PUBLIC_API uint32_t
++pyrowave_amaterasu_frame_fence_signaled_v1(pyrowave_encoder encoder)
++{
++    return encoder && !encoder->pyro_device->cmd && encoder->contexts[encoder->context].queued_fence &&
++           encoder->contexts[encoder->context].queued_fence->wait_timeout(0) ? 1u : 0u;
++}

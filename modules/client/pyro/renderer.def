@@ -1,0 +1,7 @@
+EXPORTS
+    m7_pyro_open_v2
+    m7_pyro_decode_v2
+    m7_pyro_decode_planes
+    m7_pyro_last_failure
+    m7_pyro_decode
+    m7_pyro_close

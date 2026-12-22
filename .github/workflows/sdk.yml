@@ -12,3 +12,23 @@ jobs:
       - run: cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
       - run: cargo test --manifest-path client/Cargo.toml --locked
       - run: sh client/test-headers.sh
+  modules:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: modules
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus0 libavcodec-dev libswscale-dev libva-dev libegl-dev libgles-dev libgbm-dev libdrm-dev libsdl2-dev libgl-dev
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo build --locked -p streaming-input --features updates --example input-map
+      - run: python3 -B test-input.py target/debug/examples/input-map
+      - run: bash build-codecs.sh host.encode "$RUNNER_TEMP"
+      - run: bash build-codecs.sh client.decode "$RUNNER_TEMP"
+      - run: |
+          for name in core-vrr core-repair; do
+            cmake -S "client/$name" -B "$RUNNER_TEMP/$name" -DCMAKE_BUILD_TYPE=Release
+            cmake --build "$RUNNER_TEMP/$name" --parallel 2
+          done

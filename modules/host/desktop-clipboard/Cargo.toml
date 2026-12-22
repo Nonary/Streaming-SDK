@@ -1,0 +1,19 @@
+[package]
+name = "vibeshine-desktop-clipboard"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vibeshine-sdk = { workspace = true, features = ["interfaces"] }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibeshine_invariants"))'] }
+
+[lints.clippy]
+disallowed_methods = "deny"

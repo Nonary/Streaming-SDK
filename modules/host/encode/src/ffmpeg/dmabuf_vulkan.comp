@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// RGB sampling and 2x2 chroma reduction follow Vibeshine Canary
+// src_assets/linux/assets/shaders/vulkan/rgb2yuv.comp at b8e976613424.
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D source;
+#ifdef P010
+layout(set = 0, binding = 1, r16) uniform writeonly image2D luma;
+layout(set = 0, binding = 2, rg16) uniform writeonly image2D chroma;
+#else
+layout(set = 0, binding = 1, r8) uniform writeonly image2D luma;
+layout(set = 0, binding = 2, rg8) uniform writeonly image2D chroma;
+#endif
+
+layout(push_constant) uniform Parameters {
+    ivec4 region;
+    vec2 coefficients;
+    vec2 luma_codes;
+    vec2 chroma_codes;
+    int swap_red_blue;
+} params;
+
+vec3 sample_pixel(ivec2 pos) {
+    ivec2 scaled = pos - params.region.xy;
+    if (any(lessThan(scaled, ivec2(0))) || any(greaterThanEqual(scaled, params.region.zw)))
+        return vec3(0.0);
+    vec3 sample_rgb = textureLod(source, (vec2(scaled) + 0.5) / vec2(params.region.zw), 0.0).rgb;
+    return params.swap_red_blue != 0 ? sample_rgb.bgr : sample_rgb;
+}
+
+float lightness(vec3 rgb) {
+    float kr = params.coefficients.x;
+    float kb = params.coefficients.y;
+    return dot(vec3(kr, 1.0 - kr - kb, kb), rgb);
+}
+
+float packed_code(float code) {
+#ifdef P010
+    return roundEven(clamp(code, 0.0, 1023.0)) * (64.0 / 65535.0);
+#else
+    return roundEven(code) / 255.0;
+#endif
+}
+
+void main() {
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pos, imageSize(luma))))
+        return;
+
+    vec3 rgb = sample_pixel(pos);
+    float y = lightness(rgb);
+    imageStore(luma, pos, vec4(packed_code(y * params.luma_codes.x + params.luma_codes.y)));
+
+    if (all(equal(pos & 1, ivec2(0)))) {
+        vec3 avg = (rgb + sample_pixel(pos + ivec2(1, 0)) +
+                    sample_pixel(pos + ivec2(0, 1)) + sample_pixel(pos + ivec2(1, 1))) * 0.25;
+        y = lightness(avg);
+        vec2 cbcr = (avg.br - vec2(y)) / (2.0 * (1.0 - params.coefficients.yx));
+        cbcr = cbcr * params.chroma_codes.x + params.chroma_codes.y;
+        imageStore(chroma, pos >> 1, vec4(packed_code(cbcr.x), packed_code(cbcr.y), 0.0, 0.0));
+    }
+}
