@@ -27,9 +27,50 @@ For a client, call `streaming_input::vk(scancode)`. For a host, iterate `streami
 | Tsuki | `core.vrr` | `video-pacing/1` | Bundled Linux or Windows pacing library |
 | Tsuki | `core.video-repair.fsr3` | `video-repair/1` | Bundled Linux or Windows repair library |
 
-The two keyboard maps can ship separately. Input device ownership, controller drivers and event routing remain in the apps. The FFmpeg artifacts implement the C entry points used by the Rust adapters. Keep the ABI, struct layouts, build capabilities and system libraries compatible. The host checks the complete set of required encoder symbols before opening handles. The client passes its own clock to the decoder. PyroWave and direct GPU paths outside these bridges stay linked. Pacing and repair updates reuse the original package's binding and settings schema.
+The FFmpeg libraries implement C calls used by the Rust adapters. Keep struct layouts, capabilities and system dependencies compatible. `host.encode` replaces the FFmpeg bridge alone. `host.encoder` below replaces the Rust encoding provider, including native NVENC.
 
-[Additional host crates](host) include audio, clipboard, display management, virtual screens, Steam library, TrueHDR, PyroWave, Apollo compatibility and remote sessions. Add their paths individually. Apollo and remote sessions can also ship through Amaterasu's existing [signed Linux worker updater](https://github.com/Nonary/Amaterasu/blob/main/docs/package-updates.md) using their `worker` features. Linked Rust implementations outside the table still require a rebuild. The SDK never passes Rust trait objects across a shared library boundary.
+### Tsuki provider updates
+
+Run `moonlight-7 modules list` on the installed package. Each row gives the ID, contract, target and bundled version to use with `publish.py`. Every [provider slot](https://github.com/Nonary/Tsuki/blob/main/docs/core-plugins.md) supports versioned package bindings. This includes launcher resources, protocol data, session hooks, host and session providers, pacing, decode, rendering, filters, repair, video sources, drawing, controllers, desktop input, audio and data output. A binding that shares a library follows the library owner's update. A binding without a valid version needs a package revision first.
+
+For linked defaults such as `core.sdl-render` and `core.sdl-gamepad`, publish a [native provider](../client/include) implementing the listed C contract and exact ID. The original implementation stays in the executable for fallback. Install both GameStream host and session replacements before first activation. Thereafter update either independently while preserving their shared protocol. Use a Qt RCC for the launcher and JSON for client protocol data. Keep the existing settings schema and permissions. Use `plugins check-media` to verify the installed native tables.
+
+### Linux modular packages
+
+The modular build adds the following independently signed libraries. Ordinary Cargo builds retain static linking for these components.
+
+| Package | IDs |
+| --- | --- |
+| Amaterasu | `host.input-devices`, `host.audio`, `host.desktop-clipboard`, `host.remote-sessions`, `host.apollo-compat`, `host.steam-library` |
+| Amaterasu | `host.virtual-screen`, `host.display-engine`, `host.encoder`, `host.truehdr`, `host.pyrowave` |
+| Tsuki | `core.common-c` (Common-C and ENet together) |
+
+The [input device crate](host/input-devices) includes packet decoding, Linux controllers and uinput, and Windows desktop input. The host still checks session permissions and owns its driver integrations. The optional layer harness supports tests and service integration.
+
+Start with a recursive app checkout, the app's usual native build dependencies and pinned sources, Rust, binutils, glibc and patchelf. From the app root, fetch dependencies once, then choose the matching build command. The output directory must be new. Package the whole directory alongside the app's ordinary assets and core plugins.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path sdk/modules/Cargo.toml
+# Amaterasu
+python3 -B sdk/modules/distribution.py build host . out/host --target-dir target/modular
+out/host/vibeshine-core modules list
+# Tsuki
+python3 -B sdk/modules/distribution.py build client . out/client --target-dir target/modular
+out/client/moonlight-7 modules list
+```
+
+Use one trusted private installation per service account and update configuration. Start the named executable, which verifies local selections, restores bundled libraries if needed and replaces changed files in `active/` by atomic rename before starting `streaming-runtime`. The account needs write access to `active/` when switching. Keep the bootstrap, runtime, bundled files and `components.json` together. Rollback commands for these libraries work even when the runtime cannot start.
+
+To ship a fix, keep the original package as the baseline, build the edited source with identical dependencies, profile, target and toolchain into a separate directory, and sign only the changed library. For example, from Amaterasu with the new build in `out/candidate` run
+
+```sh
+python3 -B sdk/modules/distribution.py publish out/host out/input-feed /private/input.pem \
+  out/candidate/bundled/libvibeshine_input_devices.so host.input-devices 0.1.1
+python3 -B sdk/modules/test-distribution.py out/host
+```
+
+Use a distinct feed per module, target and baseline contract. Only pass trusted build outputs to the publisher. It checks the filename, original digest, Rust compiler identity for host libraries and dynamic symbol resolution against the original runtime and peers with `ldd -r`. The signed contract fingerprints the distribution. **Rust has no stable native ABI.** These checks cannot prove layout, ownership, inlining or behavior compatibility. Limit releases to compatible implementation changes, test with the original package and supported combinations of peer updates, and ship a fresh application for incompatible changes. Independently built forks need their own native builds and signing feeds. C contracts and data modules can share a feed across compatible builds.
 
 ## Install a single update
 

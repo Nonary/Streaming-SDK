@@ -256,6 +256,11 @@ pub fn selected(m: &Module) -> Result<Option<Installed>> {
         .map(|s| store.load(m, &s, false))
         .transpose()
 }
+/// Tab-separated release coordinates for distributors and CLI users.
+pub fn describe(m: &Module) {
+    println!("{}\t{}\t{}\t{}", m.id, m.contract, m.target, m.bundled);
+}
+
 pub fn command(m: &Module, action: &str) -> Result<()> {
     let store = Store::open(m)?.ok_or("no pinned source for this module in STREAMING_MODULES")?;
     println!("{} {}", m.id, store.action(m, action)?);

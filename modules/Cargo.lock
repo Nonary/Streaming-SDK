@@ -864,6 +864,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibeshine-input-devices"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "streaming-input",
+ "streaming-layers",
+ "vibeshine-sdk",
+ "windows",
+]
+
+[[package]]
 name = "vibeshine-remote-sessions"
 version = "0.1.0"
 dependencies = [
