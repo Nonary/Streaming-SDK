@@ -1,0 +1,9 @@
+{
+  "contract": "video-source/1",
+  "id": "core.video-source.pattern",
+  "version": "1.0.0",
+  "name": "Test pattern",
+  "settings": [
+    {"key": "enabled", "kind": "boolean", "label": "Provide the test pattern", "default": true}
+  ]
+}

@@ -1,0 +1,56 @@
+<RCC>
+  <!-- Keep the public import available even when the stock scene is absent. -->
+  <qresource prefix="/qt/qml">
+    <file>Moonlight/Ui/qmldir</file>
+    <file>Moonlight/Ui/Badge.qml</file>
+    <file>Moonlight/Ui/Breadcrumbs.qml</file>
+    <file>Moonlight/Ui/Breakdown.qml</file>
+    <file>Moonlight/Ui/BusyIndicator.qml</file>
+    <file>Moonlight/Ui/Button.qml</file>
+    <file>Moonlight/Ui/CheckBox.qml</file>
+    <file>Moonlight/Ui/Choice.qml</file>
+    <file>Moonlight/Ui/ComboBox.qml</file>
+    <file>Moonlight/Ui/ConfirmDialog.qml</file>
+    <file>Moonlight/Ui/Decoration.qml</file>
+    <file>Moonlight/Ui/Disclosure.qml</file>
+    <file>Moonlight/Ui/Divider.qml</file>
+    <file>Moonlight/Ui/EmptyState.qml</file>
+    <file>Moonlight/Ui/FieldFrame.qml</file>
+    <file>Moonlight/Ui/GameTile.qml</file>
+    <file>Moonlight/Ui/HostTile.qml</file>
+    <file>Moonlight/Ui/KeyGlyph.qml</file>
+    <file>Moonlight/Ui/KeyHint.qml</file>
+    <file>Moonlight/Ui/KeyValue.qml</file>
+    <file>Moonlight/Ui/Label.qml</file>
+    <file>Moonlight/Ui/LevelMeter.qml</file>
+    <file>Moonlight/Ui/Mark.qml</file>
+    <file>Moonlight/Ui/Metric.qml</file>
+    <file>Moonlight/Ui/NavItem.qml</file>
+    <file>Moonlight/Ui/Notice.qml</file>
+    <file>Moonlight/Ui/OptionLabel.qml</file>
+    <file>Moonlight/Ui/Pager.qml</file>
+    <file>Moonlight/Ui/Panel.qml</file>
+    <file>Moonlight/Ui/PluginRow.qml</file>
+    <file>Moonlight/Ui/ProgressBar.qml</file>
+    <file>Moonlight/Ui/RadioButton.qml</file>
+    <file>Moonlight/Ui/RangeSlider.qml</file>
+    <file>Moonlight/Ui/SearchField.qml</file>
+    <file>Moonlight/Ui/SectionHeader.qml</file>
+    <file>Moonlight/Ui/Segments.qml</file>
+    <file>Moonlight/Ui/SettingRow.qml</file>
+    <file>Moonlight/Ui/SettingsForm.qml</file>
+    <file>Moonlight/Ui/Slider.qml</file>
+    <file>Moonlight/Ui/SliderThumb.qml</file>
+    <file>Moonlight/Ui/Sparkline.qml</file>
+    <file>Moonlight/Ui/Stepper.qml</file>
+    <file>Moonlight/Ui/StreamProfile.qml</file>
+    <file>Moonlight/Ui/Swatches.qml</file>
+    <file>Moonlight/Ui/Switch.qml</file>
+    <file>Moonlight/Ui/TextArea.qml</file>
+    <file>Moonlight/Ui/TextField.qml</file>
+    <file>Moonlight/Ui/Theme.qml</file>
+    <file>Moonlight/Ui/ThemePreference.qml</file>
+    <file>Moonlight/Ui/Toast.qml</file>
+    <file>Moonlight/Ui/ToolTip.qml</file>
+  </qresource>
+</RCC>

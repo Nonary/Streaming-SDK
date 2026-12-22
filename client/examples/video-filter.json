@@ -1,0 +1,12 @@
+{
+  "contract": "video-filter/1",
+  "id": "core.video-filter.levels",
+  "version": "1.0.0",
+  "name": "Luma levels",
+  "settings": [
+    {"key": "enabled", "kind": "boolean", "label": "Adjust brightness", "default": true},
+    {"key": "direction", "kind": "choice", "label": "Direction", "choices": ["Lighter", "Darker"], "default": "Lighter"},
+    {"key": "strength", "kind": "integer", "label": "Adjustment (%)", "min": 0, "max": 25, "default": 5,
+     "help": "Shift the luma samples by this percentage of their full range."}
+  ]
+}

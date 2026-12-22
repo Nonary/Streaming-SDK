@@ -1,0 +1,19 @@
+{
+  "providers": [{
+    "package": {
+      "id": "example.discovery",
+      "pinned_key": "plugin.pem",
+      "signature": "plugin.sig",
+      "executable": "worker"
+    },
+    "interface": "example.discovery",
+    "major": 1
+  }],
+  "hooks": [{
+    "name": "client.before_auth.v1",
+    "timeout_ms": 100,
+    "participants": [
+      { "interface": "example.discovery", "major": 1, "operation": "client.before_auth.v1" }
+    ]
+  }]
+}

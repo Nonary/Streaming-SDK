@@ -1,0 +1,10 @@
+{
+  "contract": "video-draw/1",
+  "id": "core.video-draw.cursor",
+  "version": "1.0.0",
+  "name": "Local cursor",
+  "settings": [
+    {"key": "enabled", "kind": "boolean", "label": "Draw the pointer locally", "default": true},
+    {"key": "size", "kind": "integer", "label": "Size (pixels)", "min": 8, "max": 256, "default": 32}
+  ]
+}

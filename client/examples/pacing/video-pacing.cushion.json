@@ -1,0 +1,11 @@
+{
+  "contract": "video-pacing/1",
+  "id": "core.vrr.cushion",
+  "version": "1.0.0",
+  "name": "Extra cushion",
+  "supports": {"core.vrr": ">=1.9, <2"},
+  "settings": [
+    {"key": "enabled", "kind": "boolean", "label": "Add a cushion to VRR", "default": true},
+    {"key": "cushion_us", "kind": "integer", "label": "Cushion (µs)", "min": 0, "max": 8000, "default": 1000}
+  ]
+}

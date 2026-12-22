@@ -1,0 +1,9 @@
+{
+  "contract": "video-draw/1",
+  "id": "core.video-draw.vignette",
+  "version": "1.0.0",
+  "name": "Vignette",
+  "claims": ["picture.effect"],
+  "supports": {"core.video-draw.warm": "^1"},
+  "settings": [{"key": "enabled", "kind": "boolean", "label": "Enable the vignette", "default": true}]
+}

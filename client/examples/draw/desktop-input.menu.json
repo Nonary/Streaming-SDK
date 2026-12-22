@@ -1,0 +1,8 @@
+{
+  "contract": "desktop-input/1",
+  "id": "core.desktop-input.menu",
+  "version": "1.0.0",
+  "name": "Example menu input",
+  "library": "core.video-draw.menu",
+  "claims": ["input.key.F8"]
+}

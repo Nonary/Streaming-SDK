@@ -1,0 +1,11 @@
+{
+  "contract": "video-draw/1",
+  "id": "core.video-draw.split",
+  "version": "1.0.0",
+  "name": "Split screen",
+  "claims": ["picture.place"],
+  "settings": [
+    {"key": "enabled", "kind": "boolean", "label": "Enable split screen", "default": true},
+    {"key": "share", "kind": "integer", "label": "Stream width (%)", "min": 10, "max": 90, "default": 50}
+  ]
+}

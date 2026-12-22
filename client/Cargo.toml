@@ -1,0 +1,12 @@
+[package]
+name = "tsuki-sdk"
+version = "0.1.0"
+edition = "2024"
+description = "Tsuki presentation hooks and timing feed contracts"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

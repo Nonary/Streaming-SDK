@@ -1,0 +1,8 @@
+{
+  "contract": "video-draw/1",
+  "id": "core.video-draw.warm",
+  "version": "1.0.0",
+  "name": "Warm colours",
+  "claims": ["picture.effect"],
+  "settings": [{"key": "enabled", "kind": "boolean", "label": "Enable warm colours", "default": true}]
+}

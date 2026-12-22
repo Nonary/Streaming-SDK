@@ -1,0 +1,7 @@
+{
+  "contract": "video-draw/1",
+  "id": "core.video-draw.menu",
+  "version": "1.0.0",
+  "name": "Example menu",
+  "settings": [{"key": "enabled", "kind": "boolean", "label": "Enable the menu", "default": true}]
+}

@@ -1,0 +1,13 @@
+{
+  "contract": "video-draw/1",
+  "id": "core.video-draw.zoom",
+  "version": "1.0.0",
+  "name": "Zoom",
+  "claims": ["picture.view"],
+  "settings": [
+    {"key": "enabled", "kind": "boolean", "label": "Enable zoom", "default": true},
+    {"key": "level", "kind": "integer", "label": "Zoom (%)", "min": 100, "max": 800, "default": 200},
+    {"key": "x", "kind": "integer", "label": "Horizontal position (%)", "min": 0, "max": 100, "default": 50},
+    {"key": "y", "kind": "integer", "label": "Vertical position (%)", "min": 0, "max": 100, "default": 50}
+  ]
+}

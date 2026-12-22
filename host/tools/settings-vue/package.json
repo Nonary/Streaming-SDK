@@ -1,0 +1,17 @@
+{
+  "name": "@vibeshine/settings-vue",
+  "version": "0.1.0",
+  "description": "Compile Vibeshine plugin settings layouts from Vue templates",
+  "type": "module",
+  "exports": "./index.mjs",
+  "bin": {
+    "vibeshine-settings-vue": "./cli.mjs"
+  },
+  "files": ["cli.mjs", "index.mjs"],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@vue/compiler-dom": "3.5.18"
+  }
+}

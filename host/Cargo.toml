@@ -1,0 +1,72 @@
+[package]
+name = "vibeshine-sdk"
+version = "0.7.0"
+edition = "2024"
+description = "Host-provided APIs for Amaterasu plugins"
+publish = false
+
+[workspace]
+members = ["examples/plugin-interfaces/*"]
+default-members = ["."]
+resolver = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[features]
+lifecycle-tests = []
+json = ["dep:serde", "serde/derive", "dep:serde_json"]
+interfaces = ["json", "serde/rc"]
+worker = ["interfaces", "dep:rustix"]
+
+[dependencies]
+serde = { version = "1", optional = true }
+serde_json = { version = "1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["event", "net"], optional = true }
+
+[[example]]
+name = "state_worker"
+required-features = ["worker"]
+
+[[test]]
+name = "worker_compatibility"
+harness = false
+required-features = ["worker"]
+
+[[example]]
+name = "session_hooks"
+required-features = ["worker"]
+
+[[example]]
+name = "client_primary"
+required-features = ["worker"]
+
+[[example]]
+name = "client_profiles"
+required-features = ["worker"]
+
+[[example]]
+name = "profiles_store"
+required-features = ["worker"]
+
+[[example]]
+name = "client_dialect"
+required-features = ["worker"]
+
+[[example]]
+name = "client_extension"
+required-features = ["worker"]
+
+[[example]]
+name = "client_listener"
+required-features = ["worker"]
+
+[[example]]
+name = "client_text"
+required-features = ["worker"]
+
+[[example]]
+name = "client_menu"
+required-features = ["worker"]

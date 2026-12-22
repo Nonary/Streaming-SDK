@@ -1,0 +1,14 @@
+name: SDK checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
+      - run: cargo test --manifest-path client/Cargo.toml --locked
+      - run: sh client/test-headers.sh

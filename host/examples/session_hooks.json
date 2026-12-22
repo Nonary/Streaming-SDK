@@ -1,0 +1,34 @@
+{
+  "providers": [{
+    "package": {
+      "id": "example.controller",
+      "pinned_key": "plugin.pem",
+      "signature": "plugin.sig",
+      "executable": "worker"
+    },
+    "interface": "example.controller",
+    "major": 1,
+    "access": {
+      "private_state": true,
+      "grants": [
+        { "interface": "vibeshine.session", "major": 1, "operation": "current" }
+      ]
+    }
+  }],
+  "hooks": [
+    {
+      "name": "session.prepare.v1",
+      "timeout_ms": 80,
+      "participants": [
+        { "interface": "example.controller", "major": 1, "operation": "prepare" }
+      ]
+    },
+    {
+      "name": "session.event.v1",
+      "timeout_ms": 250,
+      "participants": [
+        { "interface": "example.controller", "major": 1, "operation": "event" }
+      ]
+    }
+  ]
+}

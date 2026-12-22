@@ -1,0 +1,31 @@
+{
+  "providers": [
+    {
+      "package": {
+        "id": "example.preferences",
+        "pinned_key": "plugin.pem",
+        "signature": "plugin.sig",
+        "executable": "worker"
+      },
+      "interface": "vibeshine.client-protocol",
+      "major": 2,
+      "access": {
+        "grants": [
+          {"interface": "example.presets", "major": 1, "operation": "read"},
+          {"interface": "example.presets", "major": 1, "operation": "write"}
+        ]
+      }
+    },
+    {
+      "package": {
+        "id": "example.store",
+        "pinned_key": "store/plugin.pem",
+        "signature": "store/plugin.sig",
+        "executable": "store/worker"
+      },
+      "interface": "example.presets",
+      "major": 1,
+      "access": {"private_state": true}
+    }
+  ]
+}

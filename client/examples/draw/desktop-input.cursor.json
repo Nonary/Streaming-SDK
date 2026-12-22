@@ -1,0 +1,8 @@
+{
+  "contract": "desktop-input/1",
+  "id": "core.desktop-input.cursor",
+  "version": "1.0.0",
+  "name": "Local cursor position",
+  "claims": [],
+  "library": "core.video-draw.cursor"
+}
