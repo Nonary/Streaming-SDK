@@ -1,0 +1,36 @@
+--- a/pyrowave_common.cpp
++++ b/pyrowave_common.cpp
+@@ -286,4 +286,33 @@
+ 	});
+ 
++	// Both variants keep the embedded program's bindings and specialization IDs.
++	const auto &gpu = device->get_gpu_properties();
++	const auto &features = device->get_device_features();
++	if (gpu.vendorID == 0x1002 && gpu.deviceID == 0x1435 &&
++	    features.driver_id == VK_DRIVER_ID_MESA_RADV && !use_readonly_texel_buffer)
++	{
++		auto replace = [this](Program *&program, const auto &code) {
++			const auto &bindings = program->get_shader(ShaderStage::Compute)->get_layout();
++			if (auto *optimized = device->request_program(code, sizeof(code), &bindings))
++				program = optimized;
++		};
++		static const uint32_t dequant[] =
++#include "deck_dequant.inc"
++		;
++		if (!shaders.wavelet_dequant[0])
++			return false;
++		replace(shaders.wavelet_dequant[0], dequant);
++
++		// Precision 1 uses FP16 shared storage with FP32 lifting. Leave the
++		// other precision modes and the packed uint fallback untouched.
++		if (features.vk12_features.shaderFloat16 && shaders.idwt[1])
++		{
++			static const uint32_t idwt[] =
++#include "deck_idwt.inc"
++			;
++			replace(shaders.idwt[1], idwt);
++		}
++	}
++
+ 	return true;
+ }

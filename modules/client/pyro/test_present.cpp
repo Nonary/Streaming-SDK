@@ -1264,12 +1264,29 @@ int main(int argc, char **argv) try {
     report("draw", draw);
     report("sum", totalUs);
   }
-  if (moving)
+  // Compare separate builds before the reference path rounds R16 to 10 bits.
+  // With alternating motion, run both even and odd counts to cover both units.
+  const char *dump = std::getenv("SOOKI_BENCH_DUMP");
+  if (moving && !dump)
     return 0; // Pixel accuracy is checked by motionTest.
+  require(!subsampled, "raw comparison requires full-size chroma planes");
   auto pixels = readback(*d);
   std::vector<uint16_t> original[3];
   for (int j = 0; j < 3; j++)
     original[j] = readback<uint16_t>(*d, j);
+  if (dump) {
+    std::ofstream output(dump, std::ios::binary);
+    auto write = [&](const auto &plane) {
+      output.write(reinterpret_cast<const char *>(plane.data()),
+                   plane.size() * sizeof(plane[0]));
+    };
+    write(pixels);
+    for (const auto &plane : original)
+      write(plane);
+    output.close();
+    require(output.good(), "could not write RGB10 and R16 comparison frame");
+    return 0;
+  }
   d.reset();
   std::unique_ptr<Provider, decltype(&m7_pyro_close)> ref(
       m7_pyro_open_v2(0x80000, W, H), m7_pyro_close);

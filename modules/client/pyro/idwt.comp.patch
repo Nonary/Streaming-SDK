@@ -1,0 +1,65 @@
+--- a/idwt.comp
++++ b/idwt.comp
+@@ -47,8 +47,11 @@
+ }
+
+-void load_image_with_apron()
++// Each gather covers 2x2 coefficients per band. Cover the whole 20x20
++// tile (including the mirror apron) in two batches of 64 and 36 lanes.
++const uint GatherWidth = (BLOCK_SIZE_HALF + 2 * APRON_HALF) / 2;
++
++void gather_tile(ivec2 base_coord, uint i)
+ {
+-    ivec2 base_coord = ivec2(gl_WorkGroupID.xy) * ivec2(BLOCK_SIZE_HALF) - APRON_HALF;
+-    ivec2 local_coord0 = 2 * unswizzle8x8(local_index);
++    ivec2 local_coord0 = 2 * ivec2(i % GatherWidth, i / GatherWidth);
+     ivec2 coord0 = base_coord + local_coord0;
+
+@@ -59,24 +62,13 @@
+     VEC4 texels3 = LowpassOnly ? VEC4(0.0) : VEC4(textureGather(uTexture, vec3(generate_mirror_uv(coord0, false, false), 3.0), 0)).wxzy;
+     write_shared_4x4(local_coord0, texels0, texels1, texels2, texels3);
++}
+
+-    ivec2 local_coord_horiz = ivec2(BLOCK_SIZE_HALF + 2 * (local_index % 2u), 2 * (local_index / 2u));
+-    if (local_coord_horiz.y < BLOCK_SIZE_HALF + 2 * APRON_HALF)
+-    {
+-        texels0 = VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_horiz, true, true), 0.0), 0)).wxzy;
+-        texels1 = LowpassOnly ? VEC4(0.0) : VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_horiz, false, true), 2.0), 0)).wxzy;
+-        texels2 = LowpassOnly ? VEC4(0.0) : VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_horiz, true, false), 1.0), 0)).wxzy;
+-        texels3 = LowpassOnly ? VEC4(0.0) : VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_horiz, false, false), 3.0), 0)).wxzy;
+-        write_shared_4x4(local_coord_horiz, texels0, texels1, texels2, texels3);
+-    }
+-
+-    ivec2 local_coord_vert = local_coord_horiz.yx;
+-    if (local_coord_vert.x < BLOCK_SIZE_HALF)
+-    {
+-        texels0 = VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_vert, true, true), 0.0), 0)).wxzy;
+-        texels1 = LowpassOnly ? VEC4(0.0) : VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_vert, false, true), 2.0), 0)).wxzy;
+-        texels2 = LowpassOnly ? VEC4(0.0) : VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_vert, true, false), 1.0), 0)).wxzy;
+-        texels3 = LowpassOnly ? VEC4(0.0) : VEC4(textureGather(uTexture, vec3(generate_mirror_uv(base_coord + local_coord_vert, false, false), 3.0), 0)).wxzy;
+-        write_shared_4x4(local_coord_vert, texels0, texels1, texels2, texels3);
+-    }
++void load_image_with_apron()
++{
++    ivec2 base_coord = ivec2(gl_WorkGroupID.xy) * ivec2(BLOCK_SIZE_HALF) - APRON_HALF;
++    gather_tile(base_coord, local_index);
++    uint next = local_index + gl_WorkGroupSize.x;
++    if (next < GatherWidth * GatherWidth)
++        gather_tile(base_coord, next);
+
+     barrier();
+@@ -202,9 +194,11 @@
+     barrier();
+
+-    ivec2 local_coord = unswizzle8x8(local_index);
++    // Read the transposed pairs in 16x4 groups. Each lane still writes
++    // both samples, with the original rounding and range conversion.
++    ivec2 local_coord = ivec2(local_index % 16u, local_index / 16u);
+
+-    for (int y = local_coord.y; y < BLOCK_SIZE_HALF; y += 8)
++    for (int y = local_coord.y; y < BLOCK_SIZE_HALF; y += 4)
+     {
+-        for (int x = local_coord.x; x < BLOCK_SIZE; x += 8)
++        for (int x = local_coord.x; x < BLOCK_SIZE; x += 16)
+         {
+             VEC2 v = load_shared(y, x);

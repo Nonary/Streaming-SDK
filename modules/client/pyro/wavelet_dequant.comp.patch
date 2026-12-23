@@ -1,0 +1,38 @@
+--- a/wavelet_dequant.comp
++++ b/wavelet_dequant.comp
+@@ -131,4 +131,5 @@
+     int plane_iterations = int(q_bits + local_control_word);
+ 
++    // Planes arrive most significant first. Append one bit at a time.
+     for (int q = plane_iterations - 1; q >= 0; q--)
+     {
+@@ -136,5 +137,5 @@
+         {
+             int decoded = int(bitfieldExtract(payload, b, 1));
+-            decoded_abs[b] = bitfieldInsert(decoded_abs[b], decoded, q, 1);
++            decoded_abs[b] = (decoded_abs[b] << 1) | decoded;
+         }
+         byte_offset++;
+@@ -436,16 +437,14 @@
+     }
+ 
+-    int sign_counter = 0;
+-
+-    // Clock out the sign bits as needed.
++    // Only nonzero coefficients consume signs. Flip exactly the IEEE sign
++    // bit and advance the word without a divergent branch.
+     for (int i = 0; i < 4; i++)
+     {
+         for (int j = 0; j < 2; j++)
+         {
+-            if (v[j][i] != 0.0)
+-            {
+-                v[j][i] *= 1.0 - 2.0 * float(bitfieldExtract(sign_word, sign_counter, 1));
+-                sign_counter++;
+-            }
++            bool present = v[j][i] != 0.0;
++            uint sign = present ? (sign_word << 31) : 0u;
++            v[j][i] = uintBitsToFloat(floatBitsToUint(v[j][i]) ^ sign);
++            sign_word >>= uint(present);
+         }
+     }

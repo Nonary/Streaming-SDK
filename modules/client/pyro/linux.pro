@@ -11,6 +11,29 @@ INCLUDEPATH += $$FRAMING
 SOURCES += $$PWD/renderer.cpp $$FRAMING/pyrowaveframing.cpp
 !contains(PYRO_LEGACY_10BIT, 1): DEFINES += M7_PYRO_CPU_UNORM16
 
+# Build the Deck variant on cross-build hosts too. Toolchains without the
+# shader tools retain the embedded programs. Never modify the shared checkout.
+isEmpty(PYRO_DECK_SHADERS):system(command -v glslc >/dev/null && command -v patch >/dev/null): PYRO_DECK_SHADERS = 1
+contains(PYRO_DECK_SHADERS, 1) {
+    PW_COMMON = $$PW_DIR/pyrowave_common.cpp
+    SOURCES -= $$PW_COMMON
+    deck.input = PW_COMMON
+    deck.output = deck_common.cpp
+    deck.depends = $$PWD/pyrowave_common.cpp.patch $$PWD/wavelet_dequant.comp.patch $$PWD/idwt.comp.patch \
+                   $$PW_DIR/shaders/idwt.comp $$PW_DIR/shaders/dwt_common.h \
+                   $$PW_DIR/shaders/wavelet_dequant.comp $$PW_DIR/shaders/dwt_swizzle.h \
+                   $$PW_DIR/shaders/dwt_quant_scale.h $$PW_DIR/shaders/constants.h
+    deck.commands = patch --batch --fuzz=0 --no-backup-if-mismatch -o deck_dequant.comp $$PW_DIR/shaders/wavelet_dequant.comp $$PWD/wavelet_dequant.comp.patch && \
+                    glslc -O --target-env=vulkan1.2 -I$$PW_DIR/shaders -DSTORAGE_MODE=0 -mfmt=c deck_dequant.comp -o deck_dequant.inc && \
+                    patch --batch --fuzz=0 --no-backup-if-mismatch -o deck_idwt.comp $$PW_DIR/shaders/idwt.comp $$PWD/idwt.comp.patch && \
+                    glslc -O --target-env=vulkan1.2 -I$$PW_DIR/shaders -DPRECISION=1 -DFP16=1 -mfmt=c deck_idwt.comp -o deck_idwt.inc && \
+                    patch --batch --fuzz=0 --no-backup-if-mismatch -o deck_common.tmp ${QMAKE_FILE_IN} $$PWD/pyrowave_common.cpp.patch && \
+                    mv deck_common.tmp ${QMAKE_FILE_OUT}
+    deck.variable_out = SOURCES
+    QMAKE_EXTRA_COMPILERS += deck
+    QMAKE_CLEAN += deck_dequant.comp deck_dequant.inc deck_idwt.comp deck_idwt.inc deck_common.tmp
+}
+
 # Compile the presentation shaders into the archive. No runtime shader compiler.
 CONFIG += link_pkgconfig
 PKGCONFIG += sdl2
