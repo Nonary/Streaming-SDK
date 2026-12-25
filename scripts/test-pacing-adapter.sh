@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Optional path to a built streaming-plugins-c library for the standalone C presenter.
+if [[ -n ${1:-} ]]; then manager=$(realpath "$1"); fi
 cd "$(dirname "$0")/.."
 scratch=$(mktemp -d); trap 'rm -rf "$scratch"' EXIT
 vrr=modules/client/qt-vrr/app/streaming/video/ffmpeg-renderers/pacer/vrr
@@ -23,6 +25,17 @@ cc -std=c11 -Wall -Wextra -Werror -shared -fPIC -Iclient/include client/examples
 cc -std=c11 -Wall -Wextra -Werror -shared -fPIC runtime/native/tests/pacing_addon.c -o "$scratch/addon.so"
 cc -std=gnu11 -Wall -Wextra -Werror -g -fsanitize=address,undefined runtime/native/tests/pacing_stack.c -ldl -o "$scratch/stack"
 "$scratch/stack" "$scratch/plugin/core.vrr.so" "$scratch/cushion.so" "$scratch/addon.so"
+if [[ -n ${1:-} ]]; then
+  mkdir -m 700 "$scratch/data" "$scratch/base" "$scratch/both"
+  for dir in base both; do
+    cp modules/client/core-vrr/video-pacing.json "$scratch/plugin/core.vrr.so" "$scratch/$dir/"
+  done
+  cp "$scratch/cushion.so" "$scratch/both/core.vrr.cushion.so"
+  cp client/examples/pacing/video-pacing.cushion.json "$scratch/both/"
+  cc -std=c11 -Wall -Wextra -Werror -Iclient/include examples/plugin-only/pacing.c "$manager" \
+    -Wl,-rpath,"$(dirname "$manager")" -o "$scratch/presenter"
+  "$scratch/presenter" "$scratch/data" "$scratch/base" "$scratch/both"
+fi
 c++ -std=c++17 -O2 modules/client/core-repair/test_pacing.cpp $(pkg-config --cflags --libs sdl2) -o "$scratch/repair"
 "$scratch/repair" "$scratch/plugin/core.vrr.so"
 c++ -std=c++17 -O2 runtime/native/tests/capture_latency.cpp modules/client/pacing.cpp "$vrr/vrrtimingcontroller.cpp" $(pkg-config --cflags --libs libavutil sdl2) -o "$scratch/latency"

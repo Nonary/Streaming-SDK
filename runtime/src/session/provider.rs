@@ -82,7 +82,7 @@ pub(crate) fn host_operation(name: &str) -> bool {
 }
 
 pub(crate) fn command(args: &[&str]) -> Result<()> {
-    select(&mut Preferences::default())?.command(args)
+    select(&mut crate::plugins::preferences())?.command(args)
 }
 
 // The selected protocol supplies bytes. The SDL device remains on the

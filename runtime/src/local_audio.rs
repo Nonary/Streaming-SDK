@@ -423,7 +423,7 @@ pub(crate) fn output(
     format: Format,
     linked: impl FnOnce() -> Result<Box<dyn Output>>,
 ) -> Result<Box<dyn Output>> {
-    match Factory::<Audio>::select(&mut Default::default())? {
+    match Factory::<Audio>::select(&mut crate::plugins::preferences())? {
         Some(factory) => Ok(Box::new(PackageOutput {
             device: factory.audio(format)?,
             format,

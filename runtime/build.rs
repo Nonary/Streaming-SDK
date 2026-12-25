@@ -120,9 +120,6 @@ fn main() {
         if sdl_presenter { cpp.file("native/sdl_timing.cpp"); }
         cpp.cpp(true).std("c++17").flag_if_supported("-O2").file("native/stream_stats.cpp").includes(pkg_config::probe_library("libavutil").unwrap().include_paths).compile("moonlight_stream_stats");
     }
-    if media {
-        bridge.file("native/pacing_loader.c");
-    }
     if sdl_presenter {
         if shared_transport.is_none() {
             bridge.file("native/sdl_hud.c").file("../modules/client/draw_gl.c");

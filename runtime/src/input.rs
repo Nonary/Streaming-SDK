@@ -17,26 +17,7 @@ pub struct Pad {
     rx: i16,
     ry: i16,
 }
-/// Each face button maps to exactly one face button; no system button,
-/// disconnect chord, axis or trigger is writable through this contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FaceMap([u8; 4]);
-impl FaceMap {
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
-        let map: [u8; 4] = bytes.try_into().ok()?;
-        let mut sorted = map;
-        sorted.sort_unstable();
-        (sorted == [0, 1, 2, 3]).then_some(Self(map))
-    }
-    fn apply(self, buttons: u32) -> u32 {
-        let mut out = buttons & !0xf000;
-        for (src, dst) in self.0.into_iter().enumerate() {
-            out |= ((buttons >> (12 + src)) & 1) << (12 + dst);
-        }
-        out
-    }
-    const SWAP: Self = Self([1, 0, 3, 2]);
-}
+pub use streaming_plugins::FaceMap;
 /// Gamepad behavior for one session. Windows defaults to Xbox emulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), derive(Default))]
@@ -891,7 +872,7 @@ mod session_pads {
         }
     }
     pub fn status() -> Result<Option<&'static str>> {
-        let factory = Factory::<Controllers>::select(&mut Default::default())?;
+        let factory = Factory::<Controllers>::select(&mut crate::plugins::preferences())?;
         Ok(LocalPads::new(true, factory, Some(gamestream_attributes))?.read()?.1)
     }
     pub struct Capture {

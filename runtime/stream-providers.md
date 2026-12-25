@@ -2,7 +2,7 @@
 
 A trusted package can replace the entire network protocol. The host provider finds and authenticates peers and decides who can start a session. The session provider owns negotiation, transport, recovery and shutdown. The viewer lends it a stream I/O table for playback and input. Nothing on the wire has to be GameStream.
 
-[GameStream](src/session/gamestream.rs) is the linked reference implementation of the [viewer roles](src/session/provider.rs). It retains common-c, the paired host profile, codec negotiation, launch and resume rules, Opus worker and optional [paired extensions](src/plugins/client_protocol.rs). Stock builds still link common-c. An external implementation uses only [stream_provider.h](../client/include/stream_provider.h) and its public includes. The [C example](native/tests/stream_provider.c) demonstrates a separate TCP protocol.
+[GameStream](src/session/gamestream.rs) is the linked reference implementation of the [viewer roles](src/session/provider.rs). It retains common-c, the paired host profile, codec negotiation, launch and resume rules, Opus worker and optional [paired extensions](../plugins/src/plugins/client_protocol.rs). Stock builds still link common-c. An external implementation uses only [stream_provider.h](../client/include/stream_provider.h) and its public includes. The [C example](native/tests/stream_provider.c) demonstrates a separate TCP protocol.
 
 ## Choosing a GameStream transport
 

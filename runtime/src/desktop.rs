@@ -381,7 +381,7 @@ impl Capture {
         let key;
         let claims: &[&str] = match e {
             Event::KeyDown { scancode: Some(s), .. } | Event::KeyUp { scancode: Some(s), .. } => {
-                key = key_claim(*s);
+                key = key_claim(s.name());
                 &[&key, KEYS]
             }
             Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. } | Event::MouseMotion { .. }

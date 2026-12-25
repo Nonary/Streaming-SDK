@@ -28,11 +28,11 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use streaming_plugins::routes::MAX_HTTP;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_COVER: usize = 8 * 1024 * 1024;
-const MAX_HTTP: usize = 1024 * 1024;
 const PIN_WAIT: Duration = Duration::from_secs(9 * 60);
 
 #[derive(Debug)]
@@ -643,7 +643,7 @@ impl Paired {
     }
 
     pub fn library(&self, details: bool) -> Result<(Server, Vec<App>)> {
-        let protocol = Protocol::select(&mut Default::default())?;
+        let protocol = Protocol::select(&mut crate::plugins::preferences())?;
         let (server, query) = self.list_info(&protocol)?;
         let apps = self.apps(&query, details.then_some(&protocol))?;
         Ok((server, apps))
@@ -745,7 +745,7 @@ impl Paired {
         expected_host: Option<&str>,
         expected_app: Option<u32>,
     ) -> Result<()> {
-        let protocol = Protocol::select(&mut Default::default())?;
+        let protocol = Protocol::select(&mut crate::plugins::preferences())?;
         let query = self.server_with(None, |server, root| {
             if expected_host.is_some_and(|id| hex::encode(&server.id) != id) {
                 return Err("authenticated host no longer matches the selected library".into());

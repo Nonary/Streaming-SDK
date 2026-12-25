@@ -10,7 +10,7 @@ Run these commands from the SDK root on Linux. Use the [client build dependencie
 | `bash scripts/check-wayland-feedback-lifecycle.sh` | Exercise a private compositor, frame logging, discarded and late callbacks, and teardown. |
 | `bash scripts/test-dualsense-feedback.sh` | Route synthetic controller feedback through SDL. |
 | `bash scripts/test-qt-pacer.sh` | Replay the Qt timing controller. |
-| `bash scripts/test-pacing-adapter.sh` | Check deadlines, timing, repair, reordering, controller snapshots and buffer settings. |
+| `bash scripts/test-pacing-adapter.sh` | Check deadlines, timing, repair, reordering, controller snapshots and buffer settings. Pass the path to a built `libstreaming_plugins.so` to also exercise the standalone C presenter. |
 | `bash scripts/test-vrr-buffer.sh -j2` | Run the [complete offline VRR suite](../modules/client/qt-vrr/tests/vrr/README.md). |
 | `bash scripts/replay-whole-frame.sh --self-test` | Replay the production Wayland adapter and verify the rolling HUD and frame accounting. |
 | `bash scripts/replay-stalls.sh --goals=9900,9950,9995 game.time` | Compare buffering and frame repair on a trace. [Input columns and options](replay-stalls.rs) are documented at the top of the source. |

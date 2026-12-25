@@ -16,76 +16,8 @@ use std::{
     },
 };
 mod io;
-use io::Io;
-
-type WriteFn = unsafe extern "C" fn(Context, *const u8, usize) -> i32;
-type Call = unsafe extern "C" fn(Context, *const c_char, *const u8, usize, WriteFn, Context) -> i32;
-type Negotiate =
-    unsafe extern "C" fn(Context, *const u8, usize, *const u8, usize, WriteFn, Context) -> i32;
-type Start = unsafe extern "C" fn(Context, *const Io) -> i32;
-type Pump = unsafe extern "C" fn(Context, *const Io, u64) -> i32;
-type Event = unsafe extern "C" fn(Context, *const Io, *const u8, usize) -> i32;
-type Stop = unsafe extern "C" fn(Context, *const Io);
-
-#[repr(C)]
-struct HostTable {
-    base: Table,
-    call: Option<Call>,
-}
-#[repr(C)]
-struct SessionTable {
-    base: Table,
-    negotiate: Option<Negotiate>,
-    start: Option<Start>,
-    pump: Option<Pump>,
-    event: Option<Event>,
-    stop: Option<Stop>,
-}
-#[derive(Default)]
-pub(super) struct Callbacks {
-    call: Option<Call>,
-    session: Option<SessionFns>,
-}
-#[derive(Clone, Copy)]
-struct SessionFns {
-    negotiate: Negotiate,
-    start: Start,
-    pump: Pump,
-    event: Event,
-    stop: Stop,
-}
-
-pub(super) unsafe fn load(p: *const Table, slot: Slot) -> Result<Callbacks> {
-    let mut callbacks = Callbacks::default();
-    let size = unsafe { (*p).size as usize };
-    match slot {
-        Slot::Host if size >= size_of::<HostTable>() => {
-            callbacks.call =
-                Some(unsafe { (*p.cast::<HostTable>()).call }.ok_or("missing host call")?);
-        }
-        Slot::Session if size >= size_of::<SessionTable>() => {
-            let t = unsafe { &*p.cast::<SessionTable>() };
-            callbacks.session = Some(SessionFns {
-                negotiate: t.negotiate.ok_or("missing session negotiation")?,
-                start: t.start.ok_or("missing session start")?,
-                pump: t.pump.ok_or("missing session pump")?,
-                event: t.event.ok_or("missing session event")?,
-                stop: t.stop.ok_or("missing session stop")?,
-            });
-        }
-        Slot::Host | Slot::Session => return Err("short protocol provider table".into()),
-        _ => (),
-    }
-    Ok(callbacks)
-}
 
 const PAIR_ERROR: &str = "host-provider and session-provider must be selected together";
-pub(super) fn check_pair() -> Result<()> {
-    if Slot::Host.beside_backend()?.is_some() != Slot::Session.beside_backend()?.is_some() {
-        return Err(PAIR_ERROR.into());
-    }
-    Ok(())
-}
 pub(crate) fn select(prefs: &mut Preferences) -> Result<Option<Box<dyn HostProvider>>> {
     match (
         Factory::<Host>::select(prefs)?,
@@ -159,11 +91,11 @@ impl Package {
     }
 
     fn call(&self, operation: &str, request: &[u8], out: &mut dyn Write, limit: u64) -> Result<()> {
-        let f = self.host.module.extensions.protocol.call.unwrap();
+        let f = self.host.module().extensions.protocol.call.unwrap();
         let name = CString::new(operation)?;
         collect(out, limit, operation, |dest| unsafe {
             f(
-                self.host.context.as_ptr(),
+                self.host.raw().as_ptr(),
                 name.as_ptr(),
                 request.as_ptr(),
                 request.len(),
@@ -292,11 +224,11 @@ struct Video {
 
 impl SessionProvider for Native {
     fn negotiate(&mut self, options: &mut Options) -> Result<Plan> {
-        let api = self.session.module.extensions.protocol.session.unwrap();
+        let api = self.session.module().extensions.protocol.session.unwrap();
         let mut bytes = Vec::new();
         collect(&mut bytes, 65536, "negotiation", |dest| unsafe {
             (api.negotiate)(
-                self.session.context.as_ptr(),
+                self.session.raw().as_ptr(),
                 self.request.as_ptr(),
                 self.request.len(),
                 self.handoff.as_ptr(),
@@ -338,14 +270,14 @@ impl SessionProvider for Native {
         )
     }
     fn run(self: Box<Self>, io: StreamIo<'_>) -> Result<()> {
-        let f = self.session.module.extensions.protocol.session.unwrap();
-        let ctx = self.session.context.as_ptr();
+        let f = self.session.module().extensions.protocol.session.unwrap();
+        let ctx = self.session.raw().as_ptr();
         let mut outputs = io::Outputs::new(&io);
         let api = outputs.table();
         if io.cancellation.stopped() {
             return Ok(());
         }
-        let start = unsafe { (f.start)(ctx, &api) };
+        let start = unsafe { (f.start)(ctx, ptr::from_ref(&api).cast()) };
         if start != 0 {
             return Err(format!("session start failed ({start})").into());
         }
@@ -355,7 +287,9 @@ impl SessionProvider for Native {
                 return Err("session input queue overflow".into());
             }
             for data in self.rx.try_iter().take(256) {
-                if unsafe { (f.event)(ctx, &api, data.as_ptr(), data.len()) } != 0 {
+                if unsafe { (f.event)(ctx, ptr::from_ref(&api).cast(), data.as_ptr(), data.len()) }
+                    != 0
+                {
                     return Err("session rejected viewer event".into());
                 }
             }
@@ -396,7 +330,9 @@ impl SessionProvider for Native {
                 }
                 let before = std::time::Instant::now();
                 let budget = std::time::Duration::from_millis(5);
-                match unsafe { (f.pump)(ctx, &api, budget.as_micros() as u64) } {
+                match unsafe {
+                    (f.pump)(ctx, ptr::from_ref(&api).cast(), budget.as_micros() as u64)
+                } {
                     0 => std::thread::park_timeout(budget.saturating_sub(before.elapsed())),
                     2 => (),
                     1 => break Ok(()),
@@ -410,7 +346,7 @@ impl SessionProvider for Native {
             drop(capture);
             outcome.and_then(|_| send())
         })();
-        unsafe { (f.stop)(ctx, &api) };
+        unsafe { (f.stop)(ctx, ptr::from_ref(&api).cast()) };
         result
     }
 }

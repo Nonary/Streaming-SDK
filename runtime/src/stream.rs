@@ -36,15 +36,7 @@ impl VaapiDevice {
     }
 }
 
-/// A built-in or publisher-signed video filter for one stream.
-pub enum PostProcess {
-    Grayscale,
-    /// Use the same trusted key for a simultaneous signed face map.
-    Signed {
-        directory: PathBuf,
-        publisher_key: PathBuf,
-    },
-}
+pub use streaming_plugins::PostProcess;
 
 /// Settings for a blocking session. Unspecified values follow the backend CLI.
 ///
@@ -245,7 +237,7 @@ impl Stream {
         options.invocation = self.invocation;
         options.library_host = self.library_host;
         options.vrr = vrr;
-        let (selected, managed) = selection.resolve(plugins::stream_supports_face_maps())?;
+        let (selected, managed) = selection.resolve(plugins::manager(), plugins::stream_supports_face_maps())?;
         options.apply_plugins(selected, managed)?;
         Ok(options)
     }

@@ -7,10 +7,10 @@ import subprocess
 import sys
 
 
-def request(executable, *operation):
+def request(command, *operation):
     # The companion is part of the trusted package. Pass an argument vector
     # directly so metadata and user input are never evaluated by a shell.
-    result = subprocess.run([executable, "plugins", "manage", *operation],
+    result = subprocess.run([*command, "plugins", "manage", *operation],
                             stdout=subprocess.PIPE, timeout=60, check=True)
     if len(result.stdout) > 5 * 1024 * 1024 or not result.stdout.endswith(b"\n"):
         raise ValueError("Invalid companion response")
@@ -76,7 +76,11 @@ def show(page):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backend", type=Path, help="Path to the M7 companion executable")
+    parser.add_argument("backend", type=Path, help="Plugin manager or player companion")
+    parser.add_argument("--app-id", help="Standalone manager application ID")
+    parser.add_argument("--app-version", help="Standalone manager semantic version")
+    parser.add_argument("--private-data", type=Path, help="Standalone app data directory")
+    parser.add_argument("--bundled-plugins", type=Path, help="Trusted native package directory")
     parser.add_argument("owner", nargs="?", help="Plugin ID, omit to list all settings")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--set", metavar="KEY=VALUE", action="append", help="May be repeated")
@@ -84,14 +88,21 @@ def main():
     args = parser.parse_args()
     if (args.set or args.reset) and not args.owner:
         parser.error("Choose a plugin ID before editing")
-    executable = args.backend.resolve(strict=True)
-    pages = request(executable, "state")
+    command = [args.backend.resolve(strict=True)]
+    if any(x is not None for x in (args.app_id, args.app_version, args.private_data, args.bundled_plugins)):
+        if not args.app_id or not args.app_version:
+            parser.error("Pass both --app-id and --app-version for the standalone manager")
+        command.extend(["--app-id", args.app_id, "--app-version", args.app_version])
+        for flag, path in [("--private-data", args.private_data), ("--bundled-plugins", args.bundled_plugins)]:
+            if path is not None:
+                command.extend([flag, path.resolve(strict=True)])
+    pages = request(command, "state")
     if args.owner and args.owner not in pages:
         parser.error("No settings page for the specified owner")
     if args.set or args.reset:
         page = pages[args.owner]
         values = edit(page, args)
-        pages = request(executable, "save-settings", args.owner, page["revision"],
+        pages = request(command, "save-settings", args.owner, page["revision"],
                         json.dumps(values, ensure_ascii=False, separators=(",", ":")))
     for page in pages.values():
         if not args.owner or page["id"] == args.owner:

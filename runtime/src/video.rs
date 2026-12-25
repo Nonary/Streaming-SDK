@@ -774,24 +774,7 @@ impl Drop for Decoder {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-pub(crate) struct FrameMeta {
-    tags: [u32; 4],
-    receive_us: u64,
-    reassembled_us: u64,
-    decode_submit_us: u64,
-    lost_packets: u32,
-    modeled_lead_us: u32,
-    capture_host_us: u64,
-}
-impl FrameMeta {
-    /// m7_generated in frame_timing.h: made by a filter's extra or a redraw.
-    #[cfg(streaming_media)]
-    fn generated(&self) -> bool {
-        self.tags[..3] == [0; 3] && self.reassembled_us == 0 && self.decode_submit_us == 0
-    }
-}
+pub(crate) use streaming_plugins::native::FrameMeta;
 /// Pointer mapping through a lower and then an upper layer.
 fn stack(
     below: Option<crate::desktop::provider::Viewport>,
@@ -960,15 +943,6 @@ fn parses_vrr_launcher_settings() {
     ] {
         assert!(VrrSettings::parse(invalid).is_err());
     }
-}
-
-#[cfg(streaming_media)]
-pub(crate) fn check_pacing_provider(require_proposals: bool) -> Result<()> {
-    let pacing = pacing_plugin::select()?;
-    if require_proposals && !pacing.supports_proposals() {
-        return Err("packaged FSR repair requires a pacing provider with timing proposals".into());
-    }
-    Ok(())
 }
 
 #[derive(Default)]
@@ -2246,7 +2220,7 @@ impl Playback<'_> {
 const DEMO: &[u8] = include_bytes!("../assets/demo-4k60.h264au");
 pub fn demo(signal: &Arc<AtomicBool>, mut config: OutputConfig, check_backbuffer: bool, stats: bool, graph: bool, rate_sweep: bool, trace_dir: Option<&Path>, timing_file: Option<&Path>) -> Result<()> {
     config.timing_feed = timing_file.is_some();
-    config.providers = Providers::select(&mut Default::default(), None)?;
+    config.providers = Providers::select(&mut crate::plugins::preferences(), None)?;
     if config.providers.renderer.is_some() && (check_backbuffer || rate_sweep) {
         return Err("the presentation test requires the linked DXGI renderer".into());
     }
@@ -2292,7 +2266,7 @@ pub fn fixture(
     overlay: bool,
 ) -> Result<()> {
     let mode = config.mode;
-    config.providers = Providers::select(&mut Default::default(), filter)?;
+    config.providers = Providers::select(&mut crate::plugins::preferences(), filter)?;
     config.providers.check_display(feedback, false)?;
     with_output(
         true,

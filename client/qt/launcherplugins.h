@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
+#include <QStringList>
 #include <QTimer>
 #include <QVariant>
 #include <cmath>
@@ -256,6 +257,7 @@ class LauncherPlugins : public QObject {
   Q_PROPERTY(int percent READ percent NOTIFY changed)
 
   const QString program;
+  QStringList helperArgs;
   const int deadlineMs;
   QProcess *worker = nullptr;
   QTimer deadline;
@@ -412,6 +414,10 @@ class LauncherPlugins : public QObject {
         {"remove-repo", 1}, {"install", 2},   {"update", 1},   {"enable", 1},
         {"disable", 1},     {"configure", 2}, {"uninstall", 1},
         {"save-settings", 3}, {"choose", 2}};
+    // Check the helper options too. QProcess cannot pass embedded NULs.
+    for (const auto &s : std::as_const(result))
+      if (s.isEmpty() || s.contains(QChar::Null))
+        return false;
     if (arity.value(action, -1) != args.size())
       return false;
     for (int i = 0; i < args.size(); ++i) {
@@ -446,6 +452,20 @@ public:
       : program(std::move(executable)), deadlineMs(timeoutMs) {
     deadline.setSingleShot(true);
     connect(&deadline, &QTimer::timeout, this, [this] { stop("timeout"); });
+  }
+  // For streaming-plugin-manager. Leave either directory empty to use
+  // the SDK's desktop default. A full companion needs only the constructor above.
+  struct Standalone {
+    QString appId, appVersion;
+    QString privateData = {}, bundledPlugins = {};
+  };
+  LauncherPlugins(QString helper, const Standalone &app, int timeoutMs = 60000)
+      : LauncherPlugins(std::move(helper), timeoutMs) {
+    helperArgs = {"--app-id", app.appId, "--app-version", app.appVersion};
+    if (!app.privateData.isEmpty())
+      helperArgs << "--private-data" << app.privateData;
+    if (!app.bundledPlugins.isEmpty())
+      helperArgs << "--bundled-plugins" << app.bundledPlugins;
   }
   ~LauncherPlugins() override {
     if (worker) {
@@ -492,7 +512,8 @@ public:
     events = 0;
     percent_ = -1;
     ok_ = false;
-    QStringList argv = {"plugins", "manage", action};
+    QStringList argv = helperArgs;
+    argv << "plugins" << "manage" << action;
     if (!arguments(action, args, argv)) {
       code_ = "invalid_arguments";
       message_ = tr("Invalid plugin request.");

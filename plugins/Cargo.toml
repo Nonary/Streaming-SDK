@@ -1,0 +1,39 @@
+[package]
+name = "streaming-plugins"
+version = "1.0.0"
+edition = "2024"
+description = "Plugin discovery, settings, updates and native sessions for existing streaming apps"
+publish = false
+
+[workspace]
+members = ["capi"]
+resolver = "3"
+
+[features]
+test-support = []
+# Distribution commands for the player's additional linked components.
+player-modules = ["dep:streaming-input", "dep:streaming-redirection", "dep:streaming-decode"]
+
+[dependencies]
+streaming-updates = { path = "../modules/updates" }
+streaming-input = { path = "../modules/input", features = ["updates"], optional = true }
+streaming-redirection = { path = "../modules/redirection", features = ["client"], optional = true }
+streaming-decode = { path = "../modules/decode", optional = true }
+hex = "0.4.3"
+libc = "0.2.191"
+openssl = "0.10.82"
+roxmltree = "0.21.2"
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[build-dependencies]
+cc = "1.13.0"

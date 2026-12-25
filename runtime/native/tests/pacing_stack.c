@@ -1,6 +1,6 @@
 // pacing_loader.c with the real, unchanged core.vrr behind other plugins.
 // Arguments: core.vrr, the cushion example, and pacing_addon.c, as libraries.
-#include "../pacing_loader.c"
+#include "../../../plugins/native/pacing_loader.c"
 #include <assert.h>
 
 typedef struct {
@@ -73,6 +73,7 @@ int main(int argc, char **argv) {
 
   // Alone, its own table is used and nothing stands in between.
   const PacingLayer only = {"core.vrr", "1.9.7", vrr_path, NULL, 0, 1};
+  assert(!ml_pacing_load(&only, LAYERS + 1, error, sizeof(error)) && *error);
   PacingStack *s = ml_pacing_load(&only, 1, error, sizeof(error));
   assert(s && !*error && ml_pacing_table(s) == vrr && ml_pacing_supports_proposals(s) && !ml_pacing_off(s));
   ml_pacing_free(s);
@@ -80,10 +81,12 @@ int main(int argc, char **argv) {
   // The example only moves the target.
   s = load(cushion_path, 2, vrr_path, 1);
   assert(s && !*error && ml_pacing_supports_proposals(s) && ml_pacing_planner(s) == 0);
+  assert(!ml_pacing_load(&only, 1, error, sizeof(error)) && *error);
   compare(s, 1000);
   // A time that FSR chose stays. Another one gets the cushion.
   const M7PacingV1 *both = ml_pacing_table(s);
   Policy *p = start(vrr), *q = start(both);
+  assert(q && !start(both));
   for (uint32_t i = 0; i < 200; ++i) step(vrr, p, both, q, i, 1000);
   for (uint32_t i = 200; i < 260; ++i) {
     const uint64_t now = 2001200 + i * 1000000ull / 60;

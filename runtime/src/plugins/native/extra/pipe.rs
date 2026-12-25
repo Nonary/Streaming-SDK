@@ -17,7 +17,7 @@ struct Descriptor {
 }
 
 pub(crate) fn transfer(target: &str) -> Result<()> {
-    let mut prefs = Preferences::default();
+    let mut prefs = crate::plugins::preferences();
     match target {
         "audio-output" => run(Factory::<Audio>::select(&mut prefs)?, true),
         "data-output" => run(Factory::<Data>::select(&mut prefs)?, false),
@@ -28,7 +28,7 @@ pub(crate) fn transfer(target: &str) -> Result<()> {
 fn run<T>(factory: Option<Factory<T>>, audio: bool) -> Result<()> {
     let factory = factory.ok_or("no package provider selected for this stream")?;
     let submit = factory
-        .module
+        .module()
         .extensions
         .extra
         .submit
@@ -61,7 +61,7 @@ fn run<T>(factory: Option<Factory<T>>, audio: bool) -> Result<()> {
         ..Open::default()
     })?;
     let send = |event, bytes: &[u8], record_bytes, offset| -> Result<()> {
-        let mut view = DataView::new(bytes, &encoding, format, d.frame_bytes);
+        let mut view = data_view(bytes, &encoding, format, d.frame_bytes);
         view.event = event;
         view.descriptor = header.as_ptr();
         view.descriptor_bytes = header.len();
@@ -69,7 +69,7 @@ fn run<T>(factory: Option<Factory<T>>, audio: bool) -> Result<()> {
         view.offset = offset;
         // SAFETY: instance, header, encoding and chunk outlive this call.
         // The provider can reject a format before the producer sends data.
-        if unsafe { submit(sink.context.as_ptr(), &view) } != 0 {
+        if unsafe { submit(sink.raw().as_ptr(), &view) } != 0 {
             return Err("provider declined stream data".into());
         }
         Ok(())

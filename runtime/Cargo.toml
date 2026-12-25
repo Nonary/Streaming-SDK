@@ -5,10 +5,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
+streaming-plugins = { path = "../plugins", features = ["player-modules"] }
 streaming-redirection = { path = "../modules/redirection", features = ["client"] }
 streaming-decode = { path = "../modules/decode" }
 streaming-input = { path = "../modules/input", features = ["updates"] }
-streaming-updates = { path = "../modules/updates" }
 tsuki-sdk = { path = "../client" }
 stream-compat = { path = "streaming" }
 ctrlc = "3.5.4"
@@ -24,8 +24,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 socket2 = "0.6.5"
 tempfile = "3.27.0"
-ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier"] }
 zip = { version = "2.6.1", default-features = false }
+
+[dev-dependencies]
+streaming-plugins = { path = "../plugins", features = ["test-support"] }
 
 [build-dependencies]
 cc = "1.13.0"
@@ -35,9 +37,6 @@ pkg-config = "0.3.34"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Graphics_CompositionSwapchain", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_LibraryLoader"] }
-
-[target."cfg(unix)".dependencies]
-rustix = { version = "1.1.6", features = ["process"] }
 
 [workspace]
 members = ["streaming"]

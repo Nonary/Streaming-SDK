@@ -990,7 +990,6 @@ dependencies = [
  "openssl",
  "pkg-config",
  "roxmltree",
- "rustix",
  "sdl2",
  "semver",
  "serde",
@@ -999,11 +998,10 @@ dependencies = [
  "stream-compat",
  "streaming-decode",
  "streaming-input",
+ "streaming-plugins",
  "streaming-redirection",
- "streaming-updates",
  "tempfile",
  "tsuki-sdk",
- "ureq",
  "windows",
  "windows-sys 0.61.2",
  "zip",
@@ -1023,6 +1021,28 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "streaming-updates",
+]
+
+[[package]]
+name = "streaming-plugins"
+version = "1.0.0"
+dependencies = [
+ "cc",
+ "hex",
+ "libc",
+ "openssl",
+ "roxmltree",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "streaming-decode",
+ "streaming-input",
+ "streaming-redirection",
+ "streaming-updates",
+ "tempfile",
+ "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

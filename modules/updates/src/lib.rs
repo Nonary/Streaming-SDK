@@ -24,6 +24,36 @@ pub struct Module<'a> {
     pub limit: usize,
     pub validate: Validator,
 }
+/// The result of an operator-pinned module command. `Selected` takes effect
+/// on the next launch, leaving the running session alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Current,
+    Available,
+    AlreadyInstalled,
+    Selected,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Outcome {
+    pub id: String,
+    pub version: String,
+    pub status: Status,
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let suffix = match self.status {
+            Status::Current => "",
+            Status::Available => " available",
+            Status::AlreadyInstalled => " already installed",
+            Status::Selected => " selected for next launch",
+        };
+        write!(f, "{} {}{suffix}", self.id, self.version)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
@@ -212,7 +242,14 @@ impl Store {
             bytes,
         })
     }
-    fn action(&self, m: &Module, action: &str) -> Result<String> {
+    fn action(&self, m: &Module, action: &str) -> Result<Outcome> {
+        let outcome = |version, status| {
+            Ok(Outcome {
+                id: m.id.into(),
+                version,
+                status,
+            })
+        };
         fs::create_dir_all(&self.root)?;
         let lock = File::options()
             .create(true)
@@ -224,10 +261,13 @@ impl Store {
         let file = self.root.join("state.json");
         match action {
             "status" => {
-                return Ok(match &state.current {
-                    Some(s) => self.load(m, s, false)?.version.to_string(),
-                    None => m.bundled.into(),
-                });
+                return outcome(
+                    match &state.current {
+                        Some(s) => self.load(m, s, false)?.version.to_string(),
+                        None => m.bundled.into(),
+                    },
+                    Status::Current,
+                );
             }
             "rollback" => {
                 if state.current.is_none() {
@@ -249,12 +289,12 @@ impl Store {
                             .is_some_and(|s| s.manifest == offer.manifest)
                     {
                         self.load(m, &offer, false)?;
-                        return Ok(format!("{} already installed", meta.version));
+                        return outcome(meta.version.to_string(), Status::AlreadyInstalled);
                     }
                     return Err("replayed or conflicting module version".into());
                 }
                 if action == "check" {
-                    return Ok(format!("{} available", meta.version));
+                    return outcome(meta.version.to_string(), Status::Available);
                 }
                 self.load(m, &offer, true)?;
                 state.highest = Some(meta.version);
@@ -267,7 +307,7 @@ impl Store {
             None => m.bundled.into(),
         };
         atomic(&file, &serde_json::to_vec(&state)?)?;
-        Ok(format!("{version} selected for next launch"))
+        outcome(version, Status::Selected)
     }
 }
 /// Recheck the signature, target and bytes before each new selection.
@@ -286,9 +326,15 @@ pub fn describe(m: &Module) {
     println!("{}\t{}\t{}\t{}", m.id, m.contract, m.target, m.bundled);
 }
 
-pub fn command(m: &Module, action: &str) -> Result<()> {
+/// Perform status, check, update or rollback without writing to stdout.
+/// Use only a descriptor supplied by the application or its trusted package.
+pub fn execute(m: &Module, action: &str) -> Result<Outcome> {
     let store = Store::open(m)?.ok_or("no pinned source for this module in STREAMING_MODULES")?;
-    println!("{} {}", m.id, store.action(m, action)?);
+    store.action(m, action)
+}
+
+pub fn command(m: &Module, action: &str) -> Result<()> {
+    println!("{}", execute(m, action)?);
     Ok(())
 }
 

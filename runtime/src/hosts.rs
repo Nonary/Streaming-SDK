@@ -78,7 +78,7 @@ impl Catalog {
 }
 
 fn selected() -> Result<Box<dyn provider::HostProvider>> {
-    provider::select(&mut Default::default())
+    provider::select(&mut crate::plugins::preferences())
 }
 
 impl Client {

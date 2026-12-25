@@ -170,9 +170,8 @@ pub fn stream(
     use crate::plugins::native::Controllers;
     use crate::plugins::{
         native::{Desktop, Factories, Factory},
-        packaged::Preferences,
     };
-    let mut preferences = Preferences::default();
+    let mut preferences = crate::plugins::preferences();
     let host = provider::select(&mut preferences)?;
     let mut session = host.authorize(address, app, &mut options, &mut preferences)?;
     let plan = session.negotiate(&mut options)?;

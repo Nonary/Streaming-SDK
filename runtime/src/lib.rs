@@ -25,7 +25,7 @@ pub use hosts::*;
 #[allow(unsafe_code)]
 mod desktop;
 mod diagnostics;
-mod incident;
+pub(crate) use streaming_plugins::incident;
 mod storage;
 #[allow(unsafe_code)]
 #[cfg_attr(not(streaming_media), allow(dead_code))]
@@ -176,24 +176,12 @@ fn usage() -> String {
 fn run() -> control::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if plugins::manager().run_command(&args)? || plugins::native::preflight(&args)? {
+        return Ok(());
+    }
     match args.as_slice() {
         [] | ["--help" | "-h"] => println!("{}", usage()),
-        ["modules", "list"] => plugins::packaged::module_command("list", "")?,
-        ["modules", action, id] => plugins::packaged::module_command(action, id)?,
         ["data-stream-v1", target] => plugins::native::extra::transfer(target)?,
-        ["plugins", "manage", args @ ..] => plugins::protocol::run(args)?,
-        #[cfg(streaming_media)]
-        ["plugins", "check-pacing"] => video::check_pacing_provider(false)?,
-        #[cfg(streaming_media)]
-        ["plugins", "check-pacing", "--require-timing-proposals"] => video::check_pacing_provider(true)?,
-        ["plugins", "check-media"] => plugins::native::check_media()?,
-        ["plugins", "list"] => {
-            for m in plugins::core() { println!("{}\t{}\tcore\t{}", m.id, m.contract, m.version.as_deref().unwrap_or("unreported")); }
-        }
-        ["plugins", "verify", dir, key] => {
-            let module = plugins::verify(Path::new(dir), Path::new(key))?;
-            println!("{}\t{}\tverified", module.id, module.operation.contract());
-        }
         ["fixture"] if fixture() => {}
         ["fixture"] => return Err("unexpected fixture output".into()),
         #[cfg(sdl_controllers)]

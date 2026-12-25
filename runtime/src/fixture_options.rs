@@ -119,7 +119,7 @@ impl FixtureOptions {
                 self.post_process.as_ref(),
             )?,
         };
-        let (selected, _) = selection.resolve(false)?;
+        let (selected, _) = selection.resolve(plugins::manager(), false)?;
         video::fixture(
             open()?,
             stop,

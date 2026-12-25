@@ -31,7 +31,7 @@ impl<'a> Outputs<'a> {
             io,
             data: None,
             audio: None,
-            prefs: Preferences::default(),
+            prefs: crate::plugins::preferences(),
             muted: false,
         }
     }
@@ -114,7 +114,7 @@ impl<'a> Outputs<'a> {
             return Ok(1);
         }
         if let Some(d) = device.as_ref()
-            && d.module.extensions.extra.submit.is_some()
+            && d.module().extensions.extra.submit.is_some()
         {
             return forward(d, view);
         }
@@ -150,12 +150,12 @@ impl<'a> Outputs<'a> {
 }
 fn forward<T>(sink: &Instance<T>, view: &DataView) -> Result<i32> {
     let submit = sink
-        .module
+        .module()
         .extensions
         .extra
         .submit
         .ok_or("missing output callback")?;
-    let code = unsafe { submit(sink.context.as_ptr(), view) };
+    let code = unsafe { submit(sink.raw().as_ptr(), view) };
     Ok(if matches!(code, 0 | 1) { code } else { -1 })
 }
 
@@ -298,7 +298,9 @@ unsafe extern "C" fn submit(p: Context, target: *const c_char, v: *const DataVie
     let result = out.deliver(target, view).unwrap_or(-1);
     // Both the data-view and PCM callbacks return zero for an accepted block.
     // Never poll for BEGIN/END, a dropped block, or an unrelated data stream.
-    if result == 0 && target == b"audio-output" && view.event == 0
+    if result == 0
+        && target == b"audio-output"
+        && view.event == 0
         && let Some((_, Some(sink))) = &mut out.audio
         && let Some(pulse) = sink.local_feedback()
         && out.io.video.is_some()
@@ -312,5 +314,9 @@ unsafe extern "C" fn feedback(p: Context, v: *const LocalFeedback) -> i32 {
     if v.is_null() || out.io.video.is_none() || out.io.cancellation.stopped() {
         return -1;
     }
-    if out.io.desktop.offer_feedback(unsafe { *v }) { 0 } else { -1 }
+    if out.io.desktop.offer_feedback(unsafe { *v }) {
+        0
+    } else {
+        -1
+    }
 }

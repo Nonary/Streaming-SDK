@@ -2,6 +2,8 @@
 
 The `streaming-client` crate owns pairing, session negotiation, transport, audio, input, decoding, presentation and plugin loading. It includes the backend commands Tsuki uses. Your app supplies its identity, UI and preferences. See the [standalone player](../examples/client/src/main.rs) for a complete consumer with [one direct dependency](../examples/client/Cargo.toml).
 
+If your app already handles playback, use the [standalone plugin manager](../plugins/README.md) for discovery, configuration and provider loading. The full runtime exposes this same manager through `Client::plugins()` and registers its built-in providers with it.
+
 ## Run without an application checkout
 
 From the SDK root on Linux, use a current Rust toolchain, C and C++ compilers, CMake, pkg-config, Python 3, and development packages for OpenSSL, SDL2, OpenGL, FFmpeg (avcodec, avutil and swscale), Opus and FreeType. Install ALSA and Wayland development packages for those integrations. For native PyroWave, install Vulkan headers and a Vulkan driver, qmake6, make, patch, glslc and glslangValidator. See the [Linux CI packages](../.github/workflows/sdk.yml).

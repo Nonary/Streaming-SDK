@@ -46,6 +46,27 @@ jobs:
           sudo apt-get install -y libavcodec-dev libavformat-dev libswscale-dev libavutil-dev libssl-dev \
             libsdl2-dev libgl-dev libopus-dev libfreetype-dev libasound2-dev libwayland-dev \
             ffmpeg openssl libgles-dev libvulkan-dev libgl1-mesa-dri mesa-vulkan-drivers qt6-base-dev glslang-tools glslc xvfb xauth patchelf
+      - name: Test plugin management without the player
+        run: |
+          cargo test --workspace --locked --manifest-path plugins/Cargo.toml
+          cargo build --workspace --locked --manifest-path plugins/Cargo.toml
+          cargo tree --locked --manifest-path plugins/Cargo.toml --workspace -e normal --prefix none \
+            | cut -d' ' -f1 > "$RUNNER_TEMP/plugin-deps"
+          if grep -Ex '(streaming-(client|input|decode|redirection)|stream-compat|tsuki-sdk|sdl2(-sys)?|ffmpeg.*|cpal)' "$RUNNER_TEMP/plugin-deps"; then
+            echo 'The standalone plugin manager pulled in player dependencies'
+            exit 1
+          fi
+          lib="$PWD/plugins/target/debug/libstreaming_plugins.so"
+          helper="$PWD/plugins/target/debug/streaming-plugin-manager"
+          for profile in gl gl21 gles; do
+            python3 -B examples/plugin-only/check.py --library "$lib" --helper "$helper" --draw "$profile"
+            sh modules/client/tests/plugin-draw.sh "$lib" "$profile"
+          done
+          mkdir "$RUNNER_TEMP/qt-plugins"
+          cd "$RUNNER_TEMP/qt-plugins"
+          qmake6 "$GITHUB_WORKSPACE/client/qt/tests/plugins.pro"
+          make -j2
+          ./plugins "$helper"
       - name: Test the Qt client adapter without a launcher
         run: |
           mkdir "$RUNNER_TEMP/qt-client"
@@ -88,7 +109,7 @@ jobs:
           bash scripts/check-wayland-feedback-lifecycle.sh
           bash scripts/test-dualsense-feedback.sh
           bash scripts/test-qt-pacer.sh
-          bash scripts/test-pacing-adapter.sh
+          bash scripts/test-pacing-adapter.sh "$PWD/plugins/target/debug/libstreaming_plugins.so"
           bash scripts/test-vrr-buffer.sh -j2
           bash scripts/replay-whole-frame.sh --self-test
           module="$RUNNER_TEMP/core-vrr"
@@ -116,6 +137,12 @@ jobs:
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib:/usr/local/lib:/usr/lib"
           sh client/test-headers.sh --draw
+          cargo test --manifest-path plugins/Cargo.toml --workspace --locked
+          cargo build --manifest-path plugins/Cargo.toml --workspace --locked
+          lib="$PWD/plugins/target/debug/libstreaming_plugins.dylib"
+          python3 -B examples/plugin-only/check.py --library "$lib" --draw gl21 \
+            --helper plugins/target/debug/streaming-plugin-manager
+          sh modules/client/tests/plugin-draw.sh "$lib" gl21
           cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
           cargo run --manifest-path host/examples/standalone/Cargo.toml --locked
           cargo test --manifest-path modules/Cargo.toml --workspace --all-features --locked
@@ -156,6 +183,10 @@ jobs:
           PYTHONUTF8: '1'
         run: |
           set -e
+          cargo test --manifest-path plugins/Cargo.toml --workspace --locked
+          cargo build --manifest-path plugins/Cargo.toml --workspace --locked
+          python -B examples/plugin-only/check.py --library plugins/target/debug/streaming_plugins.dll \
+            --helper plugins/target/debug/streaming-plugin-manager.exe --draw d3d11
           cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
           cargo run --manifest-path host/examples/standalone/Cargo.toml --locked
           # This optional test opens an installed Sunshine virtual display driver.
@@ -184,6 +215,10 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
           bash runtime/android/build-deps.sh "$RUNNER_TEMP/native"
           source "$RUNNER_TEMP/native/env.sh"
+          cargo test --target aarch64-linux-android --manifest-path plugins/Cargo.toml --workspace --locked --no-run
+          cargo build --target aarch64-linux-android --manifest-path plugins/Cargo.toml --locked -p streaming-plugins-c
+          "$CC_aarch64_linux_android" -std=c11 -Wall -Wextra -Werror -Iclient/include examples/plugin-only/viewer.c \
+            -L"$CARGO_TARGET_DIR/aarch64-linux-android/debug" -lstreaming_plugins -o "$RUNNER_TEMP/plugin-viewer"
           cargo build --target aarch64-linux-android --manifest-path host/examples/standalone/Cargo.toml --locked --bins --examples
           cargo build --target aarch64-linux-android --manifest-path modules/Cargo.toml --locked \
             -p vibeshine-encode --no-default-features --features ffmpeg --example android-encoder

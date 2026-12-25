@@ -4,6 +4,7 @@ Build a [standalone client](runtime/README.md), a [host](host/README.md) or an e
 
 | Extension | Where to start |
 | --- | --- |
+| Add plugin management to an existing client | [Plugin manager](plugins/README.md) and [viewer with its own streaming loop](examples/plugin-only) |
 | Complete client, embedded playback or backend CLI | [Client runtime](runtime/README.md) and [standalone player](examples/client) |
 | Host permissions, paired routes, session hooks, capture or encoding | [Amaterasu host SDK](host/README.md) and [Rust examples](host/examples) |
 | Client rendering, filters, input, sessions, timing or launcher UI | [Client SDK](client/README.md) and [native examples](client/examples) |
@@ -30,6 +31,7 @@ Run each suite from this repository root.
 ```sh
 cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
 cargo test --manifest-path client/Cargo.toml --locked
+cargo test --manifest-path plugins/Cargo.toml --workspace --locked
 cargo test --manifest-path runtime/Cargo.toml --workspace --locked
 cargo run --manifest-path host/examples/standalone/Cargo.toml --locked
 cargo run --manifest-path host/examples/standalone/Cargo.toml --locked --example android

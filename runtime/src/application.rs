@@ -2,7 +2,7 @@
 //! callback registry are process-wide. Each process owns one client.
 use crate::{FixtureOptions, Stream, control, session, video};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::ExitCode,
     sync::{
         Arc, OnceLock,
@@ -23,35 +23,17 @@ pub struct Application {
     pub(crate) launcher: Option<&'static str>,
 }
 
-/// Optional, application-supplied directories for an embedded client.
-///
-/// Pass existing absolute directories owned by the application or system.
-/// Each omitted path keeps its platform default. No environment changes are
-/// needed. The application must supply the same paths to any worker process.
-#[derive(Clone, Debug, Default)]
-pub struct ApplicationPaths {
-    /// Private base for pairing and managed settings. The SDK creates a
-    /// private subdirectory named after the application ID. This takes
-    /// precedence over desktop profile paths and the portable marker.
-    pub private_data: Option<PathBuf>,
-    /// Trusted package directory containing the bindings and their libraries,
-    /// equivalent to the desktop package's `core-plugins` directory. Native
-    /// code runs with your app's privileges. Never use downloaded user data.
-    pub bundled_plugins: Option<PathBuf>,
-}
+pub use streaming_plugins::{Manager as PluginManager, Paths as ApplicationPaths};
 
-static APP: OnceLock<(Application, ApplicationPaths)> = OnceLock::new();
+static APP: OnceLock<(Application, PluginManager)> = OnceLock::new();
 
-fn registered() -> &'static (Application, ApplicationPaths) {
-    // Internal unit tests exercise individual components without an executable.
+fn registered() -> &'static (Application, PluginManager) {
     #[cfg(test)]
     if APP.get().is_none() {
-        static TEST: std::sync::LazyLock<(Application, ApplicationPaths)> =
+        static TEST: std::sync::LazyLock<(Application, PluginManager)> =
             std::sync::LazyLock::new(|| {
-                (
-                    Application::new("Test client", "moonlight-7"),
-                    ApplicationPaths::default(),
-                )
+                let app = Application::new("Test client", "moonlight-7");
+                (app, app.plugin_manager(ApplicationPaths::default()).unwrap())
             });
         return &TEST;
     }
@@ -63,6 +45,10 @@ pub(crate) fn application() -> Application {
 }
 
 pub(crate) fn paths() -> &'static ApplicationPaths {
+    registered().1.paths()
+}
+
+pub(crate) fn manager() -> &'static PluginManager {
     &registered().1
 }
 
@@ -95,13 +81,7 @@ impl Application {
         semver::Version::parse(self.version)?;
         if self.name.is_empty()
             || self.name.chars().any(char::is_control)
-            || self.id.len() > 64
-            || !self.id.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || self.id.ends_with('.')
-            || !self
-                .id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || !streaming_plugins::storage::valid_id(self.id)
         {
             return Err("invalid application name or storage ID".into());
         }
@@ -114,6 +94,12 @@ impl Application {
             return Err("launcher must be relative to the executable".into());
         }
         Ok(())
+    }
+
+    fn plugin_manager(self, paths: ApplicationPaths) -> Result<PluginManager> {
+        self.validate()?;
+        Ok(PluginManager::new(self.id, self.version, paths)?
+            .with_builtins(crate::plugins::compiled()))
     }
 
     /// Call once on the main thread. Use Client::worker before starting
@@ -134,10 +120,9 @@ impl Application {
     ///     })
     /// }
     /// ```
-    pub fn initialize_with_paths(self, mut paths: ApplicationPaths) -> Result<Client> {
-        self.validate()?;
-        crate::storage::prepare_paths(&mut paths, self.id)?;
-        APP.set((self, paths))
+    pub fn initialize_with_paths(self, paths: ApplicationPaths) -> Result<Client> {
+        let plugins = self.plugin_manager(paths)?;
+        APP.set((self, plugins))
             .map_err(|_| "a streaming client already owns this process")?;
         #[cfg(target_os = "android")]
         #[allow(unsafe_code)]
@@ -177,14 +162,14 @@ pub struct Client(std::marker::PhantomData<std::rc::Rc<()>>);
 ///     ..Stream::default()
 /// };
 /// ```
-pub struct SignedFaceMap {
-    /// Directory containing module.m7 and module.sig.
-    pub directory: PathBuf,
-    /// Independently trusted Ed25519 publisher public key in PEM format.
-    pub publisher_key: PathBuf,
-}
+pub use streaming_plugins::SignedFaceMap;
 
 impl Client {
+    /// The same plugin manager used by playback and the backend CLI.
+    pub fn plugins(&self) -> &'static PluginManager {
+        manager()
+    }
+
     /// Dispatch the complete backend CLI, including its private worker commands.
     pub fn main(self) -> ExitCode {
         crate::backend_main()

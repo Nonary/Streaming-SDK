@@ -12,9 +12,7 @@ use crate::plugins::{
     packaged::Selection,
 };
 use std::sync::{atomic::AtomicU64, mpsc};
-mod negotiation;
-pub(crate) use negotiation::Plan;
-use negotiation::{Answer, Message};
+use streaming_plugins::negotiation::{Answer, Message, Plan};
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 static ENABLED: AtomicBool = AtomicBool::new(false);
