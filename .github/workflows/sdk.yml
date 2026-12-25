@@ -108,7 +108,8 @@ jobs:
           python3 -B runtime/tests/test-client-protocol.py
           python3 -B runtime/tests/test-media-providers.py "$player"
           python3 -B runtime/tests/test-planar-providers.py "$player"
-          python3 -B runtime/tests/test-sdk-streams.py          python3 -B runtime/check-linux-timing.py "$player"
+          python3 -B runtime/tests/test-sdk-streams.py --backend "$player"
+          python3 -B runtime/check-linux-timing.py "$player"
 
   windows:
     runs-on: windows-2025

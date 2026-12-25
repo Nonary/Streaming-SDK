@@ -108,6 +108,8 @@ sh modules/client/tests/decode-hardware.sh "$player"
 python3 -B runtime/tests/test-client-protocol.py
 ```
 
+On an unlocked Mac, run `python3 -B runtime/tests/test-sdk-cases.py` to include the interactive provider tests. The suite opens temporary app bundles through Launch Services. Leave the test windows focused for the keyboard mapper and simulated controller feedback checks. No physical controller or paired host is required.
+
 ## Verify on Android
 
 Build the [ARM64 dependencies](android/README.md), then package the [offline client](../examples/client/android/README.md). A headless process can test software decoding and synthetic providers. An activity and physical device are needed to qualify the surface, hardware decoder, audio, controller input and app lifecycle.

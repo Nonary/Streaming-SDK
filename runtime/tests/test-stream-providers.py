@@ -180,6 +180,10 @@ class Peer(socketserver.StreamRequestHandler):
                     self.send(b"Q")
                 continue
             if event["kind"] == "presented" and event["count"] == 1:
+                if self.server.wait_pulse:
+                    # Presentation can arrive before the mapper's first poll.
+                    # Drain the one-slot mailbox before the session writes to it.
+                    assert self.server.wait_pulse("desktop"), "focused mapper pulse missing"
                 self.send(b"B")
                 self.send(b"X")
                 self.send(b"P" + KEY)
@@ -212,6 +216,50 @@ streaming-client = {{ path = {json.dumps(str(ROOT / "runtime"))} }}
     return target / "debug/player"
 
 
+def cocoa_viewer(root, exe, args, env, *, embedded=False):
+    """Launch the actual client through Launch Services so Cocoa can give it focus."""
+    import plistlib
+
+    launch = Path(tempfile.mkdtemp(dir=root))
+    app = launch / "SDK Playback Test.app"
+    contents = app / "Contents"
+    binaries = contents / "MacOS"
+    binaries.mkdir(parents=True)
+    with (contents / "Info.plist").open("wb") as output:
+        plistlib.dump({
+            "CFBundleExecutable": exe.name, "CFBundleName": "SDK Playback Test",
+            "CFBundleIdentifier": "org.example.sdkfixture.app" + secrets.token_hex(8),
+            "CFBundleVersion": "1", "CFBundlePackageType": "APPL",
+            "NSHighResolutionCapable": True,
+        }, output)
+    os.link(exe, binaries / exe.name)
+    # Reproduce the explicit bundle layout and invalid portable marker of the
+    # embedded consumer. The CLI uses its normal portable package instead.
+    if embedded:
+        (binaries / "portable.dat").mkdir(mode=0o700)
+        (contents / "private").mkdir(mode=0o700)
+    else:
+        (binaries / "portable.dat").touch()
+    shutil.copytree(root / "core-plugins", (contents if embedded else binaries) / "core-plugins")
+
+    stdout, stderr = launch / "stdout", launch / "stderr"
+    stdout.touch()
+    stderr.touch()
+    cmd = ["/usr/bin/open", "-n", "-W", app, "--stdout", stdout, "--stderr", stderr]
+    for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TEST_PORT", "TEST_LOG",
+                "SDL_VIDEODRIVER", "SDL_AUDIODRIVER", "M7_TEST_AUDIO_PATH", "M7_TEST_OUTPUT",
+                "M7_TEST_HELD_KEY", "M7_TEST_PRIMARY", "M7_TEST_PULSE", "M7_TEST_VIEW_PULSE"):
+        if key in env:
+            cmd.extend(["--env", f"{key}={env[key]}"])
+    subprocess.run([*cmd, "--args", *args], check=True, timeout=30)
+    # open reports launch status. Verify that the viewer actually finished.
+    text, errors = stdout.read_text(), stderr.read_text()
+    marker = "Embedded viewer completed." if embedded else "local decoder and SDL window released"
+    assert marker in text and '"level":"error"' not in errors, (text, errors)
+    assert "foreground: true" in text, "The Cocoa test window needs a focused desktop"
+    return text
+
+
 def test(root, peer, backend, standalone, consumer, *, wayland=False):
     exe = root / backend.name
     shutil.copy2(backend, exe)
@@ -238,7 +286,19 @@ def test(root, peer, backend, standalone, consumer, *, wayland=False):
         (plugins / f"{slot}.json").write_text(json.dumps(
             {"id": name, "name": slot, "contract": f"{slot}/1"}))
 
+    def wait_pulse(source):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if source in pad.read_text().splitlines():
+                return True
+            time.sleep(.005)
+        return False
+
     def run(*args, fail=None, **extra):
+        if MACOS and fail is None and args[0] in ("stream", "watch") and peer.mode in ("live", "feedback"):
+            text = cocoa_viewer(root, exe, args, dict(env, **extra))
+            assert not peer.errors, peer.errors
+            return text
         r = subprocess.run([exe, *args], cwd=root, env=dict(env, **extra), text=True,
                            timeout=18, capture_output=True)
         assert (r.returncode == 0 if fail is None else r.returncode > 0 and fail in r.stderr), r
@@ -298,7 +358,13 @@ def test(root, peer, backend, standalone, consumer, *, wayland=False):
                 out, err = proc.communicate(timeout=4)
                 assert proc.returncode == 0, (out, err)
         else:
-            out = run(*args, fail=failure)
+            if mode == "live":
+                peer.wait_pulse = wait_pulse
+                pad.write_text("")
+                out = run(*args, M7_TEST_PULSE="1")
+                peer.wait_pulse = None
+            else:
+                out = run(*args, fail=failure)
         events = log.read_text().splitlines()
         for role in ["host-provider", "session-provider"]:
             assert events.count(role+" open") == events.count(role+" close") == 1, events
@@ -314,7 +380,8 @@ def test(root, peer, backend, standalone, consumer, *, wayland=False):
             assert payload.read_bytes() == OTHER
             assert "session-provider clock" in events
             assert audio.read_bytes() == AUDIO
-            assert "local" in pad.read_text().splitlines(), pad.read_text()
+            delivered = pad.read_text().splitlines()
+            assert delivered.count("desktop") == delivered.count("local") == 1, delivered
             assert any(e["kind"] == "pad" and e["active"] and e["state"]["buttons"] == 4096 for e in peer.events)
             assert [e["down"] for e in peer.events if e["kind"] == "key" and e["code"] == 65] == [True, False], peer.events
             assert any(e["kind"] == "refresh" for e in peer.events) and peer.rejected_delta
@@ -359,11 +426,16 @@ def test(root, peer, backend, standalone, consumer, *, wayland=False):
         (player.parent / "portable.dat").mkdir(mode=0o700)
         (root / "private").mkdir(mode=0o700)
         shutil.copy2(consumer, player)
-        proc = subprocess.run([player], cwd=root, env=env, text=True,
-                              capture_output=True, timeout=30)
-        assert proc.returncode == 0, proc
+        if MACOS:
+            out = cocoa_viewer(root, player, [], env, embedded=True)
+        else:
+            proc = subprocess.run([player], cwd=root, env=env, text=True,
+                                  capture_output=True, timeout=30)
+            assert proc.returncode == 0, proc
+            out = proc.stdout
         assert peer.done.wait(2) and not peer.errors, peer.errors
-        assert proc.stdout.count("video totals: access units 2, decoded 2, submitted 2") == 2, proc
+        assert out.count("video totals: access units 2, decoded 2, submitted 2") == 2, out
+        assert "Embedded viewer completed." in out, out
         assert audio.read_bytes() and payload.read_bytes()
         assert peer.ops.count("ui-pair-v1") == 1
         assert peer.selections == [
@@ -392,14 +464,6 @@ def test(root, peer, backend, standalone, consumer, *, wayland=False):
                        env=dict(env, M7_TEST_STREAM_BACKEND=str(exe)), timeout=24, check=True)
         assert peer.done.wait(2) and "ui-pair-v1" in peer.ops
         assert any(e["kind"] == "presented" and e["count"] >= 2 for e in peer.events)
-    def wait_pulse(source):
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            if source in pad.read_text().splitlines():
-                return True
-            time.sleep(.005)
-        return False
-
     # Observe mapper and sink pulses at the controller, without an explicit
     # session feedback request. Check the callback count separately as
     # concurrent pulses can coalesce before the viewer drains them.
@@ -449,6 +513,7 @@ def main():
         consumer = build_consumer(Path(temp)) if args.external else None
         peer.running = peer.external = peer.embedded = peer.paired = peer.rejected_delta = False
         peer.identity = IDENTITY
+        peer.wait_pulse = None
         peer.events, peer.ops, peer.errors = [], [], []
         peer.done, peer.ready = threading.Event(), threading.Event()
         worker = threading.Thread(target=peer.serve_forever, daemon=True)

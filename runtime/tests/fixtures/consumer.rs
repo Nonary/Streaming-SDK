@@ -103,5 +103,6 @@ fn main() -> Result<ExitCode> {
     assert_eq!(client.cover(&current, &app.id)?, b"art\0work");
     client.quit_app(&current, &app.id)?;
     assert!(client.catalog(address)?.idle());
+    println!("Embedded viewer completed.");
     Ok(ExitCode::SUCCESS)
 }
