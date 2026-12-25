@@ -1,7 +1,13 @@
 //! Native video-pacing/1 providers for an application's own presenter.
 //! Open one stack per process. Other plugin contracts remain independent.
 use crate::{Manager, Result, Slot, packaged::Arranged};
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_int, c_void};
+
+/// M7GetPacingV1 in pacing_provider.h. Returns an opaque M7PacingV1 pointer,
+/// just like [`PacingPlugin::table`].
+pub type PacingEntry = unsafe extern "C" fn() -> *const c_void;
+/// M7ConfigurePacingV1 in provider_settings.h.
+pub type ConfigurePacing = unsafe extern "C" fn(*const crate::native::KeyValue) -> c_int;
 
 impl Manager {
     /// Load the selected video-pacing/1 providers and apply their settings.
@@ -48,7 +54,7 @@ pub use loader::PacingPlugin;
 #[cfg(target_pointer_width = "64")]
 mod loader {
     use super::*;
-    use crate::native::with_settings;
+    use crate::{native::with_settings, packaged::Linked};
     use std::{
         ffi::CString,
         ptr::{self, NonNull},
@@ -63,12 +69,19 @@ mod loader {
         next: u32,
         answers: u32,
     }
+    #[repr(C)]
+    struct Owner {
+        index: u32,
+        get: PacingEntry,
+        configure: Option<ConfigurePacing>,
+    }
     unsafe extern "C" {
-        fn ml_pacing_load(
+        fn ml_pacing_load_with_owner(
             layers: *const Layer,
             count: u32,
             error: *mut u8,
             size: usize,
+            owner: *const Owner,
         ) -> *mut c_void;
         fn ml_pacing_free(stack: *mut c_void);
         fn ml_pacing_table(stack: *const c_void) -> *const c_void;
@@ -92,7 +105,7 @@ mod loader {
         stack: NonNull<c_void>,
         ids: Vec<String>,
         #[cfg(not(windows))]
-        paths: Vec<Text>,
+        paths: Vec<Option<Text>>,
         off: u32,
     }
 
@@ -106,16 +119,28 @@ mod loader {
             // Match LAYERS in pacing_loader.c before building bit masks or
             // nesting calls to with_settings.
             if plugins.is_empty() {
-                return Err("missing packaged video-pacing/1 provider".into());
+                return Err("missing video-pacing/1 provider".into());
             }
             if plugins.len() > 16 {
                 return Err("too many video-pacing/1 providers".into());
             }
-            if plugins.iter().any(|s| {
-                s.provider.descriptor.contract != "video-pacing/1"
-                    || !s.provider.path().is_absolute()
-            }) {
-                return Err("invalid video-pacing/1 selection".into());
+            let mut owner = None;
+            for (index, selected) in plugins.iter().enumerate() {
+                let provider = &selected.provider;
+                if provider.descriptor.contract != "video-pacing/1" {
+                    return Err("invalid video-pacing/1 selection".into());
+                }
+                match provider.entry {
+                    Some(Linked::Pacing { get, configure }) if owner.is_none() => {
+                        owner = Some(Owner {
+                            index: index as u32,
+                            get,
+                            configure,
+                        });
+                    }
+                    None if provider.path().is_absolute() => {}
+                    _ => return Err("invalid video-pacing/1 source".into()),
+                }
             }
             static LOCK: Mutex<()> = Mutex::new(());
             let lease = match LOCK.try_lock() {
@@ -129,6 +154,9 @@ mod loader {
             let paths = plugins
                 .iter()
                 .map(|s| {
+                    if s.provider.entry.is_some() {
+                        return Ok(None);
+                    }
                     let path = s.provider.path().as_os_str();
                     #[cfg(windows)]
                     {
@@ -137,12 +165,12 @@ mod loader {
                         if wide.contains(&0) {
                             return Err("invalid pacing path".into());
                         }
-                        Ok(wide.into_iter().chain([0]).collect())
+                        Ok(Some(wide.into_iter().chain([0]).collect()))
                     }
                     #[cfg(not(windows))]
-                    Ok(CString::new(path.as_encoded_bytes())?)
+                    Ok(Some(CString::new(path.as_encoded_bytes())?))
                 })
-                .collect::<Result<Vec<Text>>>()?;
+                .collect::<Result<Vec<Option<Text>>>>()?;
             let names = plugins
                 .iter()
                 .map(|s| {
@@ -162,7 +190,9 @@ mod loader {
                 layers.push(Layer {
                     id: names[i].0.as_ptr(),
                     version: names[i].1.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
-                    path: paths[i].as_ptr().cast(),
+                    path: paths[i]
+                        .as_ref()
+                        .map_or(ptr::null(), |path| path.as_ptr().cast()),
                     settings: ptr::null(),
                     next: ids
                         .iter()
@@ -177,11 +207,12 @@ mod loader {
             // SAFETY: every string and settings array lives through this call. The
             // loader checks each table and keeps the modules until Drop.
             let stack = settled(&mut layers, plugins, &mut |layers| unsafe {
-                ml_pacing_load(
+                ml_pacing_load_with_owner(
                     layers.as_ptr(),
                     layers.len() as u32,
                     error.as_mut_ptr(),
                     error.len(),
+                    owner.as_ref().map_or(ptr::null(), ptr::from_ref),
                 )
             })?;
             let problem = String::from_utf8_lossy(
@@ -189,7 +220,7 @@ mod loader {
             );
             let stack = NonNull::new(stack).ok_or_else(|| {
                 if problem.is_empty() {
-                    "missing packaged video-pacing/1 provider".into()
+                    "missing video-pacing/1 provider".into()
                 } else {
                     problem.to_string()
                 }
@@ -249,10 +280,12 @@ mod loader {
         }
 
         /// The library whose plan runs, for its separate playout exports.
+        /// A linked planner has no library path and returns null.
         #[cfg(not(windows))]
         pub fn planner(&self) -> *const c_char {
             self.paths
                 .get(unsafe { ml_pacing_planner(self.stack.as_ptr()) } as usize)
+                .and_then(Option::as_ref)
                 .map_or(ptr::null(), |p| p.as_ptr())
         }
 

@@ -1,5 +1,5 @@
-// Loads video-pacing/1. Usually that is one plugin and the presenter calls its
-// table directly. A plugin that supports another one can leave functions out.
+// Loads video-pacing/1. A sole package can expose its table directly. A
+// plugin that supports another one can leave functions out.
 // Then the presenter gets a joint table, where each call goes to the first
 // plugin that has it. The presenter alone still enforces the final deadline
 // and presents.
@@ -41,6 +41,14 @@ typedef struct {
   uint32_t next;    // bit i: it calls layer i itself
   uint32_t answers; // takes over what the ones before it leave out
 } PacingLayer;
+
+// Process-local alternative to a library path for one layer. Only the
+// embedding app can supply these callbacks, never a binding on disk.
+typedef struct {
+  uint32_t index;
+  M7GetPacingV1 get;
+  M7ConfigurePacingV1 configure;
+} PacingOwner;
 
 typedef struct {
   M7PacingV1 api;
@@ -141,7 +149,9 @@ static int assign(PacingStack *s) {
                                       (const char *)&JOINT + slot * sizeof(void *), sizeof(void *));
   // Takes the captured graph instead of a policy, so it is not wrapped.
   if (s->at[SLOT(draw_graph)] != NOBODY) s->api.draw_graph = s->layer[s->at[SLOT(draw_graph)]].api->draw_graph;
-  s->table = s->count == 1 && !s->off && s->layer[0].answers ? s->layer[0].api : &s->api;
+  // Keep the active-policy guard even for a linked default on its own.
+  s->table = s->count == 1 && !s->off && s->layer[0].answers && s->layer[0].module
+    ? s->layer[0].api : &s->api;
   return m7_pacing_compatible(s->table);
 }
 
@@ -188,10 +198,12 @@ static char *copy(const char *text) {
 }
 
 // error receives the first problem, also when the others carry on without it.
-PacingStack *ml_pacing_load(const PacingLayer *layers, uint32_t count, char *error, size_t size) {
+PacingStack *ml_pacing_load_with_owner(const PacingLayer *layers, uint32_t count, char *error, size_t size,
+                                       const PacingOwner *owner) {
   if (!error || !size) return NULL;
   *error = 0;
-  if (loaded || !layers || !count || count > LAYERS) {
+  if (loaded || !layers || !count || count > LAYERS ||
+      (owner && (owner->index >= count || !owner->get || layers[owner->index].next))) {
     snprintf(error, size, "%s", loaded ? "a pacing stack is already loaded" : "invalid pacing layers");
     return NULL;
   }
@@ -206,21 +218,22 @@ PacingStack *ml_pacing_load(const PacingLayer *layers, uint32_t count, char *err
     unsigned long code = 0;
     s->layer[i].id = copy(layers[i].id);
     s->layer[i].version = copy(layers[i].version);
-    if (!s->layer[i].id || (layers[i].version && !s->layer[i].version) || !layers[i].path) {
-      snprintf(error, size, "missing pacing library path or metadata");
+    const int linked = owner && owner->index == i;
+    if (!s->layer[i].id || (layers[i].version && !s->layer[i].version) || linked != !layers[i].path) {
+      snprintf(error, size, "invalid pacing source or metadata");
       ml_pacing_free(s);
       return NULL;
     }
     s->layer[i].next = layers[i].next;
     s->layer[i].answers = layers[i].answers;
-    void *module = s->layer[i].module = module_open(layers[i].path);
-    if (!module) {
+    void *module = s->layer[i].module = linked ? NULL : module_open(layers[i].path);
+    if (!linked && !module) {
       problem = "could not load the library";
       code = module_error();
     } else {
-      M7GetPacingV1 query = (M7GetPacingV1)module_find(module, "m7_get_pacing_v1");
+      M7GetPacingV1 query = linked ? owner->get : (M7GetPacingV1)module_find(module, "m7_get_pacing_v1");
       const M7PacingV1 *api = s->layer[i].api = query ? query() : NULL;
-      s->layer[i].support = (M7SupportV1)module_find(module, "m7_support_v1");
+      if (!linked) s->layer[i].support = (M7SupportV1)module_find(module, "m7_support_v1");
       // Only a plugin with others behind it may leave functions out.
       if (!api || api->version != 1 || !entry(api, SLOT(open)) || !entry(api, SLOT(close)) || !entry(api, SLOT(reset)) ||
           !entry(api, SLOT(capture_graph)) != !entry(api, SLOT(draw_graph)) ||
@@ -229,8 +242,9 @@ PacingStack *ml_pacing_load(const PacingLayer *layers, uint32_t count, char *err
       else if (layers[i].next && !s->layer[i].support)
         problem = "supports other plugins but does not export m7_support_v1";
       else if (layers[i].settings) {
-        M7ConfigurePacingV1 configure = (M7ConfigurePacingV1)module_find(module, "m7_configure_pacing_v1");
-        if (!configure || configure(layers[i].settings)) problem = "did not accept its package settings";
+        M7ConfigurePacingV1 configure = linked ? owner->configure :
+          (M7ConfigurePacingV1)module_find(module, "m7_configure_pacing_v1");
+        if (!configure || configure(layers[i].settings)) problem = "did not accept its pacing settings";
       }
     }
     if (!problem) continue;
@@ -243,6 +257,10 @@ PacingStack *ml_pacing_load(const PacingLayer *layers, uint32_t count, char *err
     return NULL;
   }
   return loaded = s;
+}
+
+PacingStack *ml_pacing_load(const PacingLayer *layers, uint32_t count, char *error, size_t size) {
+  return ml_pacing_load_with_owner(layers, count, error, size, NULL);
 }
 
 const M7PacingV1 *ml_pacing_table(const PacingStack *s) { return s->table; }

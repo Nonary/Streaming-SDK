@@ -1,8 +1,8 @@
 //! The context-free open in M7PacingV1 requires a separate stack owner.
-use super::{Manager, Result, call, check, manager};
-use manager::pacing::PacingPlugin;
+use super::{Manager, Result, call, check, manager, text};
+use manager::pacing::{ConfigurePacing, PacingEntry, PacingPlugin};
 use std::{
-    ffi::c_void,
+    ffi::{c_char, c_void},
     ptr::{null, null_mut},
     thread::{self, ThreadId},
 };
@@ -18,6 +18,25 @@ unsafe fn on_owner(p: *const PluginPacing) -> Result<()> {
         return Err("pacing stack used outside its owner thread".into());
     }
     Ok(())
+}
+
+/// # Safety
+/// Pass an exclusively borrowed idle manager, NUL-terminated binding and
+/// static callbacks satisfying `Manager::register_pacing`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn m7_plugins_register_pacing(
+    p: *mut Manager,
+    binding_json: *const c_char,
+    get: Option<PacingEntry>,
+    configure: Option<ConfigurePacing>,
+) -> i32 {
+    call(-1, || {
+        check(p, "invalid plugin manager")?;
+        let binding = unsafe { text(binding_json)? };
+        let get = get.ok_or("missing linked pacing entry")?;
+        unsafe { (&mut *p).register_pacing(binding, get, configure)? };
+        Ok(0)
+    })
 }
 
 /// # Safety

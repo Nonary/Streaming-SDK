@@ -3,6 +3,7 @@
 // Link the streaming-plugins-c library. Strings use UTF-8. All functions are
 // synchronous. Do not reenter the manager or a session from provider callbacks.
 #include "media_provider.h"
+#include "provider_extensions.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +20,23 @@ typedef struct M7PluginFaceMap M7PluginFaceMap;
 M7PluginManager *m7_plugins_create(const char *id, const char *version,
                                     const char *private_data, const char *bundled_plugins);
 void m7_plugins_destroy(M7PluginManager *manager);
+
+// Register a trusted implementation linked into the application as the
+// incumbent for one native media contract. Use a regular binding JSON string
+// (up to 64 KiB), with a distinct ID in the contract family, no library and
+// no supports. Excludes host-provider and session-provider. For pacing,
+// use m7_plugins_register_pacing in plugin_pacing.h.
+// Call on the idle manager before creating sessions. Returns 0 or -1. The
+// binding is copied. The getter runs only at preflight or load. Its table,
+// strings and code must remain valid through the last session close.
+typedef const M7MediaV1 *(*M7MediaEntryV1)(void);
+int32_t m7_plugins_register_media(M7PluginManager *manager, const char *binding_json,
+                                  M7MediaEntryV1 get);
+
+// For desktop-input or audio-output tables with M7_LOCAL_FEEDBACK_SOURCE,
+// register the separate callback with the same lifetime as the getter.
+int32_t m7_plugins_register_media_with_feedback(M7PluginManager *manager, const char *binding_json,
+                                                M7MediaEntryV1 get, M7PollLocalFeedbackV1 feedback);
 
 // The same argv as "plugins manage" after the word "manage", e.g. {"state"}.
 // Returns owned JSON or NULL. Free with m7_plugins_free, never the C allocator.
@@ -49,7 +67,7 @@ M7PluginFaceMap *m7_plugins_face_map(M7PluginManager *manager);
 uint32_t m7_plugins_buttons(const M7PluginFaceMap *map, uint32_t buttons);
 void m7_plugins_face_map_free(M7PluginFaceMap *map);
 
-// Count selected package providers without executing their entry points.
+// Count selected native providers without executing their entry points.
 // Returns -1 on failure. Settings changes apply to the next open.
 // Counts native media and pacing providers only. A signed luma operation
 // can still be active when the native video-filter count is zero.
@@ -63,8 +81,28 @@ int32_t m7_plugins_selected(M7PluginManager *manager, const char *contract);
 // Sessions pin their own libraries and may outlive the manager.
 M7PluginSession *m7_plugins_open(M7PluginManager *manager, const char *contract,
                                   const M7OpenV1 *info);
+// Use the same request as m7_plugins_open. With a non-NULL owner, only
+// the linked default receives this extended open request. Test base.size
+// before casting. Keep owner alive and available on the session thread
+// through close. A packaged decorator receives the context returned by the
+// linked provider as usual. Only return an object intended for that use.
+typedef struct {
+    M7OpenV1 base;
+    void *device;
+    uint32_t detail;
+    void *owner;
+} M7OwnerOpenV1;
+
+M7PluginSession *m7_plugins_open_for(M7PluginManager *manager, const char *contract,
+                                      const M7OpenV1 *info, void *owner);
 void m7_plugins_close(M7PluginSession *session);
 void m7_plugins_reset(M7PluginSession *session);
+
+// Poll an enabled provider once after focused input or accepted audio.
+// Returns 1 for a valid pulse (1..250 ms), 0 for none, -1 for API errors.
+// The application selects the controller and decides whether to play it.
+int32_t m7_plugins_poll_local_feedback(M7PluginSession *session, uint32_t index,
+                                       uint64_t now_us, M7LocalFeedbackV1 *out);
 
 // Run the enabled signed luma operation and then the selected video-filter/1
 // chain on a writable tightly packed frame. On error discard this frame.

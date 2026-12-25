@@ -65,7 +65,40 @@ two paths it reads 1280×720 I420 frames on stdin and writes them to stdout.
 The CLI is a demonstration of an in-process API. An application can call these
 same functions directly.
 
+## Keep a filter inside the viewer
+
+Build the same viewer with `-DWITH_OWNER`. Its
+[adapter](owner.h) takes the existing `brighten` function and registers it
+as `core.video-filter.viewer`. The application passes its per-stream
+`Viewer` object to `m7_plugins_open_for`. The usual SDK settings page
+controls gain and the enable switch. The decoder and frame sink stay the same.
+
+`check.py` builds both variants. It loads an ordinary
+[decorator](decorator.c) declaring `"supports": {"core.video-filter.viewer": "^1"}`,
+checks that it calls the viewer exactly once, and then adds a competing Levels
+provider. Choosing Levels skips both the viewer filter and its decorator.
+Choosing the viewer restores the stack. Tests also cover incompatible version
+ranges, edits during streaming, cleanup order, and a failing decorator.
+The viewer discards the failed frame and resumes on the next one when the
+SDK has selected a fallback.
+
 ## Optional pacing
+
+[owner_pacing.c](owner_pacing.c) registers a policy already linked into a
+64-bit presenter. It owns its clock and supplies the normal `M7PacingV1`
+table. After building the plugin manager, run
+
+```sh
+python3 -B examples/plugin-only/check_pacing.py --library plugins/target/debug/libstreaming_plugins.so
+```
+
+Substitute the library path for your platform. This test needs only the
+C compiler, Python and the SDK plugin manager. It checks the original
+deadline, the SDK's unchanged Cushion code with a compatible binding,
+independent settings, a selected replacement and restoration of the decorated
+policy. It also checks that malformed tables and refused settings release the
+stack. For an Android ARM64 build, set `CC` to the NDK compiler and pass
+`--android-runner` with the path to the guest runner.
 
 [pacing.c](pacing.c) drives a policy from the application's own clock and
 compares deadlines with and without the SDK's Cushion wrapper. In the full
@@ -92,3 +125,11 @@ the Android build of `libstreaming_plugins.so`, and add
 with its remaining arguments and standard streams intact, expose the host's
 temporary directory at the same path, and add `ANDROID_GUEST_LIBS` to the
 guest library search path. This checks the CPU integration only.
+
+## Keep the viewer's viewport
+
+Use `m7_draw_open_for` to lend a live view object to your linked draw
+and source providers. The [viewer crop adapter](owner_view.h) reads the
+app's existing state. Its `M7OwnerOpenV1` request carries the selected GPU
+device and backend too. The `--draw` checks compare the crop plus a packaged
+effect against the same picture produced by the packaged Zoom provider.

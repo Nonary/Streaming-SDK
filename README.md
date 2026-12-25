@@ -12,6 +12,15 @@ Build a [standalone client](runtime/README.md), a [host](host/README.md) or an e
 
 The Rust workspaces have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. The host plugin manager can run in Amaterasu or another host with its own streaming loop. A viewer plugin runs in the consuming client. Paired extensions should document their wire format and test both ends together.
 
+## Keep your own streaming loop
+
+Pick one operation, such as capture or a video filter. The application can stay
+the default, let a decorator call it, or select another provider for future
+streams. The [host integration](host-plugins/README.md#wrap-or-replace-a-call)
+supports Rust and C/C++ callbacks. The [client integration](plugins/README.md#let-plugins-call-or-replace-an-existing-implementation)
+uses the normal provider ABI. The [paired example](examples/host-plugins/README.md#pair-it-with-the-standalone-viewer)
+runs independent implementations at both ends of a TCP stream.
+
 ## Platforms
 
 | Target | Client | Host |

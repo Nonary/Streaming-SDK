@@ -151,17 +151,7 @@ impl Instance<VideoFilter> {
 }
 impl<Role> Instance<Role> {
     pub fn local_feedback(&mut self) -> Option<LocalFeedback> {
-        let f = self.module().extensions.local_feedback?;
-        let mut pulse = LocalFeedback::default();
-        (unsafe {
-            f(
-                self.raw().as_ptr(),
-                crate::local_audio::shared_clock(),
-                &mut pulse,
-            )
-        } == 1
-            && (1..=250).contains(&pulse.duration_ms))
-        .then_some(pulse)
+        self.poll_local_feedback(crate::local_audio::shared_clock())
     }
 }
 impl Instance<Audio> {

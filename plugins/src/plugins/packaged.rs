@@ -77,7 +77,20 @@ pub enum Sharing {
     Shared,
 }
 
-#[derive(Deserialize)]
+/// Process-local entry points, never parsed from a binding.
+#[derive(Clone, Copy)]
+pub(crate) enum Linked {
+    Media {
+        get: crate::native::MediaEntry,
+        feedback: Option<crate::native::extra::FeedbackFn>,
+    },
+    Pacing {
+        get: crate::pacing::PacingEntry,
+        configure: Option<crate::pacing::ConfigurePacing>,
+    },
+}
+
+#[derive(Clone, Deserialize)]
 pub struct Provider {
     #[serde(flatten)]
     pub descriptor: Descriptor<String>,
@@ -93,7 +106,7 @@ pub struct Provider {
     /// Absent means the contract's default, see `Slot::claims`.
     #[serde(default)]
     claims: Option<Vec<String>>,
-    /// Bound by `<slot>.json` itself.
+    /// The linked application default, or `<slot>.json` if there is none.
     #[serde(skip)]
     incumbent: bool,
     #[serde(skip)]
@@ -102,6 +115,10 @@ pub struct Provider {
     pub(crate) protocol: Option<Bindings>,
     #[serde(skip)]
     path: PathBuf,
+    // Only trusted application code can supply this function. Never read it
+    // from package bindings, a repository or the user's settings.
+    #[serde(skip)]
+    pub(crate) entry: Option<Linked>,
 }
 
 fn module_for<'a>(
@@ -309,6 +326,123 @@ fn module_operation(
 }
 
 impl Manager {
+    /// Make one linked application implementation the default for a media
+    /// slot. The binding uses the ordinary package schema without `library`
+    /// or `supports`. Registration reads metadata only. A package can wrap
+    /// this implementation by declaring `supports` or compete via `choose`.
+    /// Register before cloning or taking preferences for a new session.
+    ///
+    /// # Safety
+    /// `entry` must return null or a static, immutable table for this contract. Its
+    /// code, strings and callbacks must live for all manager clones, snapshots
+    /// and sessions. Follow the threading and lifetime rules in media_provider.h.
+    pub unsafe fn register_media(
+        &mut self,
+        binding: &str,
+        entry: crate::native::MediaEntry,
+    ) -> Result<()> {
+        self.register_default(
+            binding,
+            Linked::Media {
+                get: entry,
+                feedback: None,
+            },
+        )
+    }
+
+    /// Register a desktop-input or audio-output table advertising
+    /// `M7_LOCAL_FEEDBACK_SOURCE`, with its separate feedback callback.
+    ///
+    /// # Safety
+    /// Follow [`Self::register_media`]. The feedback entry must implement
+    /// `M7PollLocalFeedbackV1` and remain available through the last close.
+    pub unsafe fn register_media_with_feedback(
+        &mut self,
+        binding: &str,
+        get: crate::native::MediaEntry,
+        feedback: crate::native::extra::FeedbackFn,
+    ) -> Result<()> {
+        self.register_default(
+            binding,
+            Linked::Media {
+                get,
+                feedback: Some(feedback),
+            },
+        )
+    }
+
+    /// Register the application's existing video-pacing/1 implementation as
+    /// the default for [`Self::pacing`]. Provide `configure` if the binding
+    /// declares settings. Registration itself never runs these callbacks.
+    ///
+    /// # Safety
+    /// `get` must return null or a static M7PacingV1 table. The table,
+    /// functions and strings must live for the lifetime of every manager,
+    /// snapshot and loaded stack. Use the ABI in pacing_provider.h and
+    /// copy any settings before `configure` returns.
+    pub unsafe fn register_pacing(
+        &mut self,
+        binding: &str,
+        get: crate::pacing::PacingEntry,
+        configure: Option<crate::pacing::ConfigurePacing>,
+    ) -> Result<()> {
+        if !cfg!(target_pointer_width = "64") {
+            return Err("video-pacing/1 requires a 64-bit process".into());
+        }
+        self.register_default(binding, Linked::Pacing { get, configure })
+    }
+
+    fn register_default(&mut self, binding: &str, entry: Linked) -> Result<()> {
+        let limit = match entry {
+            Linked::Media { .. } => 64 * 1024,
+            Linked::Pacing { .. } => 4096,
+        };
+        if binding.len() > limit {
+            return Err("linked provider binding too large".into());
+        }
+        let mut p: Provider = serde_json::from_str(binding)?;
+        let slot = Slot::from_contract(&p.descriptor.contract)
+            .filter(|s| match entry {
+                Linked::Media { feedback, .. } => {
+                    Slot::MEDIA.contains(s)
+                        && s.sharing() != Sharing::Single
+                        && (feedback.is_none() || matches!(s, Slot::Desktop | Slot::Audio))
+                }
+                Linked::Pacing { .. } => *s == Slot::Pacing,
+            })
+            .ok_or("incompatible linked provider contract")?;
+        if !p.settings.is_empty()
+            && matches!(
+                entry,
+                Linked::Pacing {
+                    configure: None,
+                    ..
+                }
+            )
+        {
+            return Err("pacing settings require a configure callback".into());
+        }
+        if p.library.is_some() || !p.supports.is_empty() {
+            return Err("linked defaults cannot name a library or support another provider".into());
+        }
+        if p.descriptor
+            .version
+            .as_deref()
+            .is_some_and(|v| v.len() > 128 || semver::Version::parse(v).is_err())
+        {
+            return Err("invalid linked provider version".into());
+        }
+        slot.validate_binding(&mut p, "")?;
+        if slot.owner(self).is_some() {
+            return Err("a linked default is already registered for this contract".into());
+        }
+        p.entry = Some(entry);
+        // Reject a collision now as well as when the package changes later.
+        slot.with_default(self, Some(&p))?;
+        std::sync::Arc::make_mut(&mut self.linked_defaults).push(p);
+        Ok(())
+    }
+
     /// List or update native and data modules from the trusted distribution.
     /// This is separate from community repositories. Actions other than
     /// `list` require a module ID. Updates use operator pins in `STREAMING_MODULES`.
@@ -469,16 +603,24 @@ impl Slot {
         }))
     }
 
+    fn owner(self, manager: &Manager) -> Option<&Provider> {
+        manager
+            .linked_defaults
+            .iter()
+            .find(|p| p.slot == Some(self))
+    }
+
     pub fn beside_backend(self, manager: &Manager) -> Result<Option<Provider>> {
-        let Some(root) = self.directory(manager)? else {
-            return Ok(None);
-        };
-        if std::env::var_os("STREAMING_MODULES").is_none() {
-            return self.resolve(&root);
-        }
-        let primary = self.resolve(&root)?;
-        if primary.is_none() && self.sharing() != Sharing::Single {
-            return Ok(None);
+        if self.owner(manager).is_none() {
+            let Some(root) = self.directory(manager)? else {
+                return Ok(None);
+            };
+            if std::env::var_os("STREAMING_MODULES").is_none() {
+                return self.resolve(&root);
+            }
+            if self.resolve(&root)?.is_none() && self.sharing() != Sharing::Single {
+                return Ok(None);
+            }
         }
         Ok(self
             .all_beside_backend(manager)?
@@ -487,9 +629,36 @@ impl Slot {
             .find(|p| p.incumbent))
     }
 
+    fn all_beside_backend(self, manager: &Manager) -> Result<Vec<Result<Provider>>> {
+        self.with_default(manager, self.owner(manager))
+    }
+
+    fn with_default(
+        self,
+        manager: &Manager,
+        owner: Option<&Provider>,
+    ) -> Result<Vec<Result<Provider>>> {
+        let mut entries = self.packaged_beside_backend(manager)?;
+        if let Some(owner) = owner {
+            if entries.len() >= MAX_PROVIDERS {
+                return Err(format!("too many {} providers", self.layout().0).into());
+            }
+            for p in entries.iter_mut().flatten() {
+                if p.id() == owner.id() {
+                    return Err(format!("{} is bound twice", owner.id()).into());
+                }
+                // There is just one incumbent. Even the plain package binding
+                // must either support this default or win an explicit choice.
+                p.incumbent = false;
+            }
+            entries.insert(0, Ok(owner.clone()));
+        }
+        Ok(entries)
+    }
+
     /// Only a compiled identity or a trusted package binding can opt in. A
     /// secondary contract follows its library owner's selection atomically.
-    fn all_beside_backend(self, manager: &Manager) -> Result<Vec<Result<Provider>>> {
+    fn packaged_beside_backend(self, manager: &Manager) -> Result<Vec<Result<Provider>>> {
         let Some(root) = self.directory(manager)? else {
             return Ok(Vec::new());
         };
@@ -669,7 +838,7 @@ impl Slot {
     }
 
     fn read(self, root: &Path, name: &str) -> Result<Option<Provider>> {
-        let (slot, family, ext) = self.layout();
+        let (slot, _, ext) = self.layout();
         let dot = if name.is_empty() { "" } else { "." };
         let binding = root.join(format!("{slot}{dot}{name}.json"));
         match fs::symlink_metadata(&binding) {
@@ -685,6 +854,23 @@ impl Slot {
         let bytes = bounded_file(&binding, limit)?;
         let mut p: Provider =
             serde_json::from_slice(&bytes).map_err(|_| format!("invalid {slot} binding"))?;
+        self.validate_binding(&mut p, name)?;
+        let d = &mut p.descriptor;
+        d.packaged = true;
+        p.path = root.join(format!("{}.{ext}", p.library.as_ref().unwrap_or(&d.id)));
+        if !fs::symlink_metadata(&p.path).is_ok_and(|m| m.is_file()) {
+            return Err(format!("missing {slot} artifact for {}", d.id).into());
+        }
+        if self == Self::ClientProtocol {
+            // Admit the data once. A running invocation never reopens it.
+            let bytes = bounded_file(&p.path, 16 * 1024)?;
+            p.protocol = Some(Bindings::parse(&bytes, &p.settings)?);
+        }
+        Ok(Some(p))
+    }
+
+    fn validate_binding(self, p: &mut Provider, name: &str) -> Result<()> {
+        let (slot, family, ext) = self.layout();
         let d = &mut p.descriptor;
         if d.contract != format!("{slot}/1")
             || !manifest::text(&d.name, 128, false)
@@ -724,18 +910,8 @@ impl Slot {
             .version
             .take()
             .filter(|v| v.len() <= 128 && semver::Version::parse(v).is_ok());
-        d.packaged = true;
         p.slot = Some(self);
-        p.path = root.join(format!("{}.{ext}", p.library.as_ref().unwrap_or(&d.id)));
-        if !fs::symlink_metadata(&p.path).is_ok_and(|m| m.is_file()) {
-            return Err(format!("missing {slot} artifact for {}", d.id).into());
-        }
-        if self == Self::ClientProtocol {
-            // Admit the data once. A running invocation never reopens it.
-            let bytes = bounded_file(&p.path, 16 * 1024)?;
-            p.protocol = Some(Bindings::parse(&bytes, &p.settings)?);
-        }
-        Ok(Some(p))
+        Ok(())
     }
 }
 
@@ -758,6 +934,7 @@ impl Provider {
             slot: None,
             protocol: None,
             path: PathBuf::new(),
+            entry: None,
         }
     }
 
@@ -1052,7 +1229,9 @@ impl Preferences {
         // switch, since filters have always read that themselves.
         let on = found.iter().filter(|s| !s.off()).count();
         let overlay = matches!(slot, Slot::VideoDraw | Slot::VideoSource);
-        found.retain(|s| !s.off() || s.provider.incumbent && on == 0 && !overlay);
+        found.retain(|s| {
+            !s.off() || s.provider.entry.is_none() && s.provider.incumbent && on == 0 && !overlay
+        });
         let none = Picks::new();
         Ok(settle(
             slot,

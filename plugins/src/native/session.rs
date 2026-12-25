@@ -2,7 +2,7 @@
 use super::*;
 use crate::{Filter, LumaLut, stream_supports_face_maps};
 
-/// A selected package provider that passed ABI preflight.
+/// A selected native provider that passed ABI preflight.
 #[derive(Debug, serde::Serialize)]
 pub struct CheckedProvider {
     pub id: String,
@@ -111,6 +111,19 @@ impl Manager {
     /// required by the chosen contract. The device and window must stay valid
     /// on this thread until the session is dropped.
     pub unsafe fn open(&self, slot: Slot, args: DeviceOpen) -> Result<Session> {
+        // SAFETY: the same session contract, without borrowing application state.
+        unsafe { self.open_for(slot, args, ptr::null_mut()) }
+    }
+
+    /// Like [`Self::open`], passing the application's stream object to the
+    /// registered default's open callback through [`OwnerOpen`]. A null
+    /// pointer uses the ordinary media request. Package providers, including
+    /// wrappers, receive their usual request without the extra pointer.
+    ///
+    /// # Safety
+    /// Follow [`Self::open`]. Keep `owner` valid until the session closes and
+    /// respect the registered callback's borrowing and threading contract.
+    pub unsafe fn open_for(&self, slot: Slot, args: DeviceOpen, owner: Context) -> Result<Session> {
         let selected = self.media(slot)?;
         let mut info = args.base;
         let filter = if slot == Slot::VideoFilter {
@@ -152,7 +165,10 @@ impl Manager {
                 return Err("repair provider lacks Vulkan FSR support".into());
             }
         }
-        let providers = unsafe { factories.open(info, args.device, args.detail)? };
+        let providers = factories.open_for(OwnerOpen {
+            base: DeviceOpen { base: info, ..args },
+            owner,
+        })?;
         Ok(Session { providers, filter })
     }
 }
@@ -171,6 +187,22 @@ impl Session {
     pub fn get(&self, index: usize) -> Option<(*const Table, Context)> {
         let entry = self.providers.list.get(index)?;
         (!entry.off).then_some((entry.module.extensions.table, entry.raw().as_ptr()))
+    }
+
+    /// Poll one enabled desktop-input or audio-output provider. An absent
+    /// callback, idle result or out-of-range pulse yields `None`.
+    pub fn poll_local_feedback(
+        &mut self,
+        index: usize,
+        now_us: u64,
+    ) -> Result<Option<extra::LocalFeedback>> {
+        let entry = self
+            .providers
+            .list
+            .get_mut(index)
+            .filter(|p| !p.off)
+            .ok_or("invalid or disabled plugin index")?;
+        Ok(entry.poll_local_feedback(now_us))
     }
 
     /// The head of a claim has position zero. A wrapper normally calls its

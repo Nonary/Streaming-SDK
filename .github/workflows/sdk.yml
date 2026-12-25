@@ -29,14 +29,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg openssl
       - run: cargo fmt --manifest-path host-plugins/Cargo.toml --all -- --check
       - run: cargo clippy --manifest-path host-plugins/Cargo.toml --workspace --all-features --all-targets --locked -- -D warnings
-      - name: Run the host manager and signed Linux worker
+      - name: Run the host manager and signed Linux workers
         env:
           STREAMING_SDK_REQUIRE_BWRAP: "1"
         run: cargo test --manifest-path host-plugins/Cargo.toml --workspace --all-features --locked
       - name: Verify standalone streaming with the SDK alone
         if: runner.os != 'Linux'
         run: python3 scripts/test-host-plugins.py
-      - name: Verify standalone streaming, C ABI and signed releases
+      - name: Verify standalone streaming, C and C++ operations and signed releases
         if: runner.os == 'Linux'
         run: python3 scripts/test-host-plugins.py --ffmpeg --c
       - name: Check the Android ARM64 host manager and example
@@ -49,6 +49,12 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo build --manifest-path host-plugins/Cargo.toml --workspace --target aarch64-linux-android --locked
           cargo build --manifest-path examples/host-plugins/Cargo.toml --target aarch64-linux-android --locked
+          abi=host-plugins/capi
+          lib=host-plugins/target/aarch64-linux-android/debug
+          "$CC_aarch64_linux_android" -std=c11 -Werror -Wall -Wextra -I"$abi/include" "$abi/tests/owner_operation.c" \
+            -L"$lib" -lstreaming_host_plugins_c -o "$RUNNER_TEMP/c-operation"
+          "$tools/aarch64-linux-android26-clang++" -x c++ -std=c++17 -Werror -Wall -Wextra -I"$abi/include" \
+            "$abi/tests/owner_operation.c" -L"$lib" -lstreaming_host_plugins_c -o "$RUNNER_TEMP/cpp-operation"
   modules:
     runs-on: ubuntu-24.04
     defaults:
@@ -91,6 +97,7 @@ jobs:
             exit 1
           fi
           lib="$PWD/plugins/target/debug/libstreaming_plugins.so"
+          python3 -B examples/plugin-only/check_pacing.py --library "$lib"
           helper="$PWD/plugins/target/debug/streaming-plugin-manager"
           cargo build --manifest-path examples/host-plugins/Cargo.toml --locked
           python3 -B scripts/test-plugin-pair.py --host examples/host-plugins/target/debug/standalone-plugin-host --library "$lib"
@@ -176,6 +183,7 @@ jobs:
           cargo test --manifest-path plugins/Cargo.toml --workspace --locked
           cargo build --manifest-path plugins/Cargo.toml --workspace --locked
           lib="$PWD/plugins/target/debug/libstreaming_plugins.dylib"
+          python3 -B examples/plugin-only/check_pacing.py --library "$lib"
           python3 -B examples/plugin-only/check.py --library "$lib" --draw gl21 \
             --helper plugins/target/debug/streaming-plugin-manager
           sh modules/client/tests/plugin-draw.sh "$lib" gl21
@@ -221,6 +229,7 @@ jobs:
           set -e
           cargo test --manifest-path plugins/Cargo.toml --workspace --locked
           cargo build --manifest-path plugins/Cargo.toml --workspace --locked
+          python -B examples/plugin-only/check_pacing.py --library plugins/target/debug/streaming_plugins.dll
           python -B examples/plugin-only/check.py --library plugins/target/debug/streaming_plugins.dll \
             --helper plugins/target/debug/streaming-plugin-manager.exe --draw d3d11
           cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
@@ -255,6 +264,11 @@ jobs:
           cargo build --target aarch64-linux-android --manifest-path plugins/Cargo.toml --locked -p streaming-plugins-c
           "$CC_aarch64_linux_android" -std=c11 -Wall -Wextra -Werror -Iclient/include examples/plugin-only/viewer.c \
             -L"$CARGO_TARGET_DIR/aarch64-linux-android/debug" -lstreaming_plugins -o "$RUNNER_TEMP/plugin-viewer"
+          for source in viewer owner_pacing contracts; do
+            "$CC_aarch64_linux_android" -std=c11 -Wall -Wextra -Werror -DWITH_OWNER -Iclient/include \
+              "examples/plugin-only/$source.c" -L"$CARGO_TARGET_DIR/aarch64-linux-android/debug" \
+              -lstreaming_plugins -o "$RUNNER_TEMP/plugin-$source-linked"
+          done
           cargo build --target aarch64-linux-android --manifest-path host/examples/standalone/Cargo.toml --locked --bins --examples
           cargo build --target aarch64-linux-android --manifest-path modules/Cargo.toml --locked \
             -p vibeshine-encode --no-default-features --features ffmpeg --example android-encoder

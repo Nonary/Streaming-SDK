@@ -8,7 +8,16 @@ extern "C" {
 
 typedef struct M7PluginPacing M7PluginPacing;
 
-// Load the selected video-pacing/1 libraries with their validated settings.
+// Register the application's linked pacing policy as its default. Supply a
+// video-pacing/1 binding (up to 4096 bytes) with a unique core.vrr family ID,
+// no library and no supports. Pass configure when declaring settings, or
+// NULL otherwise. The manager copies the binding and only runs callbacks
+// while loading selected providers. Keep code and the static table valid
+// through the last stack free. Call on an idle manager. Returns 0 or -1.
+int32_t m7_plugins_register_pacing(M7PluginManager *manager, const char *binding_json,
+                                   M7GetPacingV1 get, M7ConfigurePacingV1 configure);
+
+// Load the selected video-pacing/1 providers with their validated settings.
 // Requires a 64-bit process. Only one pacing stack can be loaded at a time
 // because the table's open function has no context argument. The stack can
 // outlive the manager. On failure returns NULL and sets m7_plugins_error().

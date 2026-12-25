@@ -7,7 +7,7 @@
 
 enum { WIDTH = 160, HEIGHT = 90 };
 
-int draw(M7PluginManager *manager, const M7OpenV1 *video) {
+int draw(M7PluginManager *manager, const M7OpenV1 *video, void *view) {
     static uint8_t rgba[HEIGHT][WIDTH * 4];
     ID3D11Device *dev = NULL;
     ID3D11DeviceContext *ctx = NULL;
@@ -33,7 +33,7 @@ int draw(M7PluginManager *manager, const M7OpenV1 *video) {
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(ID3D11Device_CreateTexture2D(dev, &desc, NULL, &readable))) goto done;
 
-    stage = m7_draw_open(manager, video, dev);
+    stage = m7_draw_open_for(manager, video, dev, view);
     if (!stage) goto done;
     for (;;) {
         size_t n = fread(rgba, 1, sizeof(rgba), stdin);

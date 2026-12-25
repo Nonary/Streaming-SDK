@@ -60,10 +60,67 @@ M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
     return 1; \
 } } while (0)
 
+// The owner's audio path can offer controller feedback without exporting
+// symbols from the executable. Use an accepted block as the polling point.
+static void *audio_open(const M7OpenV1 *info) {
+    if (info->size < sizeof(M7OwnerOpenV1) || info->channels != 2) return NULL;
+    return ((const M7OwnerOpenV1 *)info)->owner;
+}
+static void audio_reset(void *ctx) { *(unsigned *)ctx = 0; }
+static int32_t audio_submit(void *ctx, const int16_t *data, uint32_t frames) {
+    if (!data || !frames) return -1;
+    *(unsigned *)ctx = frames;
+    return 0;
+}
+static int32_t poll_feedback(void *ctx, uint64_t now_us, M7LocalFeedbackV1 *out) {
+    if (!*(unsigned *)ctx) return 0;
+    *out = (M7LocalFeedbackV1){12, 34, (uint16_t)now_us};
+    audio_reset(ctx);
+    return 1;
+}
+static const M7MediaV1 *audio_table(void) {
+    static const M7MediaV1 table = {
+        .version = M7_MEDIA_ABI, .size = sizeof(table), .open = audio_open,
+        .close = audio_reset, .reset = audio_reset, .audio = audio_submit,
+        .capabilities = M7_LOCAL_FEEDBACK_SOURCE,
+        .contract = "audio-output/1", .id = "core.audio-output.viewer",
+    };
+    return &table;
+}
+
+static int feedback(M7PluginManager *manager) {
+    const char *binding = "{\"id\":\"core.audio-output.viewer\",\"name\":\"Viewer audio\","
+                          "\"contract\":\"audio-output/1\",\"version\":\"1.0.0\"}";
+    CHECK(m7_plugins_register_media_with_feedback(manager, binding, audio_table, NULL) == -1);
+    CHECK(m7_plugins_register_media_with_feedback(manager, binding, audio_table, poll_feedback) == 0);
+    M7OpenV1 info = {.size = sizeof(info), .channels = 2, .rate = 48000};
+    unsigned accepted = 0;
+    M7PluginSession *s = m7_plugins_open_for(manager, "audio-output/1", &info, &accepted);
+    CHECK(s && m7_plugins_count(s) == 1);
+    M7LocalFeedbackV1 pulse;
+    void *ctx = NULL;
+    const M7MediaV1 *api = m7_plugins_get(s, 0, &ctx);
+    CHECK(api && api->audio && ctx == &accepted);
+    const int16_t data[2] = {1, 2};
+    const uint16_t durations[] = {0, 1, 250, 251};
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(api->audio(ctx, data, 1) == 0 && accepted == 1);
+        int valid = i == 1 || i == 2;
+        CHECK(m7_plugins_poll_local_feedback(s, 0, durations[i], &pulse) == valid);
+        CHECK(!accepted && pulse.duration_ms == (valid ? durations[i] : 0));
+        CHECK(pulse.low == (valid ? 12 : 0) && pulse.high == (valid ? 34 : 0));
+        CHECK(m7_plugins_poll_local_feedback(s, 0, durations[i], &pulse) == 0);
+    }
+    CHECK(m7_plugins_poll_local_feedback(s, 1, 1, &pulse) == -1);
+    m7_plugins_close(s);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 3);
     M7PluginManager *manager = m7_plugins_create("org.example.contracts", "1.0.0", argv[1], argv[2]);
     CHECK(manager && m7_plugins_selected(manager, VIDEO) == 2);
+    CHECK(feedback(manager) == 0);
     char *checked = m7_plugins_check_media(manager);
     CHECK(checked && strstr(checked, WRAPPER) && strstr(checked, LEVELS) && strstr(checked, PROBE));
     m7_plugins_free(checked);

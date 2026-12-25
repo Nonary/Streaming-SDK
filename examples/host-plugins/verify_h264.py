@@ -30,26 +30,32 @@ def receive(host, database):
 
 
 def verified_streams(host, database):
-    for gain in (0, 9, 21, 0):
-        if gain:
-            subprocess.run([host, "enable", database, str(gain)], check=True, timeout=15)
+    previous = "capture", 0
+    for source, gain in (("capture", 0), ("capture", 9), ("capture", 21),
+                         ("pattern", 21), ("pattern", 0), ("capture", 0)):
+        if source != previous[0]:
+            subprocess.run([host, "provider", database, "example." + source], check=True, timeout=15)
+        if gain != previous[1]:
+            command = ["enable", database, str(gain)] if gain else ["disable", database]
+            subprocess.run([host, *command], check=True, timeout=15)
+        previous = source, gain
         actual = receive(host, database)
         expected = bytearray()
         for frame in range(24):
             for row in range(90):
                 for block in range(20):
                     value = (block * 13 + row * 7 + frame * 3) % 256
+                    if source == "pattern":
+                        value = 80 + frame * 2
                     expected.extend(bytes([min(255, value + gain)]) * 8 * 3)
         if actual != expected:
-            raise RuntimeError(f"unexpected H.264 output for gain {gain}")
-        yield gain, actual
-        if gain == 21:
-            subprocess.run([host, "disable", database], check=True, timeout=15)
+            raise RuntimeError(f"unexpected H.264 output from {source} for gain {gain}")
+        yield source, gain, actual
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path)
     with tempfile.TemporaryDirectory() as directory:
-        for gain, _ in verified_streams(parser.parse_args().host.resolve(), Path(directory) / "plugins.db"):
-            print(f"verified 24 lossless H.264 frames over TCP with gain {gain}")
+        for source, gain, _ in verified_streams(parser.parse_args().host.resolve(), Path(directory) / "plugins.db"):
+            print(f"verified 24 lossless H.264 frames over TCP from {source} with gain {gain}")

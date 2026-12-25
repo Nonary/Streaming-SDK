@@ -20,6 +20,11 @@ typedef struct M7PluginDraw M7PluginDraw;
 // The renderer must outlive the adapter. The manager may be destroyed after open.
 // Returns NULL on failure. An empty selection succeeds without a GPU.
 M7PluginDraw *m7_draw_open(M7PluginManager *manager, const M7OpenV1 *info, void *renderer);
+// Also lend application state to linked video-draw and video-source callbacks.
+// The M7OwnerOpenV1 prefix carries the same device and backend as M7DrawOpenV1.
+// Keep owner available through m7_draw_close, including during failure cleanup.
+M7PluginDraw *m7_draw_open_for(M7PluginManager *manager, const M7OpenV1 *info,
+                               void *renderer, void *owner);
 void m7_draw_close(M7PluginDraw *draw);
 
 // Run after rendering the picture and before the HUD and final presentation.

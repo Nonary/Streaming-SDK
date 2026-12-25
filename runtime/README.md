@@ -4,6 +4,8 @@ The `streaming-client` crate owns pairing, session negotiation, transport, audio
 
 If your app already handles playback, use the [standalone plugin manager](../plugins/README.md) for discovery, configuration and provider loading. The full runtime exposes this same manager through `Client::plugins()` and registers its built-in providers with it.
 
+To keep an application provider when adopting the player, call `Application::initialize_with_plugins(paths, |manager| { ... })`. Use the [same registration API](../plugins/README.md#let-plugins-call-or-replace-an-existing-implementation) in the callback and return `Ok(())`. Repeat the registration in each worker or launcher process. The player supplies ordinary open requests. Use the standalone manager when an adapter needs a borrowed stream pointer. The [Linux integration test](tests/linked_filter.rs) plays the complete sample through an application filter.
+
 ## Run without an application checkout
 
 From the SDK root on Linux, use a current Rust toolchain, C and C++ compilers, CMake, pkg-config, Python 3, and development packages for OpenSSL, SDL2, OpenGL, FFmpeg (avcodec, avutil and swscale), Opus and FreeType. Install ALSA and Wayland development packages for those integrations. For native PyroWave, install Vulkan headers and a Vulkan driver, qmake6, make, patch, glslc and glslangValidator. See the [Linux CI packages](../.github/workflows/sdk.yml).

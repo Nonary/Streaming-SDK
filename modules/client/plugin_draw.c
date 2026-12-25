@@ -113,6 +113,11 @@ static int32_t absent(void *context, uint64_t now, M7SourceImageV1 *image) {
 }
 
 M7PluginDraw *m7_draw_open(M7PluginManager *manager, const M7OpenV1 *info, void *renderer) {
+    return m7_draw_open_for(manager, info, renderer, NULL);
+}
+
+M7PluginDraw *m7_draw_open_for(M7PluginManager *manager, const M7OpenV1 *info,
+                               void *renderer, void *owner) {
     if (!manager || !info || info->size < sizeof(*info)) return NULL;
     int32_t selected = m7_plugins_selected(manager, "video-draw/1");
     if (selected < 0 || (selected && !renderer)) return NULL;
@@ -141,7 +146,7 @@ M7PluginDraw *m7_draw_open(M7PluginManager *manager, const M7OpenV1 *info, void 
     args.backend = M7_GL_ES ? M7_DRAW_GLES : M7_DRAW_OPENGL;
 #endif
 #endif
-    draw->draws = m7_plugins_open(manager, "video-draw/1", &args.base);
+    draw->draws = m7_plugins_open_for(manager, "video-draw/1", &args.base, owner);
     if (!draw->draws) goto fail;
     draw->slots = m7_plugins_count(draw->draws);
     if (draw->slots > M7_MAX_DRAWS) goto fail;
@@ -152,7 +157,7 @@ M7PluginDraw *m7_draw_open(M7PluginManager *manager, const M7OpenV1 *info, void 
     }
     if (!draw->active) return draw;
     choose(draw);
-    draw->sources = m7_plugins_open(manager, "video-source/1", &args.base);
+    draw->sources = m7_plugins_open_for(manager, "video-source/1", &args.base, owner);
     if (!draw->sources) goto fail;
     uint32_t count = m7_plugins_count(draw->sources);
     for (uint32_t i = 0; i < count; ++i) {

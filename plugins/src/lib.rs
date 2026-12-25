@@ -46,6 +46,7 @@ pub struct Manager {
     version: String,
     paths: Paths,
     builtins: std::sync::Arc<[Descriptor]>,
+    linked_defaults: std::sync::Arc<Vec<packaged::Provider>>,
 }
 
 impl Manager {
@@ -59,11 +60,13 @@ impl Manager {
             version: version.into(),
             paths,
             builtins: Default::default(),
+            linked_defaults: Default::default(),
         })
     }
 
-    /// Include the embedding application's linked implementations in the catalog.
-    /// No player components are advertised by a standalone manager by default.
+    /// Add the player's descriptor-only defaults to the catalog. To expose
+    /// executable media callbacks, use [`Self::register_media`] instead.
+    /// A standalone manager advertises no player components by default.
     pub fn with_builtins(mut self, providers: impl IntoIterator<Item = Descriptor>) -> Self {
         self.builtins = providers.into_iter().collect();
         self

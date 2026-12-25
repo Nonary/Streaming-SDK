@@ -2,9 +2,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod pacing;
 
+use manager::native::extra::{FeedbackFn, LocalFeedback};
 use manager::{
     FaceMap, Manager, Paths, Result, Slot,
-    native::{DeviceOpen, FrameMeta, Open, Session, Table},
+    native::{DeviceOpen, FrameMeta, MediaEntry, Open, Session, Table},
     stream_supports_face_maps,
 };
 use std::{
@@ -113,6 +114,44 @@ pub unsafe extern "C" fn m7_plugins_create(
         };
         let manager = Manager::new(unsafe { text(id)? }, unsafe { text(version)? }, paths)?;
         Ok(Box::into_raw(Box::new(manager)))
+    })
+}
+
+/// # Safety
+/// Pass an exclusively borrowed, idle manager, NUL-terminated binding and a
+/// static getter satisfying `Manager::register_media` for all future sessions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn m7_plugins_register_media(
+    p: *mut Manager,
+    binding_json: *const c_char,
+    get: Option<MediaEntry>,
+) -> i32 {
+    call(-1, || {
+        check(p, "invalid plugin manager")?;
+        let binding = unsafe { text(binding_json)? };
+        let entry = get.ok_or("missing linked media entry")?;
+        unsafe { (&mut *p).register_media(binding, entry)? };
+        Ok(0)
+    })
+}
+
+/// # Safety
+/// As for `m7_plugins_register_media`, with a matching advertised feedback
+/// callback valid through the lifetime of every session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn m7_plugins_register_media_with_feedback(
+    p: *mut Manager,
+    binding_json: *const c_char,
+    get: Option<MediaEntry>,
+    feedback: Option<FeedbackFn>,
+) -> i32 {
+    call(-1, || {
+        check(p, "invalid plugin manager")?;
+        let binding = unsafe { text(binding_json)? };
+        let entry = get.ok_or("missing linked media entry")?;
+        let feedback = feedback.ok_or("missing local feedback callback")?;
+        unsafe { (&mut *p).register_media_with_feedback(binding, entry, feedback)? };
+        Ok(0)
     })
 }
 
@@ -300,11 +339,24 @@ pub unsafe extern "C" fn m7_plugins_open(
     name: *const c_char,
     info: *const Open,
 ) -> *mut PluginSession {
+    unsafe { m7_plugins_open_for(p, name, info, null_mut()) }
+}
+
+/// # Safety
+/// Follow `m7_plugins_open`. A non-null application pointer must satisfy the
+/// linked provider's borrowing contract for the entire session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn m7_plugins_open_for(
+    p: *mut Manager,
+    name: *const c_char,
+    info: *const Open,
+    owner: *mut c_void,
+) -> *mut PluginSession {
     call(null_mut(), || {
         let m = unsafe { manager(p)? };
         let slot = unsafe { contract(name)? };
         let args = unsafe { open_args(slot, info)? };
-        let inner = unsafe { m.open(slot, args)? };
+        let inner = unsafe { m.open_for(slot, args, owner)? };
         Ok(Box::into_raw(Box::new(PluginSession {
             owner: thread::current().id(),
             inner: RefCell::new(inner),
@@ -387,6 +439,27 @@ pub unsafe extern "C" fn m7_plugins_get(
         } else {
             Ok(null())
         }
+    })
+}
+
+/// # Safety
+/// Supply a live owner-thread session and separate, writable pulse storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn m7_plugins_poll_local_feedback(
+    p: *mut PluginSession,
+    index: u32,
+    now_us: u64,
+    out: *mut LocalFeedback,
+) -> i32 {
+    call(-1, || {
+        check(out, "invalid feedback output")?;
+        unsafe { out.write(LocalFeedback::default()) };
+        let mut providers = unsafe { session(p)? }.try_borrow_mut()?;
+        let Some(pulse) = providers.poll_local_feedback(index as usize, now_us)? else {
+            return Ok(0);
+        };
+        unsafe { out.write(pulse) };
+        Ok(1)
     })
 }
 

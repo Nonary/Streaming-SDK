@@ -24,7 +24,7 @@ pub(crate) struct Claimant<'a> {
     pub id: &'a str,
     pub version: Option<&'a str>,
     pub supports: &'a Supports,
-    /// Holds the plain `<slot>.json` binding, so it was there before any add-on.
+    /// The application's registered default or, absent that, the plain package binding.
     pub incumbent: bool,
 }
 

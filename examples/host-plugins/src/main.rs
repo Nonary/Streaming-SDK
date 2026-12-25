@@ -1,5 +1,5 @@
 //! An existing host with a grayscale capture loop and two output backends.
-//! Only setup and the pre-encode hook depend on the plugin manager.
+//! The SDK wraps one existing operation. The app owns both encoders and transport.
 mod loopback;
 
 use std::{
@@ -10,11 +10,11 @@ use std::{
 };
 use streaming_host_plugins::{
     Error, Manager,
+    operation::{Next, Operation},
     sdk::{
         outcome::Decision,
         settings::{Field, Values},
     },
-    stage::Stage,
 };
 
 const WIDTH: usize = 160;
@@ -22,24 +22,47 @@ const HEIGHT: usize = 90;
 const FRAMES: u8 = 24;
 const ID: &str = "example.brightness";
 
-fn plugins(path: &Path) -> Result<(Manager, Stage<[u8]>), Error> {
+const OWNER: &str = "example.capture";
+const PATTERN: &str = "example.pattern";
+
+struct Frame {
+    index: u8,
+    pixels: Vec<u8>,
+}
+
+fn plugins(path: &Path) -> Result<(Manager, Operation<Frame, ()>), Error> {
     let manager = Manager::open(path)?;
-    let mut stage = manager.stage();
-    stage.register(
+    let mut capture = manager.operation(OWNER, "Capture source");
+    capture.replace(PATTERN, "Test pattern", [], |_, _| {
+        Ok(|frame: &mut Frame, outcome: &mut Decision| {
+            frame.pixels.fill(80 + frame.index * 2);
+            outcome.fulfill(Ok(()))
+        })
+    })?;
+    capture.decorate(
         ID,
         "Brightness",
         [Field::integer("gain", "Gain", 8, 1..=32)],
         |settings, _| {
             let gain = settings.get::<u8>("gain")?;
-            Ok(move |pixels: &mut [u8], outcome: &mut Decision| {
-                for byte in pixels {
-                    *byte = byte.saturating_add(gain);
-                }
-                outcome.fulfill(Ok(()))
-            })
+            Ok(
+                move |frame: &mut Frame, next: Next<'_, Frame, ()>, _: &mut Decision| {
+                    next.call(frame)?;
+                    for byte in &mut frame.pixels {
+                        *byte = byte.saturating_add(gain);
+                    }
+                    Ok(())
+                },
+            )
         },
     )?;
-    Ok((manager, stage))
+    Ok((manager, capture.register()?))
+}
+
+fn select(path: &Path, id: &str) -> Result<(), Error> {
+    let (manager, operation) = plugins(path)?;
+    operation.select(manager.snapshot(OWNER)?.revision, id)?;
+    Ok(())
 }
 
 fn configure(path: &Path, gain: Option<u8>) -> Result<(), Error> {
@@ -73,21 +96,32 @@ fn stream(
     path: &Path,
     mut encode_and_send: impl FnMut(u8, &[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let (_, stage) = plugins(path)?;
-    let mut hooks = stage.open();
-    for failure in hooks.skipped() {
+    let (_, operation) = plugins(path)?;
+    let mut calls = 0;
+    let mut source = operation.bind(|frame| {
+        calls += 1;
+        capture(frame.index, &mut frame.pixels);
+        Ok(())
+    })?;
+    for failure in source.skipped() {
         eprintln!("{failure}");
     }
-    let mut pixels = vec![0; WIDTH * HEIGHT];
+    let mut frame = Frame {
+        index: 0,
+        pixels: vec![0; WIDTH * HEIGHT],
+    };
     for index in 0..FRAMES {
-        capture(index, &mut pixels);
-        if let Err(failure) = hooks.process(&mut pixels) {
-            // Discard partial changes. This source can regenerate the same frame.
-            eprintln!("{failure}, using original frame");
-            capture(index, &mut pixels);
-        }
-        encode_and_send(index, &pixels)?;
+        frame.index = index;
+        source.call(&mut frame)?; // Don't replay capture on a failed frame.
+        encode_and_send(index, &frame.pixels)?;
     }
+    let expected = if source.selected().0 == OWNER {
+        FRAMES
+    } else {
+        0
+    };
+    drop(source);
+    assert_eq!(calls, expected);
     Ok(())
 }
 
@@ -148,9 +182,10 @@ fn main() -> Result<(), Error> {
             configure(Path::new(path), Some(gain.parse()?))
         }
         [command, path] if command == "disable" => configure(Path::new(path), None),
+        [command, path, id] if command == "provider" => select(Path::new(path), id),
         [command, path, port] if command == "h264" => h264(Path::new(path), port.parse()?),
         _ => {
-            Err("usage: standalone-plugin-host [enable DB GAIN | disable DB | h264 DB PORT]".into())
+            Err("usage: standalone-plugin-host [provider DB ID | enable DB GAIN | disable DB | h264 DB PORT]".into())
         }
     }
 }

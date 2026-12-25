@@ -33,7 +33,10 @@ fn registered() -> &'static (Application, PluginManager) {
         static TEST: std::sync::LazyLock<(Application, PluginManager)> =
             std::sync::LazyLock::new(|| {
                 let app = Application::new("Test client", "moonlight-7");
-                (app, app.plugin_manager(ApplicationPaths::default()).unwrap())
+                (
+                    app,
+                    app.plugin_manager(ApplicationPaths::default()).unwrap(),
+                )
             });
         return &TEST;
     }
@@ -121,7 +124,24 @@ impl Application {
     /// }
     /// ```
     pub fn initialize_with_paths(self, paths: ApplicationPaths) -> Result<Client> {
-        let plugins = self.plugin_manager(paths)?;
+        self.initialize_with_plugins(paths, |_| Ok(()))
+    }
+
+    /// Register application-owned providers before starting the player. A
+    /// failed registration leaves this process available for another attempt.
+    /// Repeat the same setup in any separate worker or launcher process.
+    /// Player callbacks receive ordinary device requests. Use the standalone
+    /// manager's `open_for` for an application-owned per-stream pointer.
+    pub fn initialize_with_plugins(
+        self,
+        paths: ApplicationPaths,
+        configure: impl FnOnce(&mut PluginManager) -> Result<()>,
+    ) -> Result<Client> {
+        if APP.get().is_some() {
+            return Err("a streaming client already owns this process".into());
+        }
+        let mut plugins = self.plugin_manager(paths)?;
+        configure(&mut plugins)?;
         APP.set((self, plugins))
             .map_err(|_| "a streaming client already owns this process")?;
         #[cfg(target_os = "android")]

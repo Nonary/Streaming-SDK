@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a viewer that uses the SDK only to manage plugins."""
 import argparse
+from copy import copy
 from contextlib import ExitStack, contextmanager
 from threading import Timer
 import json
@@ -163,7 +164,8 @@ class Example:
 
     def manage(self, package, *args):
         result = self.run(package, *args)
-        check(b"marker bind" not in result.stderr, "management invoked a provider entry point")
+        check(not any(name in result.stderr for name in (b"marker bind", b"viewer bind", b"decorator bind")),
+              "management invoked a provider entry point")
         reply = json.loads(result.stdout)
         check(reply["ok"], reply)
         return reply["state"]
@@ -183,8 +185,8 @@ def drawing(test, mode, raw):
     shutil.copyfile(test.examples / "draw/video-draw.warm.json", warm / "video-draw.warm.json")
     test.seal(warm)
 
-    def render(package):
-        return sp.check_output([app, test.data, package, "--draw"], input=raw, timeout=90, env=test.env)
+    def render(package, mode="--draw"):
+        return sp.check_output([app, test.data, package, mode], input=raw, timeout=90, env=test.env)
 
     before = render(test.empty)
     after = render(warm)
@@ -196,6 +198,20 @@ def drawing(test, mode, raw):
     check(before != after, "missing colour effect")
     check(all(abs(old - 2 * new) <= 1 for old, new in zip(before[2::4], after[2::4])),
           "wrong blue channel")
+    # The same viewport supplied by the viewer or the packaged Zoom
+    # provider must compose identically with a separately packaged effect.
+    both = test.work / "draw with zoom"
+    both.mkdir(0o700)
+    for file in warm.iterdir():
+        shutil.copyfile(file, both / file.name)
+    sp.check_call([*test.cc, *flags, *SHARED, test.examples / "draw/zoom.c", *libs,
+                   "-o", both / ("core.video-draw.zoom" + EXT)])
+    shutil.copyfile(test.examples / "draw/video-draw.zoom.json", both / "video-draw.zoom.json")
+    test.seal(both)
+    cropped = render(warm, "--draw-view")
+    check(cropped != after and cropped == render(both), "linked viewport differs from packaged Zoom")
+    print(f"PASS linked video-draw/1 ({mode}) with a packaged effect, identical to packaged Zoom.")
+
     page, = test.manage(warm, "state")["settings"]["pages"]
     test.manage(warm, "save-settings", WARM, page["revision"], '{"enabled":false}')
     check(render(warm) == before, "disabled draw changed the image")
@@ -341,6 +357,89 @@ def companion(test, levels, helper, frame):
     print("PASS standalone companion preflight and Python settings shared with the C viewer.")
 
 
+OWNER = "core.video-filter.viewer"
+
+
+def linked_viewer(base):
+    test = copy(base)
+    test.data = test.work / "viewer profile"
+    test.data.mkdir(0o700)
+    app = test.work / ("linked.exe" if WIN else "linked")
+    sp.check_call([*test.cc, "-DWITH_OWNER", HERE / "viewer.c", *test.link, "-o", app])
+    test.viewer = [*base.viewer[:-1], app]
+    return test
+
+
+def wrapper(test, name, *flags, requires="^1", levels=None):
+    decorator = "core.video-filter.decorator"
+    package = test.work / name
+    package.mkdir(0o700)
+    binding = {"id": decorator, "contract": "video-filter/1", "version": "1.0.0",
+               "name": "Decorator", "supports": {OWNER: requires}}
+    (package / "video-filter.decorator.json").write_text(json.dumps(binding), encoding="utf-8")
+    sp.check_call([*test.cc, *SHARED, *flags, HERE / "decorator.c", "-o", package / (decorator + EXT)])
+    if levels:
+        for file in ("video-filter.json", LEVELS + EXT):
+            shutil.copyfile(levels / file, package / file)
+    test.seal(package)
+    return package
+
+
+def linked_owner(base, levels, frame):
+    """The same FFmpeg viewer keeps its existing brightness implementation."""
+    test = linked_viewer(base)
+    owner = OWNER
+
+    def marked(gain):
+        data = adjust(frame, gain)
+        return bytes([data[0] ^ 128]) + data[1:]
+
+    state = test.manage(test.empty, "state")
+    provider, = state["providers"]
+    page, = state["settings"]["pages"]
+    check(provider["id"] == page["id"] == owner and page["config"]["gain"] == 3, "viewer defaults")
+    check(test.run(test.empty, pixels=frame).stdout == adjust(frame, 3), "viewer alone")
+
+    wrapped = wrapper(test, "wrapped")
+    check(not test.manage(wrapped, "state")["choices"], "compatible filters should compose")
+    run = test.run(wrapped, pixels=frame)
+    check(run.stdout == marked(3), "decorator must call the viewer exactly once")
+    order = [b"viewer open", b"decorator open", b"decorator close", b"viewer close"]
+    check([line for line in run.stderr.splitlines() if line in order] == order, run.stderr)
+    with test.running(wrapped, frame, marked(3)):
+        test.manage(wrapped, "save-settings", owner, page["revision"], '{"gain":9}')
+        check(test.run(wrapped, pixels=frame).stdout == marked(9), "viewer gain after reopening")
+        stale = test.run(wrapped, "save-settings", owner, page["revision"], "{}", status=6)
+        check(b"stale_settings" in stale.stderr, "accepted old viewer settings revision")
+
+    mismatch = wrapper(test, "mismatch", requires="^2")
+    question, = test.manage(mismatch, "state")["choices"]
+    unwrapped = test.run(mismatch, pixels=frame)
+    check(question["needed"] and unwrapped.stdout == adjust(frame, 9) and
+          b"decorator bind" not in unwrapped.stderr, "ignored decorator version requirement")
+
+    # A plain binding competes with the entire stack. The owner runs alone until chosen.
+    combined = wrapper(test, "combined", levels=levels)
+    question, = test.manage(combined, "state")["choices"]
+    check(question["needed"] and question["active"] == [owner], "viewer should stay incumbent")
+    with test.running(combined, frame, adjust(frame, 9)):
+        test.manage(combined, "choose", "video-filter", LEVELS)
+        replaced = test.run(combined, pixels=frame)
+        check(replaced.stdout == adjust(frame, 13) and b"viewer bind" not in replaced.stderr and
+              b"decorator bind" not in replaced.stderr, "replaced stack was loaded")
+    test.manage(combined, "choose", "video-filter", owner)
+    check(test.run(combined, pixels=frame).stdout == marked(9), "restore viewer with decorator")
+
+    failure = test.run(wrapper(test, "failure", "-DFAIL_WRAPPER"), pixels=frame * 2)
+    check(failure.stdout == adjust(frame, 9) and failure.stderr.count(b"Filter failed") == 1,
+          "discard partial output and use the viewer on the next frame")
+    page, = test.manage(test.empty, "state")["settings"]["pages"]
+    test.manage(test.empty, "save-settings", owner, page["revision"], '{"enabled":false}')
+    off = test.run(test.empty, pixels=frame)
+    check(off.stdout == frame and b"viewer bind" not in off.stderr, "disabled viewer loaded")
+    print("PASS linked viewer default, packaged decorator, replacement, settings, cleanup and fallback.")
+
+
 def contracts(test, levels):
     package = test.work / "contracts"
     package.mkdir(0o700)
@@ -362,7 +461,7 @@ def contracts(test, levels):
                     env=test.env, timeout=30, capture_output=True)
     check(result.returncode == 0 and result.stderr.count(b"probe open") ==
           result.stderr.count(b"probe close") == 3, result.stderr)
-    print("PASS native preflight, renderer metadata opt-in, session ownership and filter fallback.")
+    print("PASS native preflight, linked audio feedback, renderer metadata, session ownership and filter fallback.")
 
 
 def main():
@@ -389,6 +488,7 @@ def main():
         signed_operations(test, levels, raw[:FRAME])
         providers(test, levels, raw[:FRAME])
         contracts(test, levels)
+        linked_owner(test, levels, raw[:FRAME])
         if args.helper:
             companion(test, levels, args.helper.resolve(strict=True), raw[:FRAME])
         if args.draw:

@@ -10,7 +10,7 @@ pub mod protocol;
 use crate::{
     Manager, Result, Slot,
     manifest::Config,
-    packaged::{Arranged, Provider, Selection, Sharing},
+    packaged::{Arranged, Linked, Provider, Selection, Sharing},
 };
 use std::{
     collections::BTreeMap,
@@ -131,6 +131,19 @@ pub struct DeviceOpen {
     pub device: Context,
     pub detail: u32, // interval tolerance in us, or the draw backend
 }
+
+/// Open request delivered to a registered implementation by `Manager::open_for`
+/// when the application supplies a non-null stream pointer. Always check the
+/// size on the common `Open` prefix before casting to this type.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OwnerOpen {
+    pub base: DeviceOpen,
+    pub owner: Context,
+}
+
+/// A linked application's equivalent of `m7_get_media_v1`.
+pub type MediaEntry = unsafe extern "C" fn() -> *const Table;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -255,8 +268,8 @@ impl Library {
         }
         // SAFETY: package code is trusted to export this C ABI and provide a
         // static header. Check size before reading any member beyond the prefix.
-        let (api, extensions) = unsafe {
-            let table = if by_contract.is_null() {
+        let table = unsafe {
+            if by_contract.is_null() {
                 let get: unsafe extern "C" fn() -> *const Table = std::mem::transmute(get);
                 get()
             } else {
@@ -264,10 +277,52 @@ impl Library {
                     std::mem::transmute(by_contract);
                 let contract = CString::new(contract)?;
                 get(contract.as_ptr())
-            };
-            if table.is_null() || (*table).version != 1 || (*table).size < size_of::<Table>() as u32
+            }
+        };
+        let (api, extensions) = unsafe { Self::validate(slot, table, support, Some(&lib), None)? };
+        Ok((lib, api, extensions))
+    }
+
+    // Called only after the selected library advertises the extra callback.
+    unsafe fn feedback_entry(&self) -> Result<extra::FeedbackFn> {
+        unsafe {
+            let name = c"m7_poll_local_feedback_v1";
+            #[cfg(unix)]
+            let entry = libc::dlsym(self.0.as_ptr(), name.as_ptr());
+            #[cfg(windows)]
+            let entry = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                self.0.as_ptr(),
+                name.as_ptr().cast(),
+            )
+            .ok_or("missing local feedback callback")? as *mut c_void;
+            if entry.is_null() {
+                return Err("missing local feedback callback".into());
+            }
+            Ok(std::mem::transmute::<*mut c_void, extra::FeedbackFn>(entry))
+        }
+    }
+
+    // Linked callbacks and package libraries must implement exactly the same
+    // contract. A linked implementation needs no library handle.
+    unsafe fn validate(
+        slot: Slot,
+        table: *const Table,
+        support: *mut c_void,
+        library: Option<&Self>,
+        feedback: Option<extra::FeedbackFn>,
+    ) -> Result<(Table, Extensions)> {
+        // SAFETY: the registered entry and package ABI promise static storage
+        // through close. Read each optional tail only after its size check.
+        unsafe {
+            if table.is_null()
+                || !table.is_aligned()
+                || (*table).version != 1
+                || (*table).size < size_of::<Table>() as u32
             {
                 return Err("incompatible media provider ABI".into());
+            }
+            if feedback.is_some() && (*table).capabilities & LOCAL_FEEDBACK_SOURCE == 0 {
+                return Err("unadvertised local feedback callback".into());
             }
             // Older v1 media roles end at desktop. Each role has its own
             // tail, read only after checking the advertised size.
@@ -311,20 +366,10 @@ impl Library {
                     if !matches!(slot, Slot::Desktop | Slot::Audio) {
                         return Err("unsupported local feedback source".into());
                     }
-                    let name = c"m7_poll_local_feedback_v1";
-                    #[cfg(unix)]
-                    let entry = libc::dlsym(lib.0.as_ptr(), name.as_ptr());
-                    #[cfg(windows)]
-                    let entry = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                        lib.0.as_ptr(),
-                        name.as_ptr().cast(),
-                    )
-                    .ok_or("missing local feedback callback")?
-                        as *mut c_void;
-                    if entry.is_null() {
-                        return Err("missing local feedback callback".into());
-                    }
-                    Some(std::mem::transmute::<*mut c_void, extra::FeedbackFn>(entry))
+                    Some(match library {
+                        Some(lib) => lib.feedback_entry()?,
+                        None => feedback.ok_or("missing linked local feedback callback")?,
+                    })
                 } else {
                     None
                 },
@@ -332,9 +377,8 @@ impl Library {
                 draw: draw::load(table, slot)?,
                 battery,
             };
-            (*table, extensions)
-        };
-        Ok((lib, api, extensions))
+            Ok((*table, extensions))
+        }
     }
 }
 impl Drop for Library {
@@ -353,7 +397,7 @@ pub struct Module {
     pub slot: Slot,
     pub claims: Vec<String>,
     version: Option<CString>,
-    _lib: Library,
+    library: Option<Library>,
     pub api: Table,
     pub extensions: Extensions,
     pub id: String,
@@ -363,8 +407,20 @@ pub struct Module {
 impl Module {
     fn load(slot: Slot, provider: Provider) -> Result<Box<Self>> {
         let d = &provider.descriptor;
-        let (lib, api, extensions) = Library::load(provider.path(), slot, &d.contract)
-            .map_err(|e| format!("cannot load {} ({}): {e}", d.id, d.contract))?;
+        let (library, api, extensions) = if let Some(entry) = provider.entry {
+            let Linked::Media { get, feedback } = entry else {
+                return Err("expected a native media entry".into());
+            };
+            // SAFETY: register_media requires the same static table ABI as a
+            // package. The application retains its code for every open session.
+            let (api, extensions) =
+                unsafe { Library::validate(slot, get(), ptr::null_mut(), None, feedback)? };
+            (None, api, extensions)
+        } else {
+            let (lib, api, extensions) = Library::load(provider.path(), slot, &d.contract)
+                .map_err(|e| format!("cannot load {} ({}): {e}", d.id, d.contract))?;
+            (Some(lib), api, extensions)
+        };
         // SAFETY: provider identity strings must be static NUL-terminated UTF-8.
         if !api.supports(slot)
             || api.id.is_null()
@@ -380,7 +436,7 @@ impl Module {
             slot,
             claims: provider.claims(false),
             version: provider.descriptor.version.map(CString::new).transpose()?,
-            _lib: lib,
+            library,
             api,
             extensions,
             id: provider.descriptor.id,
@@ -488,19 +544,21 @@ impl Factory {
         device: Context,
         detail: u32,
     ) -> Result<Instance> {
-        self.open_before(vec![], args, device, detail)
+        self.open_before(
+            vec![],
+            OwnerOpen {
+                base: DeviceOpen {
+                    base: args,
+                    device,
+                    detail,
+                },
+                owner: ptr::null_mut(),
+            },
+        )
     }
 
-    fn open_before(
-        self,
-        behind: Vec<Supported>,
-        args: Open,
-        device: Context,
-        detail: u32,
-    ) -> Result<Instance> {
-        let context = self
-            .module
-            .open(&self.config, &behind, args, device, detail)?;
+    fn open_before(self, behind: Vec<Supported>, args: OwnerOpen) -> Result<Instance> {
+        let context = self.module.open(&self.config, &behind, args)?;
         Ok(Instance {
             module: self.module,
             context,
@@ -536,6 +594,17 @@ impl Factories {
     /// Use arguments appropriate to this contract and keep any device and
     /// window on this thread until the returned collection closes.
     pub unsafe fn open(self, args: Open, device: Context, detail: u32) -> Result<Plugins> {
+        self.open_for(OwnerOpen {
+            base: DeviceOpen {
+                base: args,
+                device,
+                detail,
+            },
+            owner: ptr::null_mut(),
+        })
+    }
+
+    fn open_for(self, args: OwnerOpen) -> Result<Plugins> {
         let Some(slot) = self.list.first().map(|f| f.module.slot) else {
             return Ok(Plugins::default());
         };
@@ -549,7 +618,7 @@ impl Factories {
                 .filter_map(|id| list.iter().find(|i| i.module.id == *id))
                 .map(Instance::lend)
                 .collect();
-            match f.open_before(behind, args, device, detail) {
+            match f.open_before(behind, args) {
                 Ok(i) => list.push(i),
                 Err(e) => failed.push(e),
             }
@@ -639,9 +708,7 @@ impl Module {
         &self,
         config: &Config,
         behind: &[Supported],
-        args: Open,
-        device: Context,
-        detail: u32,
+        mut info: OwnerOpen,
     ) -> Result<NonNull<c_void>> {
         if !behind.is_empty()
             && let Some(support) = self.extensions.support
@@ -654,22 +721,24 @@ impl Module {
                 );
             }
         }
-        let mut info = DeviceOpen {
-            base: args,
-            device,
-            detail,
-        };
+        // Never append the application's stream pointer to an external
+        // provider's open request, even when it decorates the linked owner.
+        if self.library.is_some() {
+            info.owner = ptr::null_mut();
+        }
         let lends = matches!(
             self.contract.as_str(),
             "video-repair/1" | "video-draw/1" | "video-source/1"
         );
-        info.base.size = if lends {
+        info.base.base.size = if !info.owner.is_null() {
+            size_of::<OwnerOpen>()
+        } else if lends {
             size_of::<DeviceOpen>()
         } else {
             size_of::<Open>()
         } as u32;
         let context = with_settings(config, |pairs| {
-            info.base.settings = pairs;
+            info.base.base.settings = pairs;
             // SAFETY: validated entry point, settings and info borrowed for this call only.
             // Derive the pointer from the whole allocation. A provider that
             // borrows the device reads it after the common prefix when size permits it.
@@ -702,6 +771,15 @@ impl Instance {
         if let Some(reset) = self.module.api.reset {
             unsafe { reset(self.context.as_ptr()) }
         }
+    }
+
+    /// Poll once after focused input or an accepted audio block. The caller
+    /// decides whether a pulse is appropriate for the active controller.
+    pub fn poll_local_feedback(&mut self, now_us: u64) -> Option<extra::LocalFeedback> {
+        let poll = self.module.extensions.local_feedback?;
+        let mut pulse = extra::LocalFeedback::default();
+        let status = unsafe { poll(self.context.as_ptr(), now_us, &mut pulse) };
+        (status == 1 && (1..=250).contains(&pulse.duration_ms)).then_some(pulse)
     }
 
     fn lend(&self) -> Supported {

@@ -1,9 +1,13 @@
 # Standalone plugin host
 
-The application owns a synthetic 160×90 capture source, pre-encode buffers,
-run-length encoder and TCP connection. A linked brightness filter registers
-with the [SDK manager](../../host-plugins/README.md). The only direct Rust
-dependency is `streaming-host-plugins`.
+This application owns a synthetic 160×90 capture source, buffers, two
+encoders and the TCP connection. It calls the [SDK manager](../../host-plugins/README.md)
+only around capture. Its sole direct Rust dependency is `streaming-host-plugins`.
+
+In [main.rs](src/main.rs), `capture` retains its original signature.
+`bind` calls it on the application's own buffer. A brightness decorator calls
+the selected source once and modifies the result. A test pattern can replace
+the source entirely. The RLE and FFmpeg paths share the same call site.
 
 From the Streaming-SDK root run the default check with Rust alone.
 
@@ -11,37 +15,44 @@ From the Streaming-SDK root run the default check with Rust alone.
 cargo run --manifest-path examples/host-plugins/Cargo.toml --locked
 ```
 
-Each of four streams carries 24 frames. A second manager changes settings
-halfway through each stream. The receiver checks the sequence and every
-decoded pixel. The expected gains are 0, 9, 21 and 0. Settings persist
-across opens and the running stack keeps its original snapshot.
+Each stream sends 24 frames. A second manager changes settings halfway
+through the stream. The receiver verifies the sequence and every pixel.
+The host checks that the original capture function ran exactly 24 times
+when selected and zero times when replaced.
 
-For a separate clean build, the following command copies only SDK host
-sources and this example to a temporary directory. It checks Cargo's
-dependency graph and runs both the Rust and C hosts. The optional checks
-need a Unix C compiler, Python 3, OpenSSL 3 and FFmpeg with `libx264rgb`.
+| Stream | Source | Brightness gain |
+| --- | --- | --- |
+| 1 | Application | Off |
+| 2 | Application | 9 |
+| 3 | Application | 21 |
+| 4 | Test pattern | 21 |
+| 5 | Test pattern | Off |
+| 6 | Application | Off |
+
+For a clean build, copy only the SDK host sources and this example to a
+temporary directory with the following check. It verifies Cargo's dependency
+graph and tests Rust, C11 and C++17 callers. The optional checks need Unix
+compilers, Python 3, OpenSSL 3 and FFmpeg with `libx264rgb`.
 
 ```sh
 python3 scripts/test-host-plugins.py --ffmpeg --c
 ```
 
-The [H.264 receiver](verify_h264.py) starts the host in separate processes.
+The [H.264 receiver](verify_h264.py) runs each host in a separate process.
 The host pipes RGB frames to its own FFmpeg encoder and streams lossless
-H.264 over loopback. The receiver independently decodes the bitstream and
-checks all 96 frames. To run that check on its own, pass the path to your
-built `standalone-plugin-host` executable to `verify_h264.py`.
+H.264 over loopback. The receiver independently decodes and checks all
+144 frames. To run this part alone, pass the path to `standalone-plugin-host`
+to `verify_h264.py`. No display, paired device or player is required.
 
-The sample needs no desktop capture permissions, streaming server, paired
-device or player. Replace `capture` and the output callback in [main.rs](src/main.rs)
-with your application's existing code. For a Linux host using signed worker
-processes, see the [isolated observer test](../../host-plugins/tests/signed_observer.rs).
+For an existing C or C++ encoder, see [owner_operation.c](../../host-plugins/capi/tests/owner_operation.c).
+For signed Linux workers see the [service example](../../host-plugins/owner-interfaces.md).
 
 ## Pair it with the standalone viewer
 
 In a full SDK checkout on Linux, use the [standalone C viewer](../plugin-only/README.md)
 at the receiving end. It has its own client manager and settings. These
 commands use Cargo's default target directories and need the viewer's
-build dependencies.
+build dependencies and Python 3.10 or later.
 
 ```sh
 cargo build --locked --manifest-path examples/host-plugins/Cargo.toml
@@ -51,6 +62,7 @@ python3 -B scripts/test-plugin-pair.py \
   --library plugins/target/debug/libstreaming_plugins.so
 ```
 
-The test checks the H.264 stream before converting it to the viewer's
-720p I420 layout. It checks every output byte with both hooks off,
-the host filter alone, both filters together and the viewer filter alone.
+The test checks each H.264 stream before converting it to the viewer's
+720p I420 layout. It checks every output byte across the plain viewer,
+a packaged filter, the viewer's own implementation, a packaged decorator,
+a replacement and a restored decorator. It also checks which callbacks opened.

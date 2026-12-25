@@ -88,6 +88,73 @@ provider entry points. `Manager::module`, `m7_plugins_module` and `modules list`
 expose module updates separately. Only use `plugins check-media` and
 `plugins check-pacing` on trusted packages. They explicitly load native code.
 
+## Let plugins call or replace an existing implementation
+
+Keep your streaming loop. For a stage the app already implements, expose a
+thin [media table](../client/include/media_provider.h) adapter such as
+[the viewer's brightness filter](../examples/plugin-only/owner.h). Your
+existing implementation stays linked into your application.
+
+1. Before management or playback, register the binding JSON and the table
+   getter using `Manager::register_media` or `m7_plugins_register_media`.
+   Use one default per contract, a unique ID in its family, and a semantic
+   version for compatibility checks. Use normal `settings` and `claims`,
+   omitting `library` and `supports`. Duplicate bindings fail. Registration,
+   discovery and settings edits never call the getter. Preflight and loading
+   check the selected tables against the usual ABI and binding identity.
+2. Open the stage once per stream. Use `Manager::open_for` or
+   `m7_plugins_open_for` to lend your live stream object to your adapter.
+   Only the linked implementation gets the extended `OwnerOpen` /
+   `M7OwnerOpenV1` request. Check its size before reading `owner`. Keep
+   the object alive until close, and keep the getter, table, strings and
+   code available to every manager clone and session. Ordinary `open`
+   works for a provider that needs no stream pointer.
+3. Dispatch through the selected chain once. A compatible package can
+   declare `"supports": {"core.video-filter.viewer": "^1"}` and use
+   [`m7_support_v1`](../client/include/support_provider.h) to receive
+   your provider's table and the context its `open` returned. A competing
+   provider uses the normal `choices` and `choose` flow. While a conflict
+   awaits a choice, the registered default keeps the claim. Choosing the
+   replacement skips the original callbacks. Choosing the default restores
+   its compatible decorators.
+
+This works for composable `M7MediaV1` contracts. Filters, draw effects and
+desktop input support decorators. Drawing and desktop input use their normal
+per-claim resolution, and shared observers can run together. Exclusive
+contracts such as decode and render support replacement. The paired host
+and session providers, client protocol and UI have separate interfaces.
+
+For a linked `video-pacing/1` policy, use `Manager::register_pacing` or
+[`m7_plugins_register_pacing`](../client/include/plugin_pacing.h) with the
+existing `M7GetPacingV1` getter. Supply `M7ConfigurePacingV1` when the
+binding declares settings. The getter must return a complete `M7PacingV1`
+table. Use a distinct ID such as `core.vrr.presenter`. Compatible decorators
+can replace individual callbacks and leave the rest to your policy. Load
+through `Manager::pacing` or `m7_plugins_pacing_load` to apply the same
+saved choices and settings as packaged policies.
+
+Pacing supports one loaded stack per 64-bit process and one active policy
+at a time. Run the stack on the presenter thread. Join any HUD worker,
+close the policy, then release the stack. A linked planner supplies its
+table directly and has no library path for separate playout exports.
+See the [standalone presenter](../examples/plugin-only/owner_pacing.c).
+
+For an audio or desktop implementation with `M7_LOCAL_FEEDBACK_SOURCE`, use
+`register_media_with_feedback` or `m7_plugins_register_media_with_feedback`.
+Supply your existing poll callback alongside the table getter. Poll an
+enabled provider with `Session::poll_local_feedback` or
+`m7_plugins_poll_local_feedback` after accepted audio or focused input.
+The SDK limits requests to 1–250 ms. Your app owns focus and pad selection.
+
+Registrations are local to a manager and its subsequent clones. A separate
+launcher should route requests through the app or register the same defaults
+in its own process to see those settings and choices. The stock companion
+cannot discover code linked into a different executable. The existing
+`with_builtins` catalog API remains available for the SDK player.
+
+See the [C viewer test](../examples/plugin-only/check.py) and
+[Rust stream lifetime test](tests/linked_media.rs) for complete integrations.
+
 ## Connect the hooks you need
 
 * **Filters** — Open `video-filter/1` once per stream. Pass each writable,

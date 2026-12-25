@@ -13,7 +13,7 @@
 
 enum { INPUT_W = 1280, INPUT_H = 720, WIDTH = 160, HEIGHT = 90 };
 
-int draw(M7PluginManager *manager, const M7OpenV1 *video) {
+int draw(M7PluginManager *manager, const M7OpenV1 *video, void *view) {
     static uint8_t yuv[INPUT_W * INPUT_H * 3 / 2], rgba[WIDTH * HEIGHT * 4];
     if (video->width != INPUT_W || video->height != INPUT_H) return 1;
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
@@ -33,7 +33,7 @@ int draw(M7PluginManager *manager, const M7OpenV1 *video) {
     M7PluginDraw *stage = NULL;
     if (!texture || SDL_GetRendererOutputSize(renderer, &width, &height) ||
         width != WIDTH || height != HEIGHT) goto done;
-    stage = m7_draw_open(manager, video, renderer);
+    stage = m7_draw_open_for(manager, video, renderer, view);
     if (!stage) goto done;
 
     for (;;) {
