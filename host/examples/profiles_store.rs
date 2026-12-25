@@ -1,7 +1,10 @@
 //! Storage companion. Its private records are separated by the verified
 //! upstream provider identity and that provider's opaque device handle.
+#[cfg(target_os = "linux")]
 mod profiles;
+#[cfg(target_os = "linux")]
 use profiles::{Preset, READ, WRITE};
+#[cfg(target_os = "linux")]
 use vibeshine_sdk::{
     interfaces::{InterfaceError, worker::Router},
     logging::{FailureAction, Logger, Warning},
@@ -9,6 +12,7 @@ use vibeshine_sdk::{
     state::{JsonState, StateStore},
 };
 
+#[cfg(target_os = "linux")]
 fn router(store: &'static dyn StateStore) -> Result<Router<'static>, InterfaceError> {
     let mut router = Router::new(READ.interface, READ.major, 0);
     let access = move |caller: &str,
@@ -65,4 +69,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn main() {}
+fn main() -> Result<(), &'static str> {
+    Err("This example needs the Linux worker host's private state channel.")
+}

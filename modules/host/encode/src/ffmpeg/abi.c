@@ -29,7 +29,12 @@
 #define COBJMACROS
 #include <libavutil/hwcontext_d3d11va.h>
 #endif
-#ifdef __linux__
+/* Android also defines __linux__. Match Rust's target_os = "linux" in
+ * NativeSettings and keep DRM operations out of the Android bridge. */
+#if defined(__linux__) && !defined(__ANDROID__)
+#define VIBE_FFMPEG_LINUX 1
+#endif
+#ifdef VIBE_FFMPEG_LINUX
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #if defined(VIBE_FFMPEG_VAAPI_DMA)
@@ -60,7 +65,7 @@ struct vibe_settings {
   const char *format, *hardware_format, *device_type, *device;
   void *d3d11_device;
   int matrix, primaries, transfer, full;
-#if defined(__linux__) || defined(__FreeBSD__)
+#if defined(VIBE_FFMPEG_LINUX) || defined(__FreeBSD__)
   int dma_buf_input;
 #endif
 };
@@ -69,7 +74,7 @@ struct vibe_option { const char *key, *value; int required; };
 struct vibe_packet { const uint8_t *data; int size; int64_t pts; int key; };
 struct vibe_vaapi_policy;
 
-#if (defined(__linux__) && defined(VIBE_FFMPEG_VAAPI_DMA)) || defined(__FreeBSD__)
+#if (defined(VIBE_FFMPEG_LINUX) && defined(VIBE_FFMPEG_VAAPI_DMA)) || defined(__FreeBSD__)
 static const char drm_render_prefix[] = "/dev/dri/renderD";
 #endif
 
@@ -122,7 +127,7 @@ static int create_vaapi_render_device(AVBufferRef **result, const char *path) {
 #endif
 #endif
 
-#if defined(__linux__) && defined(VIBE_FFMPEG_VAAPI_DMA)
+#if defined(VIBE_FFMPEG_LINUX) && defined(VIBE_FFMPEG_VAAPI_DMA)
 static int drm_render_identity(const AVBufferRef *device, uint32_t *node_major,
                                uint32_t *node_minor) {
   if (!device) return AVERROR(ENODEV);
@@ -194,7 +199,7 @@ static int create_device(AVBufferRef **result, enum AVHWDeviceType type,
 #endif
   }
 #endif
-#if defined(__linux__) && defined(VIBE_FFMPEG_VAAPI_DMA)
+#if defined(VIBE_FFMPEG_LINUX) && defined(VIBE_FFMPEG_VAAPI_DMA)
   if (type == AV_HWDEVICE_TYPE_VAAPI && settings->dma_buf_input && settings->device &&
       strncmp(settings->device, drm_render_prefix, sizeof(drm_render_prefix) - 1) == 0) {
     const char *suffix = settings->device + sizeof(drm_render_prefix) - 1;
@@ -803,7 +808,7 @@ int vibe_windows_decode_probe(int codec, const struct vibe_probe_video *expected
 }
 #endif
 
-#ifdef __linux__
+#ifdef VIBE_FFMPEG_LINUX
 int vibe_encoder_probe_render_node(const struct vibe_encoder *enc, uint32_t *node_major,
                                    uint32_t *node_minor) {
 #if defined(VIBE_FFMPEG_VAAPI_DMA) || defined(VIBE_FFMPEG_VULKAN_DMA)

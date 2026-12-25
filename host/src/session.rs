@@ -37,10 +37,12 @@ pub struct StreamInfo {
     pub haptics_pcm: bool,
 }
 
-/// The frame owned by the capture adapter on this platform.
+/// Linux dispatches leased DMA-BUF frames directly to capture hooks.
 #[cfg(target_os = "linux")]
 pub type CaptureFrame = crate::stream::dmabuf::DmaBufFrame;
-#[cfg(windows)]
+/// Windows, macOS and Android dispatch encoder input frames. Native leases
+/// are available for D3D11 on Windows and Core Video on macOS.
+#[cfg(any(windows, target_os = "macos", target_os = "android"))]
 pub type CaptureFrame = crate::encoder::EncoderFrame;
 
 /// Install synchronous hooks on each new provider, including reopens.
@@ -53,7 +55,12 @@ pub trait StreamHooks: Send + Sync + 'static {
     /// cleanup for rollback and final release. A resume retains this scope.
     fn application(&self, _stream: &StreamInfo, _context: &ProviderContext) {}
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(
+        target_os = "linux",
+        windows,
+        target_os = "macos",
+        target_os = "android"
+    ))]
     fn capture(
         &self,
         _stream: &StreamInfo,

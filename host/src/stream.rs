@@ -3,6 +3,7 @@
 //! ownership crosses threads, so a provider can transfer a native surface or
 //! an owned pixel buffer. The host selects providers for the negotiated stream.
 
+pub mod android;
 mod blank;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod dmabuf;

@@ -2,6 +2,7 @@ use super::*;
 use vibeshine_sdk::encoder::{Chroma, FrameRate};
 use vibeshine_sdk::lifecycle::ProviderScope;
 
+#[cfg_attr(target_os = "android", ignore = "requires FFmpeg with libx264")]
 #[test]
 fn software_provider_lifecycle() {
     use vibeshine::stream_layers::VideoLayer;
@@ -530,6 +531,7 @@ fn staged_dma_buf_conversion_carries_the_fallback_on_each_affected_frame() {
     assert!(warnings.try_recv().is_err());
 }
 
+#[cfg_attr(target_os = "android", ignore = "requires FFmpeg with libx264")]
 #[test]
 fn invalidation_fallback_reports_the_keyframe_it_requests() {
     let logger = Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into()));
@@ -667,6 +669,10 @@ fn ffmpeg_nvenc_platform_name_and_filter_preserve_legacy_lookup() {
     }
 }
 
+#[cfg_attr(
+    target_os = "android",
+    ignore = "requires FFmpeg with libx264 and libx265"
+)]
 #[test]
 fn software_encoder_catalog_and_exact_round_trip() {
     let provider = FfmpegProvider::for_backends(&["software"]);
@@ -729,6 +735,7 @@ fn software_encoder_catalog_and_exact_round_trip() {
     }
 }
 
+#[cfg_attr(target_os = "android", ignore = "requires FFmpeg with libx264")]
 #[test]
 fn software_backpressure_keeps_prepared_frames_and_returns_unconsumed_input() {
     let scope = ProviderScope::new(Logger::stderr("encoder-backpressure-test"));
@@ -862,6 +869,7 @@ fn software_backpressure_keeps_prepared_frames_and_returns_unconsumed_input() {
     }
 }
 
+#[cfg_attr(target_os = "android", ignore = "requires FFmpeg with libx264")]
 #[test]
 fn software_refuses_incompatible_transfer() {
     let context = ProviderScope::new(Logger::stderr("encoder-test"));
@@ -887,6 +895,7 @@ fn software_refuses_incompatible_transfer() {
     assert!(error.requirement().is_some());
 }
 
+#[cfg_attr(target_os = "android", ignore = "requires FFmpeg with libx264")]
 #[test]
 fn independent_h264_probe_rejects_a_truncated_slice() {
     let scope = ProviderScope::new(Logger::stderr("ffmpeg-truncated-keyframe-test"));
@@ -921,6 +930,108 @@ fn independent_h264_probe_rejects_a_truncated_slice() {
 }
 
 #[test]
+fn mediacodec_discovery_requires_local_encoder_bindings_on_android() {
+    let provider = FfmpegProvider::for_backends(&["mediacodec"]);
+    let candidates = provider.enumerate().unwrap();
+    if !cfg!(target_os = "android") {
+        assert!(candidates.is_empty());
+        assert!(provider.backend("mediacodec").is_err());
+        return;
+    }
+    let codecs = [
+        (Codec::H264, c"h264_mediacodec"),
+        (Codec::Hevc, c"hevc_mediacodec"),
+        (Codec::Av1, c"av1_mediacodec"),
+    ]
+    .into_iter()
+    .filter_map(|(codec, name)| ffi::has(name).then_some(codec))
+    .collect::<Vec<_>>();
+    if codecs.is_empty() {
+        assert!(candidates.is_empty());
+    } else {
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, "mediacodec");
+        assert_eq!(candidates[0].codecs, codecs);
+    }
+}
+
+#[cfg(target_os = "android")]
+#[test]
+fn mediacodec_reports_an_unavailable_binder_without_entering_the_ndk() {
+    if std::path::Path::new("/dev/binder").exists() {
+        return;
+    }
+    let mut scope = ProviderScope::new(Logger::new(|_| Err(std::io::Error::other("no sink"))));
+    let provider = FfmpegProvider::for_backends(&["mediacodec"]);
+    let config = EncoderConfig::new(
+        Codec::H264,
+        1920,
+        1080,
+        FrameRate {
+            numerator: 60,
+            denominator: 1,
+        },
+        8_000_000,
+        FrameKind::Cpu(PixelFormat::Rgba8),
+    );
+    for result in [
+        provider.probe("mediacodec", &config, &scope.context()),
+        provider
+            .open("mediacodec", &config, &scope.context())
+            .map(|_| ()),
+    ] {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), EncoderErrorKind::Unavailable);
+        assert!(error.reason().contains("Binder"));
+    }
+    scope.finish();
+}
+
+#[cfg(target_os = "android")]
+#[test]
+#[ignore = "requires a device with an H.264 MediaCodec encoder and an FFmpeg H.264 decoder"]
+fn mediacodec_h264_probe_and_recovery_controls() {
+    use vibeshine_sdk::encoder::check_control_reply;
+    let mut scope = ProviderScope::new(Logger::stderr("mediacodec-test"));
+    let provider = FfmpegProvider::for_backends(&["mediacodec"]);
+    let config = EncoderConfig::new(
+        Codec::H264,
+        1280,
+        720,
+        FrameRate {
+            numerator: 60,
+            denominator: 1,
+        },
+        6_000_000,
+        FrameKind::Cpu(PixelFormat::Rgba8),
+    );
+    // The provider submits its own generated pictures and independently
+    // decodes the first keyframe with the negotiated dimensions and color.
+    provider
+        .probe("mediacodec", &config, &scope.context())
+        .unwrap();
+    scope.finish();
+
+    let mut scope = ProviderScope::new(Logger::new(|_| Err(std::io::Error::other("no sink"))));
+    let context = scope.context();
+    let mut encoder = provider.open("mediacodec", &config, &context).unwrap();
+    for control in [
+        EncoderControl::RequestKeyframe,
+        EncoderControl::InvalidateReferences { first: 0, last: 2 },
+    ] {
+        let mut decision = Decision::default();
+        let reply = encoder.control_reported(control, context.logger(), &mut decision);
+        assert_eq!(
+            check_control_reply(reply, &mut decision, context.logger()).unwrap(),
+            ControlResult::Reopen
+        );
+        assert!(decision.explanation().is_some());
+    }
+    encoder.cleanup().unwrap();
+    scope.finish();
+}
+
+#[test]
 fn videotoolbox_uses_the_registered_hardware_pixel_format() {
     let config = EncoderConfig::new(
         Codec::H264,
@@ -938,6 +1049,7 @@ fn videotoolbox_uses_the_registered_hardware_pixel_format() {
     assert_eq!(setup.hardware_format, Some(c"videotoolbox_vld"));
 }
 
+#[cfg_attr(target_os = "android", ignore = "requires FFmpeg with libx264")]
 #[test]
 fn the_rtx_hdr_warning_is_limited_to_input_that_needs_conversion() {
     use vibeshine_sdk::encoder::TuningValue;
@@ -1100,6 +1212,10 @@ fn ffmpeg_amf_preanalysis_dependencies_and_rate_fallback_are_explicit() {
     assert!(warnings.try_recv().is_err());
 }
 
+#[cfg_attr(
+    target_os = "android",
+    ignore = "requires FFmpeg with libx264 and libx265"
+)]
 #[test]
 fn restores_missing_avc_and_hevc_color_signaling_before_packet_output() {
     let scope = ProviderScope::new(Logger::stderr("encoder-header-test"));

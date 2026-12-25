@@ -6,6 +6,41 @@ Vibeshine alone decides whether a failure is critical enough to reject or end a 
 
 The current network SDK accepts a purpose for an operation and returns the host's decision when access is denied. It has no plugin-controlled stream refusal or fallback switch. Preserve the registered reason and audit ID when passing a denial to your caller. [Plugin lifecycle rules](AGENTS.md)
 
+## Native hosts
+
+Use the same Rust crate on Linux, Windows, macOS and Android. From the SDK
+root, run the [standalone host](examples/standalone/src/main.rs) with only
+Rust installed. The example captures three in-memory frames through a hook
+and verifies their format, sequence, timestamp and provider cleanup.
+
+```sh
+cargo run --manifest-path host/examples/standalone/Cargo.toml --locked --offline
+```
+
+Run the complete desktop suite with the optional Cargo dependencies.
+For Android, install the Rust target first and check both manifests.
+
+```sh
+cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
+cargo check --manifest-path host/Cargo.toml --all-features --locked --target aarch64-linux-android
+cargo check --manifest-path host/examples/standalone/Cargo.toml --locked --target aarch64-linux-android
+```
+
+Supply frames through `stream::CaptureProvider`. To inspect them, implement
+`session::StreamHooks::capture`. Linux passes a leased DMA-BUF frame.
+Windows, macOS and Android pass an `EncoderFrame` with CPU pixels or a
+supported native surface.
+
+- On macOS, use `NativeResource::from_cv_pixel_buffer` with a ready, retained
+  Core Video pixel buffer. Keep its owner alive through the last asynchronous
+  read. The macOS suite exercises this path with a real pixel buffer.
+- On Windows, follow the shared D3D11 resource's synchronization requirements.
+- On Android, use the [ImageReader adapter](android.md) to import an
+  app-supplied RGBA plane. The app owns capture consent and session lifetime.
+
+The host supplies device access and the capture backend. The signed Linux
+worker's private channels and DMA-BUF transport require a Linux host.
+
 ## Choose an extension point
 
 | I want to | Start with | SDK feature |

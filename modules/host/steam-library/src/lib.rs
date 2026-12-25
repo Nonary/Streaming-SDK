@@ -390,7 +390,14 @@ pub fn discover(roots: &[PathBuf], logger: &Logger) -> Scan {
     Scan { games, complete }
 }
 
+/// No desktop Steam installation to discover. Explicit library roots still work.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn default_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// Current-user Steam locations. Existing roots are canonicalized and deduplicated.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn default_roots() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     #[cfg(target_os = "linux")]
@@ -632,6 +639,21 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    // Steam escapes Windows path separators in quoted KeyValues strings.
+    fn vdf_path(path: &Path) -> String {
+        path.to_str()
+            .unwrap()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    }
+
+    #[test]
+    fn index_fixture_preserves_windows_path_separators() {
+        let path = r"C:\test\new\release\third";
+        let doc = keyvalues::parse(&format!("path \"{}\"", vdf_path(Path::new(path)))).unwrap();
+        assert_eq!(doc.field("path").unwrap().text().unwrap(), path);
+    }
+
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -651,7 +673,7 @@ mod tests {
             fs::create_dir_all(path.join("steamapps/common")).unwrap();
             fs::write(
                 path.join("steamapps/libraryfolders.vdf"),
-                format!("libraryfolders {{ 0 {{ path \"{}\" }} }}", path.display()),
+                format!("libraryfolders {{ 0 {{ path \"{}\" }} }}", vdf_path(&path)),
             )
             .unwrap();
             path
@@ -694,7 +716,7 @@ mod tests {
             primary.join("steamapps/libraryfolders.vdf"),
             format!(
                 "libraryfolders {{ 1 {{ path \"{}\" }} }}",
-                secondary.display()
+                vdf_path(&secondary)
             ),
         )
         .unwrap();
@@ -805,7 +827,7 @@ mod tests {
             primary.join("steamapps/libraryfolders.vdf"),
             format!(
                 "libraryfolders {{ 1 {{ path \"{}\" }} }}",
-                secondary.display()
+                vdf_path(&secondary)
             ),
         )
         .unwrap();
@@ -908,6 +930,31 @@ mod tests {
             vibeshine_sdk::outcome::Disposition::Changed(FailureAction::UseFallback)
         );
         fs::remove_file(user.join("config")).unwrap();
+        // No grid is an ordinary cache hit. A grid that is a file blocks
+        // inspection just like an invalid config directory.
+        fs::create_dir(user.join("config")).unwrap();
+        assert!(
+            provider
+                .artwork("42", 100_000, &logger, &mut decision)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            decision.disposition(),
+            vibeshine_sdk::outcome::Disposition::Fulfilled
+        );
+        fs::write(user.join("config/grid"), "not a directory").unwrap();
+        assert!(
+            provider
+                .artwork("42", 100_000, &logger, &mut decision)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            decision.disposition(),
+            vibeshine_sdk::outcome::Disposition::Changed(FailureAction::UseFallback)
+        );
+        fs::remove_file(user.join("config/grid")).unwrap();
         fs::create_dir_all(user.join("config/grid")).unwrap();
         fs::write(user.join("config/grid/42p.png"), &png).unwrap();
         let art = provider
@@ -933,7 +980,7 @@ mod tests {
             primary.join("steamapps/libraryfolders.vdf"),
             format!(
                 "\"libraryfolders\" {{ \"1\" {{ \"path\" \"{}\" }} }}",
-                secondary.display()
+                vdf_path(&secondary)
             ),
         )
         .unwrap();
@@ -1030,8 +1077,8 @@ mod tests {
             first.join("steamapps/libraryfolders.vdf"),
             format!(
                 "\"libraryfolders\" {{ \"1\" {{ \"path\" \"{}\" }} \"2\" \"{}\" }}",
-                second.display(),
-                third.display()
+                vdf_path(&second),
+                vdf_path(&third)
             ),
         )
         .unwrap();
@@ -1055,7 +1102,7 @@ mod tests {
         let index = primary.join("steamapps/libraryfolders.vdf");
         let contents = format!(
             "libraryfolders {{ 1 {{ path \"{}\" }} }}",
-            secondary.display()
+            vdf_path(&secondary)
         );
         fs::write(&index, &contents).unwrap();
         fixture.game(&primary, 42, "First", 4);

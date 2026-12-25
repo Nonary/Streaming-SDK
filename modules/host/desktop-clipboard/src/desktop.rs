@@ -1,13 +1,17 @@
 //! Clipboard operations run in the host's desktop session. Text never goes
 //! into a command line, diagnostic message or record.
-#[cfg(target_os = "linux")]
-mod linux;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod pipes;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
 
 pub struct Desktop;
 
-#[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(windows, target_arch = "x86_64")
+)))]
 impl crate::Clipboard for Desktop {
     fn available(&self) -> bool {
         false

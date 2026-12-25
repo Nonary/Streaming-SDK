@@ -16,6 +16,7 @@ pub(super) enum Backend {
     Vulkan,
     Vaapi,
     VideoToolbox,
+    MediaCodec,
     Software,
 }
 
@@ -36,7 +37,7 @@ impl Backend {
         };
         if matches!(
             self,
-            Self::VideoToolbox | Self::MediaFoundation | Self::Vulkan
+            Self::VideoToolbox | Self::MediaFoundation | Self::MediaCodec | Self::Vulkan
         ) || (self == Self::Software && (config.codec == Codec::Av1 || !software_low_latency))
         {
             // These routes have no enforced holdback depth. This includes the
@@ -121,6 +122,7 @@ impl Backend {
             Self::Vulkan,
             Self::Vaapi,
             Self::VideoToolbox,
+            Self::MediaCodec,
             Self::Software,
         ]
         .into_iter()
@@ -130,6 +132,7 @@ impl Backend {
             }
             Self::QuickSync | Self::Amd | Self::MediaFoundation => cfg!(target_os = "windows"),
             Self::VideoToolbox => cfg!(target_os = "macos"),
+            Self::MediaCodec => cfg!(target_os = "android"),
             Self::Software => true,
         })
     }
@@ -144,6 +147,7 @@ impl Backend {
             Self::Vulkan => "vulkan",
             Self::Vaapi => "vaapi",
             Self::VideoToolbox => "videotoolbox",
+            Self::MediaCodec => "mediacodec",
             Self::Software => "software",
         }
     }
@@ -162,6 +166,7 @@ impl Backend {
             Self::Vulkan => "Vulkan Video",
             Self::Vaapi => "VA-API",
             Self::VideoToolbox => "VideoToolbox",
+            Self::MediaCodec => "Android MediaCodec",
             Self::Software => "FFmpeg software",
         }
     }
@@ -190,6 +195,9 @@ impl Backend {
             (Self::VideoToolbox, H264) => c"h264_videotoolbox",
             (Self::VideoToolbox, Hevc) => c"hevc_videotoolbox",
             (Self::VideoToolbox, Av1) => c"av1_videotoolbox",
+            (Self::MediaCodec, H264) => c"h264_mediacodec",
+            (Self::MediaCodec, Hevc) => c"hevc_mediacodec",
+            (Self::MediaCodec, Av1) => c"av1_mediacodec",
             (Self::Software, H264) => c"libx264",
             (Self::Software, Hevc) => c"libx265",
             (Self::Software, Av1) if cfg!(feature = "software-av1") => c"libsvtav1",
@@ -204,6 +212,11 @@ impl Backend {
         ]
         .into_iter()
         .map(FrameKind::Cpu);
+        // This route supplies byte buffers through FFmpeg. It has no Android
+        // Surface lease and must not advertise native display handles.
+        if self == Self::MediaCodec {
+            return inputs.collect();
+        }
         #[cfg(target_os = "linux")]
         let inputs = inputs.chain([FrameKind::DmaBuf]);
         #[cfg(target_os = "freebsd")]
@@ -239,7 +252,8 @@ impl Backend {
     }
 
     pub(super) fn can_request_keyframe(self, config: &EncoderConfig) -> bool {
-        self != Self::MediaFoundation && !(self == Self::Software && config.codec == Codec::Av1)
+        !matches!(self, Self::MediaFoundation | Self::MediaCodec)
+            && !(self == Self::Software && config.codec == Codec::Av1)
     }
 
     // Canary retries once with explicitly documented compatibility options.
@@ -280,6 +294,17 @@ impl Backend {
                 "The backend cannot apply the requested intra refresh",
             ));
         }
+        if self == Self::MediaCodec {
+            if config.slices_per_frame > 1 || config.max_reference_frames != 0 {
+                return Err(unsupported(
+                    "MediaCodec cannot enforce custom slice or reference counts",
+                ));
+            }
+            // FFmpeg passes the payload rate to AMediaFormat as an int32.
+            if config.bitrate_bps > i32::MAX as u64 {
+                return Err(invalid("The bitrate exceeds the MediaCodec range"));
+            }
+        }
         let format = match (self, config.bit_depth, config.chroma) {
             (Self::Software, BitDepth::Eight, Chroma::Yuv420) => c"yuv420p",
             (Self::Software, BitDepth::Ten, Chroma::Yuv420) => c"yuv420p10le",
@@ -288,7 +313,11 @@ impl Backend {
             (Self::QuickSync, BitDepth::Eight, Chroma::Yuv444) => c"vuyx",
             (Self::QuickSync, BitDepth::Ten, Chroma::Yuv444) => c"xv30le",
             (_, BitDepth::Eight, Chroma::Yuv420) => c"nv12",
-            (_, BitDepth::Ten, Chroma::Yuv420) if self != Self::MediaFoundation => c"p010le",
+            (_, BitDepth::Ten, Chroma::Yuv420)
+                if !matches!(self, Self::MediaFoundation | Self::MediaCodec) =>
+            {
+                c"p010le"
+            }
             _ => {
                 return Err(unsupported(
                     "The backend cannot produce the negotiated depth and chroma format",
@@ -329,6 +358,15 @@ impl Backend {
             i32::from(config.slices_per_frame).max(1)
         };
         let gop = match self {
+            // FFmpeg's MediaCodec adapter converts GOP length into seconds
+            // using whole frames per second. Keep periodic recovery at 1 s.
+            Self::MediaCodec => config
+                .frame_rate
+                .numerator
+                .checked_div(config.frame_rate.denominator)
+                .and_then(|fps| i32::try_from(fps).ok())
+                .filter(|fps| *fps > 0)
+                .ok_or_else(|| invalid("MediaCodec requires at least one frame per second"))?,
             Self::MediaFoundation => 120,
             Self::Vulkan | Self::Vaapi => i32::from(i16::MAX),
             _ => i32::MAX,
@@ -621,6 +659,13 @@ impl Backend {
                     ("amd_rc", "rc"),
                 ]
             }
+            Self::MediaCodec => {
+                // Native hosts need no Java VM. Do not silently accept a
+                // provider which ignores the requested rate control.
+                options.insert("ndk_codec", ("1".into(), true));
+                options.insert("bitrate_mode", ("cbr".into(), true));
+                &[]
+            }
             Self::MediaFoundation => {
                 defaults(
                     &mut options,
@@ -810,7 +855,7 @@ fn device_name(backend: Backend, config: &EncoderConfig) -> EncoderResult<Option
             }
             selected.map(str::to_owned)
         }
-        Backend::VideoToolbox if selected.is_some() => {
+        Backend::VideoToolbox | Backend::MediaCodec if selected.is_some() => {
             return Err(unsupported(
                 "This route cannot bind to the requested explicit adapter",
             ));
@@ -875,6 +920,7 @@ mod tests {
         for backend in [
             Backend::VideoToolbox,
             Backend::MediaFoundation,
+            Backend::MediaCodec,
             Backend::Vulkan,
         ] {
             assert_eq!(
@@ -898,6 +944,79 @@ mod tests {
             Backend::Software.output_lookahead(&config),
             super::super::MAX_IN_FLIGHT - 1
         );
+    }
+
+    #[test]
+    fn mediacodec_uses_android_ndk_buffers_and_rejects_unavailable_formats() {
+        let backend = Backend::MediaCodec;
+        assert_eq!(
+            Backend::platform().any(|b| b == backend),
+            cfg!(target_os = "android")
+        );
+        assert!(
+            backend
+                .inputs()
+                .iter()
+                .all(|kind| matches!(kind, FrameKind::Cpu(_)))
+        );
+        let mut config = EncoderConfig::new(
+            Codec::H264,
+            1280,
+            720,
+            FrameRate {
+                numerator: 60,
+                denominator: 1,
+            },
+            6_000_000,
+            FrameKind::Cpu(PixelFormat::Rgba8),
+        );
+        for (codec, name) in [
+            (Codec::H264, c"h264_mediacodec"),
+            (Codec::Hevc, c"hevc_mediacodec"),
+            (Codec::Av1, c"av1_mediacodec"),
+        ] {
+            config.codec = codec;
+            let settings = backend.setup(&config, false).unwrap();
+            assert_eq!(settings.codec, name);
+            assert_eq!(settings.format, c"nv12");
+            assert!(settings.device_type.is_none() && settings.hardware_format.is_none());
+            assert_eq!(settings.options["ndk_codec"], ("1".into(), true));
+            assert_eq!(settings.options["bitrate_mode"], ("cbr".into(), true));
+            assert_eq!(settings.gop, 60);
+            assert!(!backend.can_request_keyframe(&config));
+        }
+        for invalid in [
+            EncoderConfig {
+                bit_depth: BitDepth::Ten,
+                ..config.clone()
+            },
+            EncoderConfig {
+                chroma: Chroma::Yuv444,
+                ..config.clone()
+            },
+            EncoderConfig {
+                adapter: Some("unexpected".into()),
+                ..config.clone()
+            },
+            EncoderConfig {
+                bitrate_bps: i32::MAX as u64 + 1,
+                ..config.clone()
+            },
+            EncoderConfig {
+                max_reference_frames: 2,
+                ..config.clone()
+            },
+            EncoderConfig {
+                slices_per_frame: 4,
+                ..config.clone()
+            },
+            EncoderConfig {
+                intra_refresh: true,
+                ..config
+            },
+        ] {
+            assert!(backend.setup(&invalid, false).is_err());
+        }
     }
 
     #[test]

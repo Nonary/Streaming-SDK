@@ -17,16 +17,23 @@ impl Clipboard for Desktop {
     }
 
     fn transfer(&self, action: TextAction<'_>) -> ProviderResult<String> {
-        let body = match action {
-            TextAction::Read => None,
-            TextAction::Write(s) if s.len() <= TEXT_LIMIT && !s.contains('\0') => {
-                Some(s.as_bytes().to_vec())
-            }
-            TextAction::Write(_) => return Err("Invalid clipboard data".into()),
-        };
-        let command = helper(body.is_some()).ok_or("Desktop clipboard service unavailable")?;
-        run(command, body)
+        exchange(action, helper)
     }
+}
+
+fn exchange(
+    action: TextAction<'_>,
+    select: impl FnOnce(bool) -> Option<Command>,
+) -> ProviderResult<String> {
+    let body = match action {
+        TextAction::Read => None,
+        TextAction::Write(s) if s.len() <= TEXT_LIMIT && !s.contains('\0') => {
+            Some(s.as_bytes().to_vec())
+        }
+        TextAction::Write(_) => return Err("Invalid clipboard data".into()),
+    };
+    let command = select(body.is_some()).ok_or("Desktop clipboard service unavailable")?;
+    run(command, body)
 }
 
 fn run(mut command: Command, body: Option<Vec<u8>>) -> ProviderResult<String> {
@@ -66,7 +73,12 @@ fn run(mut command: Command, body: Option<Vec<u8>>) -> ProviderResult<String> {
     while pump.is_ok() && Instant::now() < deadline {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                return Ok(recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))??);
+                let text =
+                    recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))??;
+                if text.len() > TEXT_LIMIT || text.contains('\0') {
+                    return Err("Invalid clipboard data".into());
+                }
+                return Ok(text);
             }
             Ok(Some(_)) => return Err("Clipboard operation failed".into()),
             Err(_) => break,
@@ -78,6 +90,33 @@ fn run(mut command: Command, body: Option<Vec<u8>>) -> ProviderResult<String> {
     Err("Clipboard helper unavailable or timed out".into())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn pasteboard_command(write: bool) -> Command {
+    let mut command = Command::new(if write {
+        "/usr/bin/pbcopy"
+    } else {
+        "/usr/bin/pbpaste"
+    });
+    // The pasteboard tools choose an encoding from the locale. A service
+    // launched outside Terminal may have no user locale at all.
+    command
+        .env("LC_ALL", "en_US.UTF-8")
+        .env("LANG", "en_US.UTF-8");
+    if !write {
+        command.args(["-Prefer", "txt"]);
+    }
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn helper(write: bool) -> Option<Command> {
+    let command = pasteboard_command(write);
+    std::path::Path::new(command.get_program())
+        .is_file()
+        .then_some(command)
+}
+
+#[cfg(target_os = "linux")]
 fn helper(write: bool) -> Option<Command> {
     use std::path::Path;
     if std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -129,3 +168,6 @@ if not write:
     }
     None
 }
+
+#[cfg(test)]
+mod tests;

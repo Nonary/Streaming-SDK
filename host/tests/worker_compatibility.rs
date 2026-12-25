@@ -2,36 +2,43 @@
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 #[cfg(target_os = "linux")]
 use std::{
-    io::{self, IoSlice, Read, Write},
+    io::IoSlice,
     mem::MaybeUninit,
     os::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
     },
-    process::{Child, Command},
+};
+use std::{
+    io::{self, Read, Write},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
+};
+#[cfg(not(target_os = "android"))]
+use std::{
+    process::{Child, Command, Stdio},
+    time::Instant,
+};
+#[cfg(not(target_os = "android"))]
+use vibeshine_sdk::state::worker::{INTERFACE_OUTCOMES_ENV, STDIO_SETTINGS_ENV};
+use vibeshine_sdk::{
+    interfaces::{InterfaceError, Requirement, Services},
+    settings::{Component, Error, Field, FieldKind, Schema},
+    state::{StateStore, worker::WorkerState},
 };
 #[cfg(target_os = "linux")]
 use vibeshine_sdk::{
     interfaces::{
-        InterfaceError, Requirement, Services,
         capture_observer::{self, Event, Observation, Source},
         worker,
     },
-    settings::{Component, Error, Field, FieldKind, Schema, Snapshot},
-    state::{
-        StateStore,
-        worker::{
-            INTERFACE_OUTCOMES_ENV, STDIO_SETTINGS_ENV, SettingsRegistration, WorkerState,
-            serve_with_settings,
-        },
-    },
+    settings::Snapshot,
+    state::worker::{SettingsRegistration, serve_with_settings},
 };
 
-#[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
+        #[cfg(target_os = "linux")]
         Some("observer") => {
             capture_observer::publish_with_context(|context| {
                 let log = context.logger().clone();
@@ -81,16 +88,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(state.get("legacy")?, Some(vec![55]));
         }
         _ => {
+            #[cfg(target_os = "linux")]
             typed_reply_survives_stalled_diagnostics()?;
+            #[cfg(not(target_os = "android"))]
             old_host_receives_only_supported_state_requests(false)?;
+            #[cfg(target_os = "android")]
+            app_state_connection()?;
+            #[cfg(target_os = "linux")]
             old_host_receives_only_supported_state_requests(true)?;
         }
     }
     Ok(())
 }
-
-#[cfg(not(target_os = "linux"))]
-fn main() {}
 
 #[cfg(target_os = "linux")]
 fn worker_stdio(command: &mut Command) -> io::Result<UnixStream> {
@@ -104,7 +113,7 @@ fn worker_stdio(command: &mut Command) -> io::Result<UnixStream> {
     Ok(host)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "android"))]
 fn wait_for_exit(child: &mut Child) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
@@ -161,39 +170,71 @@ fn typed_reply_survives_stalled_diagnostics() -> io::Result<()> {
     exit
 }
 
-#[cfg(target_os = "linux")]
+fn answer_legacy_get(mut requests: impl Read, mut replies: impl Write) -> io::Result<()> {
+    const REQUEST: &[u8] = br#"{"Get":{"key":"legacy"}}"#;
+    let mut size = [0; 4];
+    requests.read_exact(&mut size)?;
+    assert_eq!(u32::from_be_bytes(size) as usize, REQUEST.len());
+    let mut received = [0; REQUEST.len()];
+    requests.read_exact(&mut received)?;
+    assert_eq!(&received, REQUEST);
+    let reply = br#"{"Ok":{"Value":[55]}}"#;
+    replies.write_all(&(reply.len() as u32).to_be_bytes())?;
+    replies.write_all(reply)
+}
+
+// Check the same bytes on an Android app-supplied state channel.
+// No desktop worker executable is needed in the app process.
+#[cfg(target_os = "android")]
+fn app_state_connection() -> io::Result<()> {
+    use std::os::unix::net::UnixStream;
+    use vibeshine_sdk::state::worker::StateConnection;
+
+    let (host, app) = UnixStream::pair()?;
+    for stream in [&host, &app] {
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    }
+    let requests = host.try_clone()?;
+    let response = thread::spawn(move || answer_legacy_get(requests, host));
+    let result = StateConnection::new(app).get("legacy");
+    response.join().expect("state test broker panicked")?;
+    assert_eq!(result.unwrap(), Some(vec![55]));
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 fn old_host_receives_only_supported_state_requests(private_settings: bool) -> io::Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
-    let mut rpc = worker_stdio(&mut command)?;
     command
         .env_remove(STDIO_SETTINGS_ENV)
         .env_remove(INTERFACE_OUTCOMES_ENV)
         .env_remove("VIBESHINE_SETTINGS_CHANNEL");
+    command.arg(if private_settings {
+        "state-with-private-settings"
+    } else {
+        "state"
+    });
+    #[cfg(target_os = "linux")]
     let private_channel = if private_settings {
-        command.arg("state-with-private-settings");
         Some(serve_private_settings(&mut command)?)
     } else {
-        command.arg("state");
         None
     };
-    let mut child = command.spawn()?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
     drop(command);
-    let response = (|| {
-        const REQUEST: &[u8] = br#"{"Get":{"key":"legacy"}}"#;
-        let mut size = [0; 4];
-        rpc.read_exact(&mut size)?;
-        assert_eq!(u32::from_be_bytes(size) as usize, REQUEST.len());
-        let mut received = [0; REQUEST.len()];
-        rpc.read_exact(&mut received)?;
-        assert_eq!(&received, REQUEST);
-        let reply = br#"{"Ok":{"Value":[55]}}"#;
-        rpc.write_all(&(reply.len() as u32).to_be_bytes())?;
-        rpc.write_all(reply)
-    })();
-    drop(rpc);
+    // Anonymous pipes carry framed stdio on all desktop platforms. Keep
+    // the deadline on the supervising thread in case the worker stalls.
+    let requests = child.stdout.take().unwrap();
+    let replies = child.stdin.take().unwrap();
+    let response = thread::spawn(move || answer_legacy_get(requests, replies));
     let exit = wait_for_exit(&mut child);
-    response?;
+    response.join().expect("state test broker panicked")?;
     exit?;
+    #[cfg(target_os = "linux")]
     if let Some((_diagnostics, server)) = private_channel {
         server
             .join()

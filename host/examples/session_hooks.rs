@@ -128,6 +128,6 @@ pub fn main() -> std::io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn main() {
-    eprintln!("This example requires the Linux signed worker host.");
+fn main() -> Result<(), &'static str> {
+    Err("This example requires the Linux signed worker host.")
 }

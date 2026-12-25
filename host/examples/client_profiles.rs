@@ -1,7 +1,10 @@
 //! A paired preference API. A separately granted companion owns storage.
 //! An operator may grant reads without writes. Neither is a desktop grant.
+#[cfg(target_os = "linux")]
 mod profiles;
+#[cfg(target_os = "linux")]
 use profiles::{READ, WRITE};
+#[cfg(target_os = "linux")]
 use vibeshine_sdk::{
     client::*,
     interfaces::Services,
@@ -10,8 +13,10 @@ use vibeshine_sdk::{
     settings::{Field, FieldKind, Schema},
 };
 
+#[cfg(target_os = "linux")]
 struct Profiles(&'static dyn Services);
 
+#[cfg(target_os = "linux")]
 impl Protocol for Profiles {
     fn manifest(&self) -> Manifest {
         let mut m = Manifest::default();
@@ -104,4 +109,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn main() {}
+fn main() -> Result<(), &'static str> {
+    Err("This example needs the Linux worker host's private state channel.")
+}

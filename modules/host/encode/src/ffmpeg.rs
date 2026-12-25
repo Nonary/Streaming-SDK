@@ -303,6 +303,21 @@ impl Session {
         let output_lookahead = backend.output_lookahead(&effective_config);
         let open = |retry| {
             let settings = backend.setup(&effective_config, retry)?;
+            #[cfg(target_os = "android")]
+            if backend == Backend::MediaCodec {
+                // libbinder aborts if it cannot open its driver. Reject
+                // isolated Android userspaces before entering the NDK.
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open("/dev/binder")
+                    .map_err(|_| {
+                        EncoderError::new(
+                            EncoderErrorKind::Unavailable,
+                            "Android MediaCodec requires access to the Binder driver",
+                        )
+                    })?;
+            }
             #[cfg(target_os = "windows")]
             let settings = ffi::Settings {
                 d3d11_device: readback.as_ref().map_or(
@@ -603,7 +618,9 @@ impl Session {
                 State::Busy => (),
                 State::End => break,
             }
-            if matches!(self.probe_packet()?, State::Ready(())) {
+            let output = self.probe_packet()?;
+            check_probe_deadline(context, deadline)?;
+            if matches!(output, State::Ready(())) {
                 return Ok(());
             }
         }
@@ -613,10 +630,13 @@ impl Session {
                 "The encoder did not accept a qualification frame",
             ));
         }
-        let mut flushed = false;
+        // MediaCodec can wait inside FFmpeg for end-of-stream. Poll the
+        // live encoder instead, keeping cancellation and the probe deadline
+        // effective even when a device never produces its first keyframe.
+        let mut needs_flush = self.backend != Backend::MediaCodec;
         if drain_probe(context, deadline, || {
-            if !flushed {
-                flushed = !matches!(self.native()?.flush()?, State::Busy);
+            if needs_flush {
+                needs_flush = matches!(self.native()?.flush()?, State::Busy);
             }
             self.probe_packet()
         })? {
@@ -1440,7 +1460,14 @@ impl Session {
                 _ => Ok(DrainResult::Pending),
             };
         }
-        if !self.flush_sent {
+        if self.backend == Backend::MediaCodec {
+            // FFmpeg can block inside the MediaCodec EOS wait. Poll the live
+            // no-B-frame encoder until every accepted picture is accounted
+            // for, so a stalled device stays subject to the host deadline.
+            if self.pending.is_empty() {
+                return Ok(DrainResult::Complete);
+            }
+        } else if !self.flush_sent {
             self.flush_sent = !matches!(self.native()?.flush()?, State::Busy);
         }
         match self.next_output()? {
@@ -1545,6 +1572,19 @@ impl EncoderSession for Session {
                 return Ok(ControlResult::Applied);
             }
             let (status, warning) = match control {
+                EncoderControl::RequestKeyframe | EncoderControl::InvalidateReferences { .. }
+                    if self.backend == Backend::MediaCodec =>
+                {
+                    // The FFmpeg byte-buffer route ignores AVFrame's I-frame hint.
+                    (
+                        ControlResult::Reopen,
+                        Some(Warning::new(
+                            "MediaCodec needs a new session for an immediate keyframe",
+                            "The FFmpeg MediaCodec adapter cannot force the next picture to refresh",
+                            "The host can reopen the encoder or wait for the periodic keyframe.",
+                        ).for_operation("encoder.control", FailureAction::Degrade)),
+                    )
+                }
                 EncoderControl::RequestKeyframe if self.backend.can_request_keyframe(&self.config) => {
                     self.force_key = true;
                     (ControlResult::Applied, None)
@@ -1642,7 +1682,9 @@ impl EncoderSession for Session {
 
     fn cleanup(&mut self) -> CleanupResult {
         let svt_result = if self.backend == Backend::Software && self.config.codec == Codec::Av1 {
-            self.native.as_mut().map_or(Ok(()), NativeEncoder::retire_svt)
+            self.native
+                .as_mut()
+                .map_or(Ok(()), NativeEncoder::retire_svt)
         } else {
             Ok(())
         };

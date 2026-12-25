@@ -51,10 +51,13 @@ impl Search {
                 {
                     continue;
                 }
+                let Some(grid) = self.grid_directory(user.path()) else {
+                    continue;
+                };
                 for ext in IMAGE_EXTENSIONS {
                     self.candidate(
                         root,
-                        &user.path().join("config/grid").join(format!("{id}p.{ext}")),
+                        &grid.join(format!("{id}p.{ext}")),
                         ArtworkProvenance::UserOverride,
                     )?;
                 }
@@ -102,6 +105,24 @@ impl Search {
             self.candidate(root, &path, ArtworkProvenance::Provider)?;
         }
         std::ops::ControlFlow::Continue(())
+    }
+
+    fn grid_directory(&mut self, user: PathBuf) -> Option<PathBuf> {
+        // Windows can report a missing child when a parent is a file.
+        // Only an absent optional directory is an ordinary cache miss.
+        let config = user.join("config");
+        let grid = config.join("grid");
+        for path in [&user, &config, &grid] {
+            match fs::metadata(path) {
+                Ok(info) if info.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                _ => {
+                    self.issue.get_or_insert(UNREADABLE_DIRECTORY);
+                    return None;
+                }
+            }
+        }
+        Some(grid)
     }
 
     fn portraits(&mut self, root: &Path, directory: &Path) -> SearchStep {
