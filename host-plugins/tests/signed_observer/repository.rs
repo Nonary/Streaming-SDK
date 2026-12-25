@@ -5,6 +5,7 @@ use ed25519_dalek::{Signer, SigningKey, pkcs8::EncodePublicKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -20,7 +21,12 @@ fn release(key: &SigningKey, marker: u8) -> Result<(Vec<u8>, [u8; 64]), Error> {
     Ok((worker, signature))
 }
 
-pub fn prepare(root: &Path) -> Result<PathBuf, Error> {
+pub struct Publisher {
+    pub config: PathBuf,
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+pub fn prepare(root: &Path) -> Result<Publisher, Error> {
     let key = SigningKey::from_bytes(&[91; 32]);
     let (worker, signature) = release(&key, 1)?;
     fs::write(root.join("worker.sig"), signature)?;
@@ -32,7 +38,7 @@ pub fn prepare(root: &Path) -> Result<PathBuf, Error> {
     let config = root.join("capture.json");
     let hooks = json!({"hooks":[{
         "id": ID, "pinned_key": "publisher.pem", "signature": "worker.sig", "executable": "worker",
-        "updates": {"version":"1.0.0", "directory":"installed", "repository":root.join("repo")}
+        "updates": {"version":"1.0.0", "directory":"installed", "repository":"https://publisher.example"}
     }]});
     fs::write(&config, hooks.to_string())?;
 
@@ -40,7 +46,6 @@ pub fn prepare(root: &Path) -> Result<PathBuf, Error> {
         .update_package(root)?
         .unwrap();
     let target = package.target();
-    let repo = Path::new(package.repository()).join(&target);
     let (image, signature) = release(&key, 2)?;
     let sha256 = HEXLOWER.encode(&Sha256::digest(&image));
     let worker_signature = HEXLOWER.encode(&signature);
@@ -49,8 +54,12 @@ pub fn prepare(root: &Path) -> Result<PathBuf, Error> {
     let metadata = json!({
         "version":"2.0.0", "sha256":sha256, "worker_signature":worker_signature, "proof":proof
     });
-    fs::create_dir_all(&repo)?;
-    fs::write(repo.join(format!("{sha256}.bin")), image)?;
-    fs::write(repo.join("latest.json"), metadata.to_string())?;
-    Ok(config)
+    let files = BTreeMap::from([
+        (format!("/{target}/{sha256}.bin"), image),
+        (
+            format!("/{target}/latest.json"),
+            serde_json::to_vec(&metadata)?,
+        ),
+    ]);
+    Ok(Publisher { config, files })
 }

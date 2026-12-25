@@ -359,7 +359,7 @@ fn matching_module_ids_have_independent_publisher_settings_after_restart() {
     let register = |key| {
         let module = verified_by("capture", key);
         let reader = registry
-            .register_verified(&module, schema(&["one", "two"]))
+            .register_verified(&module, schema(&["one", "two", "three"]))
             .unwrap();
         let (publisher, id) = module
             .owner()
@@ -385,8 +385,35 @@ fn matching_module_ids_have_independent_publisher_settings_after_restart() {
     assert_eq!(reopened.catalog().unwrap().len(), 2);
     assert_eq!(reopened.entry(&a).unwrap(), changed);
     assert_eq!(reopened.entry(&b).unwrap().snapshot, previous);
-    reopened
-        .save(&b, previous.revision, edits("source", "two"))
+    let other = reopened
+        .save(&b, previous.revision, edits("source", "three"))
         .unwrap();
+    assert_eq!(changed.snapshot.revision, revision + 1);
+    assert_eq!(other.snapshot.revision, previous.revision + 1);
     assert_eq!(reopened.entry(&a).unwrap(), changed);
+    drop(reopened);
+
+    let restored = Manager::new(file.open());
+    assert_eq!(restored.entry(&a).unwrap(), changed);
+    assert_eq!(restored.entry(&b).unwrap(), other);
+    assert_eq!(
+        restored
+            .snapshot(&a)
+            .unwrap()
+            .get::<String>("source")
+            .unwrap(),
+        "two"
+    );
+    assert_eq!(
+        restored
+            .snapshot(&b)
+            .unwrap()
+            .get::<String>("source")
+            .unwrap(),
+        "three"
+    );
+    assert_eq!(
+        restored.save(&b, previous.revision, edits("source", "one")),
+        Err(Error::Conflict)
+    );
 }

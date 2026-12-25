@@ -42,13 +42,14 @@ mod linux {
         fs, io,
         os::unix::fs::FileExt,
         path::Path,
+        sync::{Mutex, mpsc},
         time::{Duration, Instant},
     };
     use streaming_host_plugins::{
         Error, Manager,
         interfaces::recent_capture_observer_diagnostics,
         observers::{CaptureObservers, Color, Event, Frame, Observation, Outcome, Source},
-        queue::{Action, Inventory, PackageStatus},
+        queue::{Action, Inventory, PackageStatus, PackageUpdates},
         sdk::{
             interfaces::capture_observer::publish_with_context,
             logging::{Diagnostic, Logger},
@@ -108,7 +109,7 @@ mod linux {
     }
 
     pub fn host(root: &Path) -> Result<(), Error> {
-        let config = repository::prepare(root)?;
+        let repository::Publisher { config, files } = repository::prepare(root)?;
         let db = root.join("settings.sqlite");
         let settings = Manager::open(&db)?;
         let open = |manager: &Manager| {
@@ -116,8 +117,40 @@ mod linux {
         };
         let mut observers = open(&settings);
         capture(&mut observers, 17, "v1 connector 3 frame 17")?;
-        install(&config, &settings)?;
+        let mut inventory = Inventory::new();
+        inventory.add_observers(&config);
+        // The host supplies the transport. Pause the in-memory response so
+        // this frame is observed during the install even on a fast machine.
+        let (started, waiting) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let paused = Mutex::new(paused);
+        let queue = settings.updates_with_https(inventory, move |request| {
+            assert_eq!(request.origin, "publisher.example");
+            let bytes = &files[request.path];
+            if let Some(progress) = request.progress {
+                progress(0, bytes.len());
+                started.send(())?;
+                paused
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))?;
+            }
+            Ok(bytes.clone())
+        })?;
+        queue.request(Action::Check, Some(ID))?;
+        let checked = settled(&queue)?;
+        assert_eq!(checked.installed.as_deref(), Some("1.0.0"));
+        assert_eq!(checked.available.as_deref(), Some("2.0.0"));
+        queue.request(Action::Install, Some(ID))?;
+        waiting.recv_timeout(Duration::from_secs(30))?;
+        assert_eq!(queue.status()?.busy, Some(Action::Install));
         capture(&mut observers, 18, "v1 connector 3 frame 18")?;
+        resume.send(())?;
+        let installed = settled(&queue)?;
+        assert_eq!(installed.installed.as_deref(), Some("2.0.0"));
+        assert!(installed.restart_required);
+        capture(&mut observers, 19, "v1 connector 3 frame 19")?;
+        drop(queue);
         drop(observers);
 
         let catalog = settings.catalog()?;
@@ -133,40 +166,28 @@ mod linux {
 
         let reopened = Manager::open(&db)?;
         assert_eq!(reopened.entry(&entry.id)?, saved);
-        capture(&mut open(&reopened), 19, "v2 connector 3 frame 19 1280x720")?;
+        capture(&mut open(&reopened), 20, "v2 connector 3 frame 20 1280x720")?;
         println!(
             "Running observer kept v1. The next observer loaded v2 and restored its settings."
         );
         Ok(())
     }
 
-    fn install(config: &Path, settings: &Manager) -> Result<(), Error> {
-        let mut inventory = Inventory::new();
-        inventory.add_observers(config);
-        let queue = settings.updates(inventory)?;
-        let run = |action| -> Result<PackageStatus, Error> {
-            let mut status = queue.request(action, Some(ID))?;
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while status.busy.is_some() {
-                if Instant::now() >= deadline {
-                    return Err(format!("update timed out {status:?}").into());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-                status = queue.status()?;
+    fn settled(queue: &PackageUpdates) -> Result<PackageStatus, Error> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut status = queue.status()?;
+            if status.busy.is_none() {
+                let package = status.packages.remove(0);
+                assert_eq!(package.id, ID);
+                assert_eq!(package.error, None);
+                return Ok(package);
             }
-            let package = status.packages.remove(0);
-            assert_eq!(package.id, ID);
-            assert_eq!(package.error, None);
-            Ok(package)
-        };
-        let checked = run(Action::Check)?;
-        assert_eq!(checked.installed.as_deref(), Some("1.0.0"));
-        assert_eq!(checked.available.as_deref(), Some("2.0.0"));
-        assert!(run(Action::Download)?.downloaded);
-        let installed = run(Action::Install)?;
-        assert_eq!(installed.installed.as_deref(), Some("2.0.0"));
-        assert!(installed.restart_required);
-        Ok(())
+            if Instant::now() >= deadline {
+                return Err(format!("update timed out {status:?}").into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn capture(
