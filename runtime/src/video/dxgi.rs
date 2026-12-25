@@ -62,8 +62,27 @@ unsafe extern "C" {
     fn ml_dxgi_resolve_trace(p: *mut c_void, id: u64, sample: *mut crate::diagnostics::Sample) -> i32;
 }
 pub(super) fn prepare_window() {
-    unsafe { ml_dxgi_prepare_window() };
+    // Embedded clients inherit their host UI's DPI policy. Only the CLI owns
+    // the process and can set a process-wide hint before initializing SDL.
+    if crate::CLI.load(Ordering::Relaxed) {
+        unsafe { ml_dxgi_prepare_window() };
+        sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
+    }
 }
+
+#[test]
+fn embedded_window_preserves_host_dpi_policy() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetThreadDpiAwarenessContext() -> *mut c_void;
+    }
+    let original = unsafe { GetThreadDpiAwarenessContext() };
+    let hint = sdl2::hint::get("SDL_WINDOWS_DPI_AWARENESS");
+    prepare_window();
+    assert_eq!(unsafe { GetThreadDpiAwarenessContext() }, original);
+    assert_eq!(sdl2::hint::get("SDL_WINDOWS_DPI_AWARENESS"), hint);
+}
+
 pub(super) struct Dxgi {
     p: NonNull<c_void>,
     _pacing: Option<PacingPlugin>,
@@ -72,6 +91,9 @@ pub(super) struct Dxgi {
     overlay: bool,
     stats: bool,
     check_upload: bool,
+    // The decoder keeps a reusable CPU buffer even when it wrote only GPU planes.
+    direct_frame: Option<u64>,
+    direct_shown: bool,
     sample: crate::diagnostics::Sample,
 }
 crate::plugins::builtin!(Dxgi, "dxgi-render", "DirectX renderer", "video-render/1");
@@ -120,6 +142,8 @@ impl Dxgi {
             overlay: false,
             stats: false,
             check_upload: false,
+            direct_frame: None,
+            direct_shown: false,
             sample: Default::default(),
         };
         if let Some(factory) = repair {
@@ -174,6 +198,8 @@ impl Renderer for Dxgi {
         if let Some(d) = &mut self.drawing {
             d.reset();
         }
+        self.direct_frame = None;
+        self.direct_shown = false;
         unsafe { ml_dxgi_reset(self.p.as_ptr()) }
     }
     fn handoff_ready(&mut self) -> Result<bool> {
@@ -188,10 +214,12 @@ impl Renderer for Dxgi {
         if self.check_upload { return 0; }
         // SAFETY: the linked decoder and D3D context are exclusively held on
         // this thread. All mapped planes are unmapped before the call returns.
-        unsafe {
+        let result = unsafe {
             ml_dxgi_receive_pyro(self.p.as_ptr(), decoder.as_ptr(), id, meta,
                 unit.pyro_packets.as_ptr(), unit.pyro_packets.len(), unit.critical_packets)
-        }
+        };
+        if result > 0 { self.direct_frame = Some(id); }
+        result
     }
     fn local_skip(&mut self, frame: &Frame) -> Option<crate::diagnostics::Sample> {
         unsafe { ml_dxgi_local_skip(self.p.as_ptr(), &frame.1, frame.4, &mut self.sample) };
@@ -213,12 +241,13 @@ impl Renderer for Dxgi {
         let (p, sample) = (self.p, &mut self.sample);
         let flags = i32::from(self.overlay) | (i32::from(self.stats) << 1);
         let check = std::mem::take(&mut self.check_upload);
-        // The real picture and provider remain live through this call. A
-        // GPU-resident picture has no bytes to lend.
+        // Redraw the last accepted picture. The native presenter checks
+        // whether newer decode work has already overwritten its planes.
+        let direct = self.direct_frame == Some(id) || (f.1.generated() && self.direct_shown);
         let mut submit = |draws: *mut DrawInputs| unsafe {
             ml_dxgi_submit(
                 p.as_ptr(),
-                if f.0.is_empty() { std::ptr::null() } else { f.0.as_ptr() },
+                if direct || f.0.is_empty() { std::ptr::null() } else { f.0.as_ptr() },
                 id,
                 flags,
                 check.into(),
@@ -239,7 +268,10 @@ impl Renderer for Dxgi {
                 format!("provider returned {}", input.result), "Continuing with original frames");
         }
         match hr {
-            0 => Ok(Submission::Accepted),
+            0 => {
+                self.direct_shown = direct;
+                Ok(Submission::Accepted)
+            }
             n if n > 0 => Ok(Submission::Skipped),
             n => Err(format!("D3D11 presentation failed ({:08x})", n as u32).into()),
         }

@@ -399,7 +399,8 @@ struct M7Display {
     } else
       VK(volkInitialize());
     app.apiVersion = VK_API_VERSION_1_3;
-    app.pApplicationName = "Tsuki";
+    const char *title = window ? SDL_GetWindowTitle(window) : nullptr;
+    app.pApplicationName = title && *title ? title : "Streaming SDK";
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = extensions.size();
     ici.ppEnabledExtensionNames = extensions.data();

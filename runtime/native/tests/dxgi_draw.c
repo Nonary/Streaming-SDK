@@ -23,7 +23,9 @@ static HRESULT set_colour_space(IDXGISwapChain3 *swap, DXGI_COLOR_SPACE_TYPE spa
 #define IDXGISwapChain3_SetColorSpace1(swap, space) set_colour_space(swap, space)
 #include "../dxgi.c"
 
-enum { W = 64, H = 32, RED = 0x0000ff, GREEN = 0x00ff00, BLUE = 0xff0000 };
+// Keep 10-bit luma and half-width chroma rows aligned to 256 bytes.
+// Direct upload requires tightly packed planes even on GPUs with padded rows.
+enum { W = 512, H = 256, RED = 0x0000ff, GREEN = 0x00ff00, BLUE = 0xff0000 };
 static HWND window;
 static uint32_t *shown;
 static UINT shown_w, shown_h;
@@ -84,7 +86,7 @@ struct SwsContext *sws_getContext(int a, int b, enum AVPixelFormat c, int d, int
 }
 void sws_freeContext(struct SwsContext *c) { (void)c; }
 const int *sws_getCoefficients(int c) { static const int none[4]; (void)c; return none; }
-int sws_setColorspaceDetails(struct SwsContext *c, const int *a, int b, const int *d, int e, int f, int g, int h) {
+int sws_setColorspaceDetails(struct SwsContext *c, const int a[4], int b, const int d[4], int e, int f, int g, int h) {
   (void)c; (void)a; (void)b; (void)d; (void)e; (void)f; (void)g; (void)h; return 0;
 }
 int sws_scale(struct SwsContext *c, const uint8_t *const s[], const int sp[], int y, int h, uint8_t *const d[], const int dp[]) {

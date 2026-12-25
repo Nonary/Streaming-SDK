@@ -34,6 +34,8 @@ fn main() -> std::process::ExitCode {
 
 For a custom UI, call `Application::initialize` once on the main thread. Dispatch `Client::worker` before opening the UI so audio subprocesses can exit with the returned status. Native callbacks are process-wide. Keep one client for the process and run one blocking session at a time. Use a stable, app-specific storage ID for pairing and plugin data.
 
+Playback needs exclusive use of the SDL event pump and may shut SDL down when the last context drops. If your UI already owns SDL, run the backend in a child process. Embedded Windows playback inherits the host UI's DPI settings. Use a per-monitor DPI-aware manifest for physical-pixel rendering.
+
 * For GameStream, `probe` returns unverified information. Verify the host ID and fingerprint independently before calling `pair`. Show the PIN from the callback only during pairing. Call `library` after pairing.
 * Pass the selected app ID, a `Stream` and a shared stop flag to `stream`. Set the flag from another thread to disconnect. Use `play_fixture` for a local length-prefixed H.264 clip.
 * Choose [stats and timing](presentation-timing.md), a signed `SignedFaceMap`, or managed plugins on `Stream`. Signed manifests must explicitly support the target platform. The full CLI also exposes discovery and provider-specific library commands.
@@ -62,4 +64,18 @@ python3 runtime/check-linux-timing.py examples/client/target/debug/standalone-cl
 sh modules/client/tests/draw-gl.sh
 sh modules/client/tests/draw-vulkan.sh
 xvfb-run -a python3 runtime/tests/test-stream-providers.py
+```
+
+## Verify on Windows
+
+Use an MSYS2 UCRT64 shell with Rust for the Windows GNU target, GCC, Ninja, CMake, pkg-config, SDL2, FFmpeg, OpenSSL and Opus. The standalone build uses the SDK's bundled transport. The optional Windows PyroWave DLL has a separate [MSVC build](../modules/client/pyro/build.cmd) that uses prebuilt Moonlight Qt codec objects.
+
+Run the graphical checks in a signed-in desktop session. The draw test builds its own plugin DLLs and checks 8-bit and 10-bit rendering, direct plane uploads, redraws, HUD ordering and resize.
+
+```sh
+export CMAKE_GENERATOR=Ninja
+cargo test --manifest-path runtime/Cargo.toml --workspace --locked
+cargo build --manifest-path examples/client/Cargo.toml --locked --release
+examples/client/target/release/standalone-client.exe play runtime/assets/sweep-720p.h264au
+sh modules/client/tests/draw-d3d11.sh
 ```

@@ -684,7 +684,7 @@ pub(crate) struct FrameMeta {
 }
 impl FrameMeta {
     /// m7_generated in frame_timing.h: made by a filter's extra or a redraw.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn generated(&self) -> bool {
         self.tags[..3] == [0; 3] && self.reassembled_us == 0 && self.decode_submit_us == 0
     }
@@ -977,7 +977,6 @@ pub fn with_output<T>(
             // DWM then rescales the whole viewer instead of showing the swapchain
             // at physical pixels. Must precede SDL video initialization.
             dxgi::prepare_window();
-            sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
             let sdl = sdl2::init()?;
             let video = sdl.video()?;
             let presentation = presentation.unwrap_or_default();
@@ -1251,6 +1250,7 @@ const MAX_PROPOSALS: usize = 4;
 struct Spare {
     start: Instant,
     source: Frame,
+    keep_for_redraw: bool,
     id: u64,
     interval: u32,
     offsets: [u32; MAX_PROPOSALS],
@@ -1561,10 +1561,12 @@ impl Playback<'_> {
             // over it or bypass a CPU pixel consumer. Frame IDs are assigned
             // only on successful decode, including across decoder resets.
             #[cfg(windows)]
+            let next_id = self.presentation_id(self.stats.decoded + 1);
+            #[cfg(windows)]
             let direct = (frame.2.0 & 0xc0000 != 0 && self.deferred.is_none()
                 && self.post.is_empty() && self.digest.is_none() && self.processed_digest.is_none()
                 && self.oracle.is_none() && !self.stats.measure_motion)
-                .then_some((&mut *self.renderer as &mut dyn Renderer, self.stats.decoded + 1));
+                .then_some((&mut *self.renderer as &mut dyn Renderer, next_id));
             match self.decoder.receive(&mut frame, unit, #[cfg(windows)] direct) {
                 Ok(DecodeOutput::Frame) => {
                     frame.4 = self.renderer.decoder_output(&frame.1);
@@ -1642,12 +1644,18 @@ impl Playback<'_> {
         Ok(())
     }
 
+    // Direct uploads and queued draws must match the eventual submission,
+    // including every scheduled extra or repaint between decoded pictures.
+    fn presentation_id(&self, decoded: u64) -> u64 {
+        decoded + self.additional_ids
+    }
+
     fn offer_decoded(&mut self, id: u64, frame: Frame) -> Result<()> {
         if self.overlap_input {
             // Direct Vulkan emits one frame per independent access unit.
             // Never let another decode reuse its slot before presentation.
             debug_assert!(self.deferred.is_none());
-            self.renderer.prepare_handoff(&frame, id, self.show_stats)?;
+            self.renderer.prepare_handoff(&frame, self.presentation_id(id), self.show_stats)?;
             self.deferred = Some((id, frame));
             return Ok(());
         }
@@ -1663,6 +1671,9 @@ impl Playback<'_> {
         }
         if ready && let Some((held_id, held)) = self.deferred.take() {
             self.present_frame(held_id, held)?;
+            // There is already a newer picture. A schedule from the held
+            // picture must not outlive it or displace the new input mapping.
+            self.discard_spare();
             // Presenting the held picture can close admission again. Never
             // enqueue the newcomer using the same confirmation.
             ready = self.renderer.handoff_ready()?;
@@ -1679,7 +1690,7 @@ impl Playback<'_> {
     fn present_frame(&mut self, frame_id: u64, frame: Frame) -> Result<()> {
         let layer_input = self.layer_inputs.front().is_some_and(|(id, _)| *id == frame_id)
             .then(|| self.layer_inputs.pop_front().unwrap().1);
-        let frame_id = frame_id + self.additional_ids;
+        let frame_id = self.presentation_id(frame_id);
         // A skipped real submission still consumes its ID.
         if let Some((_, id, _)) = &mut self.redraw { *id = frame_id; }
         let viewport = frame.5;
@@ -1734,6 +1745,8 @@ impl Playback<'_> {
                 self.redraw = Some((Instant::now(), frame_id, base));
             }
             self.map_input(viewport);
+            let renderer_redraw = self.renderer.can_redraw()
+                && !self.post.iter().any(|layer| layer.can_redraw());
             if let Some(start) = accepted_at
                 && let Some(layer) = self.post.last_mut()
                 && let Some(frame) = self.frames.last()
@@ -1745,13 +1758,13 @@ impl Playback<'_> {
                 if count > 0 {
                     self.spare = Some(Spare {
                         start, source: self.frames.pop().unwrap(), id: frame_id,
-                        interval, offsets, count, index: 0,
+                        interval, offsets, count, index: 0, keep_for_redraw: renderer_redraw,
                     });
                 }
             }
-            // Only the renderer's plugins repaint. The finished picture is
-            // already here, so keep that instead of copying every input.
-            if self.renderer.can_redraw() && !self.post.iter().any(|layer| layer.can_redraw()) {
+            // Repaint the finished picture without running filters again.
+            // Scheduled extras retain it until their last opportunity.
+            if renderer_redraw {
                 let next = if self.spare.is_none() { self.frames.pop() } else { None };
                 let old = std::mem::replace(&mut self.redraw,
                     next.map(|frame| (Instant::now(), frame_id, frame)));
@@ -1789,7 +1802,7 @@ impl Playback<'_> {
             self.layer_inputs.retain(|(saved, _)| *saved != id);
             if let Some(sample) = self.renderer.local_skip(&frame)
                 && let Some(trace) = self.trace.as_mut() {
-                trace.observe(id, frame.1.tags, 1, sample);
+                trace.observe(id + self.additional_ids, frame.1.tags, 1, sample);
             }
             self.frames.push(frame);
         }
@@ -1812,10 +1825,15 @@ impl Playback<'_> {
     }
     pub(crate) fn discard_spare(&mut self) {
         if let Some(s) = self.spare.take() {
-            self.frames.push(s.source);
+            if s.keep_for_redraw {
+                self.redraw = Some((Instant::now(), s.id, s.source));
+            } else {
+                self.frames.push(s.source);
+            }
         }
     }
     pub fn on_idle(&mut self) -> Result<()> {
+        let mut extra_viewport = None;
         if let Some(s) = self.spare.as_mut()
             && Instant::now() >= s.at(s.index)
         {
@@ -1826,11 +1844,10 @@ impl Playback<'_> {
                 && self.renderer.handoff_ready()?
                 && let Some(layer) = self.post.last_mut()
             {
-                // Never feed an earlier synthetic result into a later slot.
-                // Reuse the original allocation on the last (usually only) slot.
+                // Never feed a synthetic result into a later slot or redraw.
                 let base = &mut s.source;
                 let mut copy;
-                let frame = if s.index == s.count {
+                let frame = if s.index == s.count && !s.keep_for_redraw {
                     base
                 } else {
                     copy = Frame(base.0.clone(), base.1, base.2, base.3, 0, base.5);
@@ -1842,19 +1859,27 @@ impl Playback<'_> {
                     let accepted = if Instant::now() < deadline && self.renderer.handoff_ready()? {
                         self.additional_ids += 1;
                         s.id += 1;
+                        if let Some((last, id, _)) = &mut self.redraw {
+                            *last = Instant::now();
+                            *id = s.id;
+                        }
                         self.renderer.submit(frame, s.id, None)? == Submission::Accepted
                     } else {
                         false
                     };
                     layer.submitted(true, accepted);
+                    extra_viewport = accepted.then_some(frame.5);
                 }
             }
             if s.index == s.count {
                 self.discard_spare();
             }
         }
+        if let Some(viewport) = extra_viewport {
+            self.map_input(viewport);
+        }
         self.raise_panel();
-        if self.deferred.is_none()
+        if self.deferred.is_none() && self.spare.is_none()
             && let Some((last, id, base)) = self.redraw.as_mut()
             && last.elapsed() >= Duration::from_millis(16)
             && self.renderer.handoff_ready()?
@@ -2253,6 +2278,9 @@ mod tests {
             }
             fn submit(&mut self, frame: &Frame, id: u64, _: Option<&mut Oracle>) -> Result<Submission> {
                 assert!(!self.0.pending.replace(true), "second unconfirmed present");
+                if let Some(prepared) = self.0.prepared.take() {
+                    assert_eq!(prepared, id, "Vulkan must submit the prepared presentation ID");
+                }
                 self.0.submitted.borrow_mut().push((id, frame.4));
                 self.0.pixel.set(frame.0.first().copied());
                 self.0.generated.set(frame.1.tags == [0; 4] && frame.1.reassembled_us == 0);
@@ -2488,6 +2516,63 @@ mod tests {
         gate.pixel.take();
         idle(&mut playback)?;
         assert_eq!(gate.pixel.get(), None);
+
+        // A resumed Vulkan handoff includes all intervening repaint IDs.
+        gate.pending.set(false);
+        let resumed = 33 + playback.additional_ids;
+        playback.offer_decoded(33, frame(33))?;
+        playback.service_handoff()?;
+        assert_eq!(gate.submitted.borrow().last().unwrap().0, resumed);
+
+        // Scheduled filter output moves input, but must never become the
+        // source for a renderer plugin's next idle repaint.
+        struct Extra;
+        impl PostProcess for Extra {
+            fn apply(&mut self, _: &mut Frame) -> Result<()> { Ok(()) }
+            fn schedule(&mut self, _: &FrameMeta, interval: u32, offsets: &mut [u32]) -> Result<usize> {
+                offsets[0] = interval / 4;
+                Ok(1)
+            }
+            fn extra(&mut self, frame: &mut Frame, _: u64, _: u32) -> Result<bool> {
+                frame.0[0] = 99;
+                frame.5 = Some(Default::default());
+                Ok(true)
+            }
+        }
+        gate.animated.set(true);
+        gate.pending.set(false);
+        playback.post = vec![Box::new(Extra)];
+        let mut real = planar(34);
+        real.0[0] = 7;
+        real.3.fps = 10;
+        playback.present_frame(34, real)?;
+        assert!(!playback.remapped);
+        due(playback.spare.as_mut().unwrap());
+        gate.pending.set(false);
+        playback.on_idle()?;
+        assert_eq!(gate.pixel.get(), Some(99));
+        assert!(playback.remapped);
+        assert!(playback.spare.is_none());
+        idle(&mut playback)?;
+        assert_eq!(gate.pixel.get(), Some(7));
+        assert!(!playback.remapped);
+        assert_eq!(gate.submitted.borrow().last(), Some(&(resumed + 3, 0)));
+
+        // A short burst can drain an older picture on the way to offering
+        // a newer one. Only the newer picture may schedule extra frames.
+        playback.overlap_input = false;
+        gate.pending.set(true);
+        playback.offer_decoded(35, planar(35))?;
+        let mut burst = planar(36);
+        burst.4 = playback.deferred.as_ref().unwrap().1.4 + 1;
+        gate.pending.set(false);
+        playback.offer_decoded(36, burst)?;
+        assert_eq!(gate.submitted.borrow().last().unwrap().0, resumed + 4);
+        assert!(playback.spare.is_none());
+        assert!(playback.awaiting_handoff());
+        gate.pending.set(false);
+        playback.service_handoff()?;
+        assert_eq!(playback.spare.as_ref().unwrap().id, resumed + 5);
         Ok(())
     }
 

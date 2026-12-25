@@ -100,19 +100,6 @@ fn main() {
         for module in ["sdl2", "libswscale"] {
             bridge.includes(pkg_config::probe_library(module).unwrap().include_paths);
         }
-        for lib in [
-            "ws2_32",
-            "winmm",
-            "d3d11",
-            "d3dcompiler_47",
-            "dxgi",
-            "dxguid",
-            "gdi32",
-            "xinput9_1_0",
-            "cfgmgr32", "hid", "ole32", "uuid",
-        ] {
-            println!("cargo:rustc-link-lib={lib}");
-        }
     }
     println!("cargo:rerun-if-env-changed=M7_PYRO_LIB_DIR");
     println!("cargo:rustc-check-cfg=cfg(linux_pyrowave)");
@@ -184,6 +171,23 @@ fn main() {
                 output.join(subdir).display()
             );
             println!("cargo:rustc-link-lib=static={library}");
+        }
+    }
+    // MinGW resolves these import libraries from left to right. Both
+    // the native bridge and common-c must precede them in test executables.
+    if windows {
+        for lib in [
+            "ws2_32",
+            "winmm",
+            "d3d11",
+            "d3dcompiler_47",
+            "dxgi",
+            "dxguid",
+            "gdi32",
+            "xinput9_1_0",
+            "cfgmgr32", "hid", "ole32", "uuid",
+        ] {
+            println!("cargo:rustc-link-lib={lib}");
         }
     }
     for module in ["openssl", "libavcodec", "libavutil", "libswscale", "opus"] {

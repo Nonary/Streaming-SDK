@@ -197,10 +197,7 @@ pub(super) fn with_renderer<T>(
         ..Default::default()
     });
     #[cfg(windows)]
-    {
-        dxgi::prepare_window();
-        sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
-    }
+    dxgi::prepare_window();
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     if !fixture && !matches!(video.current_video_driver(), "wayland" | "x11" | "windows") {

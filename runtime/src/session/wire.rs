@@ -602,11 +602,10 @@ impl Drop for Session {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use serde_json::json;
-    #[cfg(target_os = "linux")]
     #[test]
     fn packaged_worker_observes_negotiated_connection_and_scoped_reply() -> Result<()> {
         use crate::{
@@ -757,7 +756,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn hooks_share_a_connection_without_sharing_messages_or_delays() -> Result<()> {
         use crate::{control::protocol_tests::Peer, plugins::packaged::Slot};

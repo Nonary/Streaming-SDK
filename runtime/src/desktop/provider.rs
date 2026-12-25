@@ -365,11 +365,11 @@ impl Viewport {
     pub fn placed(self, place: Self) -> Self {
         Self { source: self.source, destination: place.destination }
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn crop(self, source: [f32; 4]) -> Self {
         Self { source, ..self }
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn turned(self) -> Self {
         Self { source: self.destination, destination: self.source }
     }
