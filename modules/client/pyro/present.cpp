@@ -37,7 +37,7 @@ void check(VkResult result, const char *what) {
 constexpr VkImageSubresourceRange color = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0,
                                            1};
 constexpr uint64_t timeout = 2000000000;
-constexpr size_t hudWords = 1180 * 372 + 100;
+constexpr size_t hudWords = 1180 * 676 + 100;
 constexpr size_t lutWords = 1024;
 constexpr size_t counterWords = 256;
 constexpr VkShaderStageFlags videoStages =
@@ -138,6 +138,10 @@ struct Slot {
   VkBuffer hud{};
   VkDeviceMemory memory{};
   uint32_t *mapped{};
+  // Only present for a planar provider. The per-slot draw fence protects
+  // both this upload area and the existing mapped HUD.
+  VkDeviceSize uploadOffset[3]{};
+  size_t planeBytes[3]{};
   uint64_t revision{};
   VkQueryPool timestamps{};
   unsigned recordedQueries{};
@@ -177,7 +181,13 @@ void begin(VkCommandBuffer cmd) {
 } // namespace tsuki_vk
 using namespace tsuki_vk;
 
+#include "composite.h"
+#include "draw_vulkan_stage.h"
+
 struct M7Display {
+  std::unique_ptr<PluginStage> plugins;
+  PluginPass pass{};
+  float hudScale = 1.f;
   DeckPerformance performance;
   SDL_Window *window{};
   bool ten{}, hdr{}, vsync{}, rebuild{}, smoothing{}, hasHistory{},
@@ -227,6 +237,7 @@ struct M7Display {
   float tickNs{};
   uint64_t tickMask{}, decodeUs{}, drawUs{}, projectionUs{}, originalUs{};
   Provider *codec{};
+  int input = M7_INPUT_DIRECT;
 
   // PyroWave borrows these structures for the entire device lifetime.
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -256,6 +267,7 @@ struct M7Display {
     vkFreeMemory(device, i.memory, nullptr);
   }
   void clearTargets() {
+    if (plugins) plugins->clear(*this);
     prepared = false;
     release(fallback);
     fallback = {};
@@ -274,6 +286,7 @@ struct M7Display {
     if (device) {
       if (timing.traceClock) m7_display_end_trace(this);
       else vkDeviceWaitIdle(device);
+      if (plugins) plugins->composite.destroy();
       m7_pyro_close(codec);
       vkDestroyFence(device, rendered, nullptr);
       vkDestroyCommandPool(device, pool, nullptr);
@@ -316,7 +329,9 @@ struct M7Display {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(candidate, &props);
     if (props.apiVersion < VK_API_VERSION_1_3 ||
-        props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+        (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && window &&
+         (!SDL_getenv("STREAMING_TEST_VULKAN_CPU") ||
+          std::strcmp(SDL_getenv("STREAMING_TEST_VULKAN_CPU"), "1"))))
       return false;
     uint32_t count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, nullptr);
@@ -454,13 +469,19 @@ struct M7Display {
     info.instance_create_info = &ici;
     info.device_create_info = &dci;
     const bool asyncDecode = dci.queueCreateInfoCount == 2;
-    codec = m7_shared_open(info, width, height, full, ten, asyncDecode);
-    require(codec, "PyroWave shared device initialization failed");
+    if (input != M7_INPUT_DECODER) {
+      codec = m7_shared_open(info, width, height, full, ten, asyncDecode);
+      require(codec, "PyroWave shared device initialization failed");
+    }
     if (asyncDecode)
       vkGetDeviceQueue(device, qci[1].queueFamilyIndex, 0, &compute);
-    std::fprintf(stderr, "[vulkan] PyroWave decode on %s queue, family %u\n",
-                 compute ? "dedicated compute" : "graphics",
-                 qci[compute ? 1 : 0].queueFamilyIndex);
+    if (input != M7_INPUT_DIRECT)
+      std::fprintf(stderr, "[vulkan] PyroWave planar upload (%s)\n",
+                   codec ? "CPU filters, synchronous readback" : "decoder plugin");
+    else
+      std::fprintf(stderr, "[vulkan] PyroWave decode on %s queue, family %u\n",
+                   compute ? "dedicated compute" : "graphics",
+                   qci[compute ? 1 : 0].queueFamilyIndex);
     if (window) {
       VK(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, nullptr));
       std::vector<VkSurfaceFormatKHR> formats(count);
@@ -820,56 +841,7 @@ struct M7Display {
         {0, 0, sizeof(uint32_t)}, {1, sizeof(uint32_t), sizeof(uint32_t)}};
     const VkSpecializationInfo filters{2, entries, sizeof filterSettings,
                                        filterSettings};
-    VkPipelineShaderStageCreateInfo stages[] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-         VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-         VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", &filters}};
-    VkPipelineRenderingCreateInfo rendering{
-        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &output;
-    VkPipelineVertexInputStateCreateInfo vertex{
-        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo ia{
-        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo vp{
-        VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    vp.viewportCount = vp.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo raster{
-        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    raster.lineWidth = 1.f;
-    VkPipelineMultisampleStateCreateInfo ms{
-        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState attachment{};
-    attachment.colorWriteMask = 15;
-    VkPipelineColorBlendStateCreateInfo blend{
-        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = 1;
-    blend.pAttachments = &attachment;
-    VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT,
-                                VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dyn{
-        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dyn.dynamicStateCount = 2;
-    dyn.pDynamicStates = dynamic;
-    VkGraphicsPipelineCreateInfo ci{
-        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    ci.pNext = &rendering;
-    ci.stageCount = 2;
-    ci.pStages = stages;
-    ci.pVertexInputState = &vertex;
-    ci.pInputAssemblyState = &ia;
-    ci.pViewportState = &vp;
-    ci.pRasterizationState = &raster;
-    ci.pMultisampleState = &ms;
-    ci.pColorBlendState = &blend;
-    ci.pDynamicState = &dyn;
-    ci.layout = layout;
-    VK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr,
-                                 &out));
+    graphicsPipeline(device, out, layout, output, vert, frag, &filters, false);
     vkDestroyShaderModule(device, frag, nullptr);
     frag = {};
   }
@@ -932,6 +904,7 @@ struct M7Display {
       createImage(s.planes[i], {p.width, p.height}, p.view_format,
                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                      (input == M7_INPUT_DIRECT ? 0 : VK_IMAGE_USAGE_TRANSFER_DST_BIT) |
                       (window ? 0 : VK_IMAGE_USAGE_TRANSFER_SRC_BIT), compute != VK_NULL_HANDLE);
       p.image = s.planes[i].image;
       imgs[i] = {sampler, s.planes[i].view,
@@ -940,6 +913,16 @@ struct M7Display {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = (lutWords + hudWords + (measurePixels ? counterWords : 0)) * sizeof(uint32_t);
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const auto hudSize = bi.size;
+    if (input != M7_INPUT_DIRECT) {
+      bi.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+      for (int i = 0; i < 3; ++i) {
+        const auto &p = s.buffers.planes[i];
+        s.planeBytes[i] = size_t(p.width) * p.height * (ten ? 2 : 1);
+        s.uploadOffset[i] = (bi.size + 3) & ~VkDeviceSize(3);
+        bi.size = s.uploadOffset[i] + s.planeBytes[i];
+      }
+    }
     VK(vkCreateBuffer(device, &bi, nullptr, &s.hud));
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(device, s.hud, &req);
@@ -956,7 +939,7 @@ struct M7Display {
     alloc.descriptorSetCount = 1;
     alloc.pSetLayouts = &setLayout;
     VK(vkAllocateDescriptorSets(device, &alloc, &s.descriptors));
-    VkDescriptorBufferInfo buffer{s.hud, 0, bi.size};
+    VkDescriptorBufferInfo buffer{s.hud, 0, hudSize};
     VkWriteDescriptorSet writes[] = {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.descriptors, 0, 0,
          3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, imgs, nullptr, nullptr},
@@ -1009,6 +992,33 @@ struct M7Display {
                    id, at(i), at(i+1), i==2 ? at(0) : 0, i==2 ? at(1) : 0,
                    double((ticks[i+1]-ticks[i]) & tickMask)*tickNs,
                    after-before, error, after);
+    }
+  }
+  // Called after retiring this slot, with no queue access to its staging area.
+  void upload(Slot &s, const uint8_t *bytes, size_t length) {
+    require(bytes && length == s.planeBytes[0] + s.planeBytes[1] + s.planeBytes[2],
+            "invalid planar frame length");
+    auto *base = reinterpret_cast<uint8_t *>(s.mapped - lutWords);
+    for (int i = 0; i < 3; ++i) {
+      auto *dst = base + s.uploadOffset[i];
+      if (ten) {
+        // Public CPU planes are right-aligned LE 10-bit, the GPU samples R16 UNORM.
+        auto *out = reinterpret_cast<uint16_t *>(dst);
+        for (size_t j = 0; j < s.planeBytes[i]; j += 2) {
+          unsigned code = bytes[j] | (unsigned(bytes[j+1]) << 8);
+          out[j/2] = uint16_t((std::min(code, 1023u) * 65535u + 511u) / 1023u);
+        }
+      } else {
+        std::memcpy(dst, bytes, s.planeBytes[i]);
+      }
+      bytes += s.planeBytes[i];
+      const auto &p = s.buffers.planes[i];
+      VkBufferImageCopy copy{};
+      copy.bufferOffset = s.uploadOffset[i];
+      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      copy.imageExtent = {p.width, p.height, 1};
+      vkCmdCopyBufferToImage(s.decode, s.hud, p.image,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     }
   }
   int decode(const uint8_t *bytes, size_t length, const M7PyroPacket *packets,
@@ -1077,27 +1087,35 @@ struct M7Display {
       vkCmdWriteTimestamp2(s.decode, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
                            s.timestamps, 0);
     }
-    const auto stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
-                        (compute ? 0 : VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
-    const auto access = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                        (compute ? 0 : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    const bool planar = input != M7_INPUT_DIRECT;
+    const auto layout = planar ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+    const auto stages = planar ? VK_PIPELINE_STAGE_2_COPY_BIT :
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+        (compute ? 0 : VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
+    const auto access = planar ? VK_ACCESS_2_TRANSFER_WRITE_BIT :
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+        (compute ? 0 : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     // Graphics stages are invalid on a compute-only family. Semaphores
     // provide visibility across queues for the concurrently shared planes.
     const bool localHistory = historyRead && !compute;
     for (auto &plane : s.planes)
       transition(s.decode, plane.image, VK_IMAGE_LAYOUT_UNDEFINED,
-                 VK_IMAGE_LAYOUT_GENERAL,
+                 layout,
                  localHistory ? videoReads : 0,
                  localHistory ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0, stages,
                  access);
-    int status = m7_shared_decode(codec, bytes, length, packets, count,
-                                  critical, s.decode, s.buffers);
-    if (status != 1) {
-      SDL_SetError("%s", m7_pyro_last_failure(codec));
-      return status;
+    if (planar) {
+      upload(s, bytes, length);
+    } else {
+      int status = m7_shared_decode(codec, bytes, length, packets, count,
+                                   critical, s.decode, s.buffers);
+      if (status != 1) {
+        SDL_SetError("%s", m7_pyro_last_failure(codec));
+        return status;
+      }
     }
     for (auto &plane : s.planes)
-      transition(s.decode, plane.image, VK_IMAGE_LAYOUT_GENERAL,
+      transition(s.decode, plane.image, layout,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stages, access,
                  compute ? 0 : videoReads,
                  compute ? 0 : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -1143,6 +1161,8 @@ struct M7Display {
     VkPipelineStageFlags2 prior =
         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     if (&dst == &fallback) prior |= VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    if (plugins && this->pass.inputs)
+      prior |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     if (&dst == &field)
       prior |= videoReads;
     transition(cmd, dst.image, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1262,7 +1282,7 @@ struct M7Display {
                               fraction <= 1.25f),
             "invalid Vulkan FSR motion phase");
     require(!(pq & 1) || hdr, "HDR frame on SDR surface");
-    require(w >= 0 && h >= 0 && w <= 1180 && h <= 372 && stride >= w &&
+    require(w >= 0 && h >= 0 && w <= 1180 && h <= 676 && stride >= w &&
                 (!w || pixels) && count >= -1 && count <= 100 &&
                 (count <= 0 || graph),
             "invalid HUD dimensions");
@@ -1283,7 +1303,7 @@ struct M7Display {
       s.measuredPass = fraction != 0;
       if (s.measuredPass) std::fill_n(s.mapped+hudWords,counterWords,0u);
     }
-    float scale = extent.width >= 3840 && extent.height >= 2160 ? 1.3f : 1.f;
+    float scale = hudScale * (extent.width >= 3840 && extent.height >= 2160 ? 1.3f : 1.f);
     if (w && h)
       scale = std::max(0.01f, std::min({scale, (float(extent.width) - 16) / w,
                                         (float(extent.height) - 16) / h}));
@@ -1291,14 +1311,32 @@ struct M7Display {
                     extent, 0, Settings::Normal, 0, 0};
     if (smoothing)
       history.advance(frame, lastSettings);
+    pass.meta = frame;
     renderVideo(s, lastSettings, true);
+    pass.meta = nullptr;
     canPredict = smoothing && hasHistory;
     hasHistory = true;
     current ^= 1;
   }
-  // The last real draw can still be waiting for a flip. Reuse its HUD and two
-  // original planes without advancing the decoder or overwriting queries.
-  // Never wait for a GPU slot or a swapchain image for optional work.
+  int redraw() {
+    // Reuse the last original without advancing decode history, overwriting
+    // retired timestamps, or remapping a HUD buffer still in flight.
+    require(pass.inputs, "Vulkan redraw requires a draw provider");
+    Slot &s = slots[current ^ 1];
+    VK(vkWaitForFences(device, 1, &s.fence, VK_TRUE, timeout));
+    prepared = motionPrepared = canPredict = false;
+    beginDraw(s);
+    auto settings = lastSettings;
+    settings.output = extent;
+    settings.phase = 0;
+    vkCmdBindDescriptorSets(s.draw, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                            &s.descriptors, 0, nullptr);
+    plugins->run(*this, pass, s.draw, targets[index], pipeline, settings, s, current ^ 1);
+    submitDraw(s, 0);
+    return 0;
+  }
+  // Reuse the last HUD and planes. Never wait for a GPU slot or swapchain
+  // image when preparing speculative work.
   int prepareProjection(float phase, bool motionOnly = false, unsigned stallStep = 0) {
     if (!(phase > 1.f && phase <= 13.f)) return 0;
     if ((!motionOnly && !copySupported) || prepared || rebuild ||
@@ -1429,8 +1467,15 @@ struct M7Display {
       if (!measure && s.timestamps)
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, s.timestamps, 17);
     }
-    if (!motionOnly)
-      render(cmd, target, extent, fraction != 0 ? repair : pipeline);
+    if (!motionOnly) {
+      auto shader = fraction != 0 ? repair : pipeline;
+      if (pass.inputs) {
+        plugins->run(*this, pass, cmd, target, shader, settings, s,
+                     prepare ? 2 : unsigned(&s - slots));
+      } else {
+        render(cmd, target, extent, shader);
+      }
+    }
     if (measure && measurePixels && fraction != 0) {
       VkMemoryBarrier2 visibility{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
       visibility.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -1509,6 +1554,14 @@ M7Display *m7_display_open(SDL_Window *window, int profile, int width,
                            int height, int hdr, int vsync, int smoothing,
                            uint32_t desaturate, const uint32_t *luma,
                            int timedImages, int fps) {
+  return m7_display_open_input(window, profile, width, height, hdr, vsync,
+                                smoothing, desaturate, luma, timedImages, fps,
+                                M7_INPUT_DIRECT);
+}
+M7Display *m7_display_open_input(SDL_Window *window, int profile, int width,
+                                 int height, int hdr, int vsync, int smoothing,
+                                 uint32_t desaturate, const uint32_t *luma,
+                                 int timedImages, int fps, int input) {
   M7Display *out = nullptr;
   protect([&]() {
     require(profile == 0x10000 || profile == 0x20000 || profile == 0x40000 ||
@@ -1516,10 +1569,16 @@ M7Display *m7_display_open(SDL_Window *window, int profile, int width,
             "invalid PyroWave profile");
     require(!hdr || profile >= 0x40000, "HDR requires ten bits");
     require(desaturate <= 100, "invalid grayscale strength");
-    const char *optIn = SDL_getenv("SOOKI_PYRO_ASYNC_COMPUTE");
+    require(input >= M7_INPUT_DIRECT && input <= M7_INPUT_DECODER, "invalid plane source");
+    const bool full = profile == 0x20000 || profile == 0x80000;
+    require(width >= 256 && height >= 256 && width <= 8192 && height <= 8192 &&
+            width * height <= 3840 * 2160 && (full || !((width | height) & 1)),
+            "invalid PyroWave dimensions");
+    const char *optIn = input == M7_INPUT_DIRECT ? SDL_getenv("SOOKI_PYRO_ASYNC_COMPUTE") : nullptr;
     for (;;) {
       auto d = std::make_unique<M7Display>();
       d->window = window;
+      d->input = input;
       d->ten = profile >= 0x40000;
       d->hdr = hdr;
       d->vsync = vsync;
@@ -1555,11 +1614,31 @@ M7Display *m7_display_open(SDL_Window *window, int profile, int width,
   });
   return out;
 }
+int m7_display_readback(M7Display *d, const uint8_t *bytes, size_t length,
+                        const M7PyroPacket *packets, size_t count, uint32_t critical,
+                        uint8_t *planes, size_t capacity) {
+  if (!d || d->input != M7_INPUT_FILTER)
+    return SDL_SetError("not a filter display");
+  int r = m7_pyro_decode_v2(d->codec, bytes, length, packets, count, critical, planes, capacity);
+  if (r <= 0) SDL_SetError("%s", m7_pyro_last_failure(d->codec));
+  return r;
+}
+int m7_display_upload(M7Display *d, const uint8_t *planes, size_t length) {
+  if (!d || d->input == M7_INPUT_DIRECT)
+    return SDL_SetError("not a planar display");
+  return protect([&]() { return d->decode(planes, length, nullptr, 0, 0); });
+}
 int m7_display_decode(M7Display *d, const uint8_t *bytes, size_t length,
                       const M7PyroPacket *packets, size_t count,
                       uint32_t critical) {
+  if (!d || d->input != M7_INPUT_DIRECT)
+    return SDL_SetError("not a direct display");
   return protect(
       [&]() { return d->decode(bytes, length, packets, count, critical); });
+}
+void m7_display_hud_scale(M7Display *d, unsigned percent) {
+  if (d && percent >= 75 && percent <= 175)
+    d->hudScale = percent / 100.f;
 }
 int m7_display_draw(M7Display *d, int pq, float fraction,
                     const uint32_t *pixels, int w, int h, int stride,
@@ -1576,7 +1655,33 @@ int m7_display_draw_frame(M7Display *d, int pq, float fraction,
     return 0;
   });
 }
+void *m7_display_draw_device(M7Display *d) {
+  if (protect([&]() {
+      if (!d->plugins) {
+        d->plugins = std::make_unique<PluginStage>();
+        d->plugins->composite.setup(d->device, d->format.format, d->vert, d->sampler);
+      }
+      auto &out = d->plugins->deviceInfo;
+      out = {sizeof(out), d->instance, d->gpu, d->device, vkGetDeviceProcAddr};
+      return 0;
+    })) return nullptr;
+  return &d->plugins->deviceInfo;
+}
+void m7_display_set_draw(M7Display *d, void *inputs, uint64_t id, uint64_t now) {
+  d->pass = {static_cast<DrawInputs *>(inputs), id, now, nullptr};
+}
+void m7_display_finish_draw(M7Display *d) {
+  if (d->plugins) vkDeviceWaitIdle(d->device);
+}
+int m7_display_redraw(M7Display *d) {
+  return protect([&] { return d->redraw(); });
+}
 void m7_display_reset_motion(M7Display *d) {
+  if (d->plugins) {
+    d->plugins->hasPrevious = false;
+    ++d->plugins->epoch;
+    for (auto &layer : d->plugins->layers) layer.valid = false;
+  }
   for (auto& slot : d->slots) slot.measuredPixels = 0;
   d->retiredPixels = 0;
   d->history = {};

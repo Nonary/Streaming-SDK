@@ -1,0 +1,441 @@
+//! Session-local video layers. No plugin owns transport or pairing state.
+use super::*;
+
+pub(super) trait PostProcess {
+    fn apply(&mut self, frame: &mut Frame) -> Result<()>;
+    fn can_redraw(&self) -> bool { false }
+    fn redraw(&mut self, _now: u64) -> Result<bool> { Ok(false) }
+    fn schedule(&mut self, _: &FrameMeta, _: u32, _: &mut [u32]) -> Result<usize> {
+        Ok(0)
+    }
+    fn extra(&mut self, _frame: &mut Frame, _now: u64, _index: u32) -> Result<bool> {
+        Ok(false)
+    }
+    fn submitted(&mut self, _generated: bool, _accepted: bool) {}
+
+    #[cfg(linux_pyrowave)]
+    // False keeps the entire ordered chain on CPU planes. Applying an
+    // earlier layer in the final shader would reverse the declared order.
+    fn vulkan(&self, _: &mut vulkan::Filters, _: Profile) -> bool { false }
+}
+
+pub(super) struct Grayscale(u32);
+crate::plugins::builtin!(
+    Grayscale,
+    "grayscale",
+    "Grayscale",
+    "post-process/1",
+    Self::settings
+);
+impl Grayscale {
+    fn settings() -> Vec<crate::plugins::manifest::Setting> {
+        vec![crate::plugins::manifest::Setting {
+            key: "strength".into(),
+            label: "Desaturation (%)".into(),
+            help: "Applies when Grayscale is on. At 100% all color is removed.".into(),
+            kind: "integer".into(),
+            default: 100.into(),
+            min: Some(0),
+            max: Some(100),
+            choices: Vec::new(),
+        }]
+    }
+
+    pub(super) fn from_preferences(
+        prefs: &mut crate::plugins::packaged::Preferences,
+    ) -> Result<Self> {
+        let config = prefs.linked(Self::MODULE)?;
+        Ok(Self(
+            config["strength"]
+                .as_u64()
+                .ok_or("invalid grayscale strength")? as u32,
+        ))
+    }
+}
+
+impl PostProcess for Grayscale {
+    #[cfg(linux_pyrowave)]
+    fn vulkan(&self, filters: &mut vulkan::Filters, _: Profile) -> bool {
+        filters.desaturate = self.0;
+        true
+    }
+
+    fn apply(&mut self, frame: &mut Frame) -> Result<()> {
+        if self.0 == 0 {
+            return Ok(());
+        }
+        let mix = |sample, neutral| ((100 - self.0) * sample + self.0 * neutral + 50) / 100;
+        if frame.2.ten() {
+            for uv in frame.0[frame.3.pixels() * 2..].as_chunks_mut::<2>().0 {
+                let sample = u16::from_le_bytes(*uv);
+                uv.copy_from_slice(&(mix(u32::from(sample), 512) as u16).to_le_bytes());
+            }
+        } else {
+            let chroma = &mut frame.0[frame.3.pixels()..];
+            if self.0 == 100 {
+                chroma.fill(128);
+            } else {
+                for uv in chroma {
+                    *uv = mix(u32::from(*uv), 128) as u8;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PostProcess for crate::plugins::LumaLut {
+    #[cfg(linux_pyrowave)]
+    fn vulkan(&self, filters: &mut vulkan::Filters, profile: Profile) -> bool {
+        filters.luma = Some(self.video_table(profile.ten()));
+        true
+    }
+
+    fn apply(&mut self, frame: &mut Frame) -> Result<()> {
+        let ten = frame.2.ten();
+        let bytes = frame.3.pixels() * if ten { 2 } else { 1 };
+        self.map_luma(&mut frame.0[..bytes], ten);
+        Ok(())
+    }
+}
+
+// SDL feedback is optional. A future native presenter must own its own
+// swapchain and report correlated display feedback separately from submit.
+pub(super) trait Renderer {
+    fn composition_active(&self) -> bool { false }
+    fn overlap_input_with_decode(&self) -> bool { false }
+    fn prepare_handoff(&mut self, _: &Frame, _: u64, _: bool) -> Result<()> { Ok(()) }
+    fn queue_horizon_us(&self) -> u64 { 0 }
+    fn vrr_active(&self) -> bool { false }
+    fn ullm_rate_limit_hz(&self) -> Option<i32> { None }
+    #[cfg(linux_pyrowave)]
+    fn start_trace(&mut self, _directory: &std::path::Path) {}
+    fn observation(&self) -> Option<crate::diagnostics::Sample> {
+        None
+    }
+    fn resolve_trace(&self, _: u64, _: &mut crate::diagnostics::Sample) -> bool { true }
+    fn timing_snapshot(&self) -> Option<tsuki_sdk::timing_feed::TimingSnapshot> { None }
+    #[cfg(target_os = "linux")]
+    fn configure_stats(&mut self, layout: tsuki_sdk::timing_feed::StatsLayout, feed: bool) -> Result<()> {
+        if feed || layout.renderer_bytes() != tsuki_sdk::timing_feed::StatsLayout::default().renderer_bytes() {
+            return Err("timing exports and custom stats layouts require a built-in renderer".into());
+        }
+        Ok(())
+    }
+    fn native_stats(&mut self, _: bool) -> bool { false }
+    fn check_next_upload(&mut self) {}
+    fn decoder_output(&mut self, _: &FrameMeta) -> u64 { 0 }
+    #[cfg(windows)]
+    fn receive_pyro_planes(&mut self, _: NonNull<c_void>, _: u64, _: &mut FrameMeta, _: &AccessUnit) -> i32 { 0 }
+    fn handoff_ready(&mut self) -> Result<bool> { Ok(true) }
+    fn wait_for_handoff(&self) {}
+    // Read-only generation for renderers that can use a partial picture.
+    fn packet_header(&self) -> Option<u64> { None }
+    fn idle_timeout(&self, limit: Duration) -> Duration { limit }
+    fn on_idle(&mut self) -> Result<()> { Ok(()) }
+    fn before_decode(&mut self, _: &AccessUnit) -> Result<bool> { Ok(false) }
+    fn local_skip(&mut self, _: &Frame) -> Option<crate::diagnostics::Sample> { None }
+    fn reset_timing(&mut self) {}
+    // Draw plugins live with the renderer that owns their graphics device.
+    fn can_redraw(&self) -> bool { false }
+    fn redraw(&mut self, _now: u64) -> Result<bool> { Ok(false) }
+    /// How they moved the picture during the last submit.
+    fn viewport(&self) -> Option<crate::desktop::provider::Viewport> { None }
+    /// What they show that takes input, topmost first.
+    fn panels(&self) -> &[crate::desktop::Panel] { &[] }
+    /// The user clicked this one.
+    fn raise(&mut self, _panel: String) {}
+    fn submit(&mut self, frame: &Frame, id: u64, oracle: Option<&mut Oracle>)
+    -> Result<Submission>;
+    fn toggle_overlay(&mut self);
+    fn enable_feedback(&mut self);
+    fn suspend_feedback(&mut self);
+    fn poll_feedback(&mut self);
+}
+pub(super) struct SdlRenderer<'a> {
+    #[cfg(target_os = "linux")]
+    pub(super) scheduled: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) adaptive: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) auto_feedback: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) hud: sdl_hud::Hud,
+    #[cfg(target_os = "linux")]
+    pub(super) repair: Option<&'a mut smoothing::Smoothing>,
+    #[cfg(target_os = "linux")]
+    pub(super) drawing: Option<drawing::GlDrawing>,
+    pub(super) overlay: SubmitGraph,
+    pub(super) canvas: &'a mut Canvas<Window>,
+    pub(super) texture: Texture<'a>,
+    pub(super) feedback: Option<WaylandFeedback>,
+}
+#[cfg(not(windows))]
+crate::plugins::builtin!(SdlRenderer<'_>, "sdl-render", "SDL renderer", "video-render/1");
+
+impl Renderer for SdlRenderer<'_> {
+    #[cfg(target_os = "linux")]
+    fn viewport(&self) -> Option<crate::desktop::provider::Viewport> {
+        self.drawing.as_ref()?.plugins.viewport
+    }
+    #[cfg(target_os = "linux")]
+    fn panels(&self) -> &[crate::desktop::Panel] {
+        self.drawing.as_ref().map_or(&[], |d| &d.plugins.panels)
+    }
+    #[cfg(target_os = "linux")]
+    fn raise(&mut self, panel: String) {
+        if let Some(d) = &mut self.drawing { d.plugins.raise = Some(panel); }
+    }
+    #[cfg(target_os = "linux")]
+    fn can_redraw(&self) -> bool {
+        self.drawing.as_ref().is_some_and(|d| d.plugins.can_redraw())
+    }
+    #[cfg(target_os = "linux")]
+    fn redraw(&mut self, now: u64) -> Result<bool> {
+        Ok(self.drawing.as_mut().is_some_and(|d| d.plugins.redraw(now)))
+    }
+    #[cfg(target_os = "linux")]
+    fn composition_active(&self) -> bool { self.scheduled }
+    #[cfg(target_os = "linux")]
+    fn vrr_active(&self) -> bool { self.adaptive }
+    #[cfg(target_os = "linux")]
+    fn configure_stats(&mut self, layout: tsuki_sdk::timing_feed::StatsLayout, feed: bool) -> Result<()> {
+        self.hud.configure(layout, feed)?;
+        if feed {
+            sdl_hud::Hud::open_tracker(self.canvas.window(), &mut self.feedback, &mut self.auto_feedback);
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    fn timing_snapshot(&self) -> Option<tsuki_sdk::timing_feed::TimingSnapshot> {
+        self.hud.snapshot(self.canvas.window(), if self.canvas.info().name == "opengl" { "sdl-opengl" } else { "sdl-software" }, self.feedback.as_ref())
+    }
+    #[cfg(target_os = "linux")]
+    fn native_stats(&mut self, enabled: bool) -> bool {
+        self.hud.visibility(enabled, self.canvas.window(), &mut self.feedback, &mut self.auto_feedback);
+        true
+    }
+    #[cfg(target_os = "linux")]
+    fn decoder_output(&mut self, meta: &FrameMeta) -> u64 {
+        let now = unsafe { ml_frame_clock() };
+        unsafe { sdl_hud::ml_stats_decode(now, meta.reassembled_us, meta.decode_submit_us) };
+        now
+    }
+    #[cfg(target_os = "linux")]
+    fn reset_timing(&mut self) {
+        self.hud.reset();
+        if let Some(d) = &mut self.drawing { d.reset(); }
+        if let Some(repair) = &mut self.repair {
+            repair.reset();
+        }
+    }
+    fn submit(
+        &mut self,
+        frame: &Frame,
+        id: u64,
+        mut oracle: Option<&mut Oracle>,
+    ) -> Result<Submission> {
+        #[cfg(target_os = "linux")]
+        let mut start = unsafe { ml_frame_clock() };
+        self.texture
+            .update(None, &frame.0, frame.3.width as usize)?;
+        self.canvas.clear();
+        self.canvas.copy(&self.texture, None, None)?;
+        // A generated picture has no source time, so FSR must not see it.
+        #[cfg(target_os = "linux")]
+        let mut repair = self.repair.as_deref_mut().filter(|_| !frame.1.generated());
+        #[cfg(target_os = "linux")]
+        let reconstructed = repair.as_mut().is_some_and(|repair|
+            repair.prepare(frame, id, self.canvas.window(), self.adaptive, false));
+        #[cfg(target_os = "linux")]
+        if let Some(d) = &mut self.drawing
+            && !d.draw(&frame.1, id, repair.as_ref().map_or(0, |r| r.target))
+        {
+            self.drawing = None;
+            crate::incident::warn("video.draw.frame", "Draw plugins disabled",
+                "OpenGL drawing failed", "Continuing with the plain picture");
+        }
+        let verified = match oracle.as_deref_mut() {
+            Some(o) => o.draw(self.canvas)?,
+            None => false,
+        };
+        // Draw only after both motion references have been captured.
+        #[cfg(target_os = "linux")]
+        let top = self.hud.draw(self.canvas, self.feedback.as_ref());
+        #[cfg(not(target_os = "linux"))]
+        let top = 0;
+        if let Err(e) = self.overlay.draw(self.canvas, top) {
+            eprintln!("[overlay] submit graph disabled: {e}; video continues");
+            self.overlay.enabled = false;
+        }
+        #[cfg(target_os = "linux")]
+        let present = {
+            let gate = self.feedback.as_ref().filter(|_| !self.auto_feedback);
+            if gate.is_some() {
+                unsafe { sdl2::sys::SDL_RenderFlush(self.canvas.raw()); }
+            }
+            wayland_pacing::wait_for_slot(
+                gate, self.scheduled, &mut self.hud, repair.as_deref_mut(),
+                frame, reconstructed, 0, &mut start,
+            )
+        };
+        if let Some(f) = &self.feedback {
+            unsafe { ml_feedback_request(f.0.as_ptr(), id) }
+        }
+        #[cfg(target_os = "linux")]
+        let submit = unsafe { ml_frame_clock() };
+        self.canvas.present();
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(repair) = &mut repair {
+                repair.submitted(submit, present);
+            }
+            if let Some(f) = &self.feedback && !self.auto_feedback {
+                unsafe { wayland_pacing::ml_feedback_commit(f.0.as_ptr(), id, submit, 0) };
+            }
+            let repair = repair.map_or(-1, |_| i32::from(reconstructed));
+            unsafe { sdl_hud::ml_stats_render(ml_frame_clock(), frame.4, start, submit, 1, repair) };
+            // A reconstructed phase has no single host capture timestamp.
+            self.hud.record(id, submit, present, start, submit);
+            self.hud.sample(id, submit, (!reconstructed).then_some(&frame.1), false);
+        }
+        if verified {
+            oracle.unwrap().presented()
+        }
+        Ok(Submission::Accepted)
+    }
+    fn toggle_overlay(&mut self) {
+        self.overlay = SubmitGraph {
+            enabled: !self.overlay.enabled,
+            ..Default::default()
+        };
+    }
+    fn enable_feedback(&mut self) {
+        if self.feedback.is_some() { return; }
+        let tracker = unsafe { ml_feedback_open(self.canvas.window().raw().cast(), 0) };
+        self.feedback = NonNull::new(tracker).map(WaylandFeedback);
+        if self.feedback.is_none() {
+            eprintln!("[wayland] presentation feedback unavailable; continuing normal playback");
+        }
+    }
+    fn suspend_feedback(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.hud.reset();
+        if let Some(f) = &self.feedback {
+            unsafe { ml_feedback_suspend(f.0.as_ptr()) }
+        }
+    }
+    fn poll_feedback(&mut self) {
+        if let Some(f) = &self.feedback {
+            #[cfg(target_os = "linux")]
+            self.hud.poll(f, false);
+            #[cfg(not(target_os = "linux"))]
+            unsafe { ml_feedback_poll(f.0.as_ptr()) }
+        }
+    }
+}
+// Diagnostic layer, not a pacing input. Graph heights are milliseconds
+// between CPU submit calls (capped at 64), never measured scanout times.
+#[derive(Default)]
+pub(super) struct SubmitGraph {
+    pub(super) enabled: bool,
+    last: Option<Instant>,
+    intervals: VecDeque<u8>,
+}
+impl SubmitGraph {
+    pub(super) fn record(&mut self) -> Option<&[u8]> {
+        if !self.enabled { return None; }
+        let now = Instant::now();
+        if let Some(last) = self.last.replace(now) {
+            if self.intervals.len() == 100 {
+                self.intervals.pop_front();
+            }
+            self.intervals
+                .push_back((now - last).as_millis().min(64) as u8);
+        }
+        Some(self.intervals.make_contiguous())
+    }
+    fn draw(&mut self, c: &mut Canvas<Window>, top: i32) -> Result<()> {
+        let Some(intervals) = self.record() else { return Ok(()) };
+        let original = c.draw_color();
+        let result = (|| -> Result<()> {
+            use sdl2::rect::Rect;
+            c.set_draw_color(Color::RGB(15, 17, 24));
+            c.fill_rect(Rect::new(8, top + 8, 204, 70))?;
+            c.set_draw_color(Color::RGB(89, 177, 250));
+            for (i, &v) in intervals.iter().enumerate() {
+                if v > 0 {
+                    c.fill_rect(Rect::new(
+                        10 + 2 * i as i32,
+                        top + 75 - i32::from(v),
+                        2,
+                        u32::from(v),
+                    ))?;
+                }
+            }
+            Ok(())
+        })();
+        c.set_draw_color(original);
+        result
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grayscale_preserves_luma_and_neutralizes_both_planes() {
+        let mut f = Frame(
+            vec![19; FRAME_BYTES],
+            Default::default(),
+            Profile::H264,
+            Mode::default(),
+            0,
+            None,
+        );
+        Grayscale(100).apply(&mut f).unwrap();
+        assert!(f.0[..LUMA_BYTES].iter().all(|&v| v == 19));
+        assert!(f.0[LUMA_BYTES..].iter().all(|&v| v == 128));
+    }
+
+    #[test]
+    fn grayscale_blends_chroma_on_odd_sized_ten_bit_and_full_color_frames() {
+        let mode = Mode {
+            width: 3,
+            height: 3,
+            fps: 60,
+        };
+        for format in ["hevc10", "hevc10-444", "h264", "h264-444"] {
+            let profile = Profile::parse(format).unwrap();
+            let depth = if profile.ten() { 2 } else { 1 };
+            let mut f = Frame(
+                vec![0; profile.size(mode)],
+                Default::default(),
+                profile,
+                mode,
+                0,
+                None,
+            );
+            let (y, uv) = f.0.split_at_mut(mode.pixels() * depth);
+            y.fill(2);
+            for sample in uv.chunks_mut(depth) {
+                sample[0] = 42;
+            }
+            let original = f.0.clone();
+            Grayscale(0).apply(&mut f).unwrap();
+            assert_eq!(f.0, original);
+            Grayscale(50).apply(&mut f).unwrap();
+            let (y, uv) = f.0.split_at(mode.pixels() * depth);
+            assert!(y.iter().all(|&v| v == 2));
+            if profile.ten() {
+                assert!(
+                    uv.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .all(|v| u16::from_le_bytes(*v) == 277)
+                );
+            } else {
+                assert!(uv.iter().all(|&v| v == 85));
+            }
+        }
+    }
+}

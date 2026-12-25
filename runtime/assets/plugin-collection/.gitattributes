@@ -1,0 +1,5 @@
+# Ed25519 covers these bytes. In particular a signature is always 64 raw bytes,
+# even when its contents happen to resemble text on a CRLF checkout.
+artifacts/*.m7 binary
+artifacts/*.sig binary
+index.json text eol=lf

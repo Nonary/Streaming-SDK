@@ -14,8 +14,22 @@ M7Display *m7_display_open(SDL_Window *, int profile, int width, int height,
                            int hdr, int vsync, int smoothing,
                            uint32_t desaturate, const uint32_t *luma,
                            int timedImages = 0, int fps = 0);
+// INPUT_DIRECT keeps original GPU planes. INPUT_FILTER shares the decoder
+// device but stages the SDK's planar video-filter/1 format for CPU access.
+// INPUT_DECODER consumes that same format from a video-decode/1 provider.
+enum { M7_INPUT_DIRECT, M7_INPUT_FILTER, M7_INPUT_DECODER };
+M7Display *m7_display_open_input(SDL_Window *, int profile, int width,
+                                 int height, int hdr, int vsync, int smoothing,
+                                 uint32_t desaturate, const uint32_t *luma,
+                                 int timedImages, int fps, int input);
+int m7_display_readback(M7Display *, const uint8_t *, size_t,
+                        const M7PyroPacket *, size_t, uint32_t,
+                        uint8_t *planes, size_t capacity);
+// Copy a complete tightly packed planar picture. No data outlives this call.
+int m7_display_upload(M7Display *, const uint8_t *planes, size_t length);
 int m7_display_decode(M7Display *, const uint8_t *, size_t,
                       const M7PyroPacket *, size_t, uint32_t);
+void m7_display_hud_scale(M7Display *, unsigned percent);
 int m7_display_draw(M7Display *, int pq, float fraction, const uint32_t *pixels,
                     int width, int height, int stride, uint64_t revision,
                     const uint8_t *graph, int count);
@@ -25,6 +39,12 @@ int m7_display_draw_frame(M7Display *, int pq, float fraction,
                           const uint32_t *pixels, int width, int height,
                           int stride, uint64_t revision, const uint8_t *graph,
                           int count, const M7FrameMeta *frame);
+// DrawInputs is borrowed across precisely one synchronous draw or prediction.
+// Pass nullptr immediately afterwards, before unloading failed providers.
+void *m7_display_draw_device(M7Display *);
+void m7_display_set_draw(M7Display *, void *inputs, uint64_t id, uint64_t now);
+void m7_display_finish_draw(M7Display *);
+int m7_display_redraw(M7Display *);
 // Discard only the temporal prior on a stream reset or suspended surface.
 void m7_display_reset_motion(M7Display *);
 // 1 requires one present, 0 skipped, negative on error.

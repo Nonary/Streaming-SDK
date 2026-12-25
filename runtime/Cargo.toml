@@ -1,0 +1,43 @@
+[package]
+name = "streaming-client"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+streaming-redirection = { path = "../modules/redirection", features = ["client"] }
+streaming-decode = { path = "../modules/decode" }
+streaming-input = { path = "../modules/input", features = ["updates"] }
+streaming-updates = { path = "../modules/updates" }
+tsuki-sdk = { path = "../client" }
+stream-compat = { path = "streaming" }
+ctrlc = "3.5.4"
+hex = "0.4.3"
+httparse = "1.10.1"
+libc = "0.2.191"
+openssl = "0.10.82"
+roxmltree = "0.21.2"
+sdl2 = { version = "0.39.0", features = ["use-pkgconfig"] }
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+socket2 = "0.6.5"
+tempfile = "3.27.0"
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier"] }
+zip = { version = "2.6.1", default-features = false }
+
+[build-dependencies]
+cc = "1.13.0"
+cmake = "0.1.58"
+pkg-config = "0.3.34"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_CompositionSwapchain", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+
+[workspace]
+members = ["streaming"]
+resolver = "3"

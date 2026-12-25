@@ -11,7 +11,7 @@ layout(binding=0) uniform sampler2D planes[3];
 #ifdef MEASURE
 layout(std430,binding=1) buffer Hud {
     uint luma[1024];
-    uint pixels[1180*372+100];
+    uint pixels[1180*676+100];
     uint changed[256];
 };
 #else
@@ -34,16 +34,7 @@ layout(push_constant) uniform Settings {
 };
 
 #ifndef MOTION
-vec3 sdrToPq(vec3 rgb) {
-    // Linear BT.709 to BT.2020, 203 nit diffuse white, then ST 2084.
-    vec3 linear = pow(clamp(rgb, 0, 1), vec3(2.2));
-    vec3 wide = mat3(0.627404,0.069097,0.016392,
-                     0.329283,0.919540,0.088013,
-                     0.043313,0.011362,0.895595) * linear;
-    vec3 p = pow(wide * 0.0203, vec3(2610.0/16384.0));
-    return pow((3424.0/4096.0 + (2413.0/128.0)*p) /
-               (1.0 + (2392.0/128.0)*p), vec3(2523.0/32.0));
-}
+#include "hud.glsl"
 
 vec3 toRgb(vec3 v) {
     if (useLut != 0) {
@@ -147,25 +138,8 @@ void main() {
         }
     }
 #endif
-    ivec2 pos = ivec2(gl_FragCoord.xy) - 8;
-    ivec2 h = ivec2(floor(vec2(pos) / hudScale));
-    if (all(greaterThanEqual(h,ivec2(0))) && all(lessThan(h,hudSize))) {
-        // Most of the text raster is transparent. Skip PQ conversion and
-        // blending there, but keep the video, graph and final quantization.
-        uint argb = pixels[h.y*hudSize.x+h.x];
-        if ((argb >> 24) != 0u) {
-            vec4 overlay = unpackUnorm4x8(argb).bgra;
-            rgb = mix(rgb, hdrOutput != 0 ? sdrToPq(overlay.rgb) : overlay.rgb, overlay.a);
-        }
-    }
-    pos.y -= int(float(hudSize.y)*hudScale);
-    if (graphCount >= 0 && pos.x >= 0 && pos.x < 204 && pos.y >= 0 && pos.y < 70) {
-        int i = (pos.x - 2) / 2;
-        bool bar = pos.x >= 2 && i < graphCount && pos.y < 67 &&
-                   pos.y >= 67 - int(pixels[hudSize.x*hudSize.y+i]);
-        rgb = (bar ? vec3(89,177,250) : vec3(15,17,24)) / 255.0;
-        if (hdrOutput != 0) rgb = sdrToPq(rgb);
-    }
+    vec4 overlay = hudPixel();
+    if (overlay.a != 0.) rgb = mix(rgb, overlay.rgb, overlay.a);
     // Quantize once at full shader precision before RADV's color export.
     if (hdrOutput != 0) rgb = roundEven(clamp(rgb,0.,1.)*1023.)*(1./1023.);
     color = vec4(rgb,1);

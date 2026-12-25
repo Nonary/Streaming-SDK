@@ -1,0 +1,10 @@
+[package]
+name = "stream-compat"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+description = "GameStream extension negotiation and packet reconstruction"
+
+[lib]
+crate-type = ["rlib", "staticlib"]

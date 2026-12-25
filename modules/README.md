@@ -50,7 +50,7 @@ For a linked default in a regular build, publish a [native provider](../client/i
 
 ### Linux modular packages
 
-Ordinary Cargo builds keep their load-time libraries linked. Their individual FFmpeg bridge and map contracts continue to work. A Linux distribution adds the combined host and client libraries listed above. Install CMake, Python 3, SDL2, OpenGL, FreeType, a C++ compiler and the normal codec dependencies. PyroWave builds require the client’s matching Moonlight Qt source checkout and qmake. Build a precompiled archive with `STREAMING_SHARED=1` for modular linking, or let the client build it from source. Set `M7_PYRO_LIB_DIR` to an empty string for a standard-only package.
+Ordinary Cargo builds keep their load-time libraries linked. Their individual FFmpeg bridge and map contracts continue to work. A Linux distribution adds the combined host and client libraries listed above. Install CMake, Python 3, SDL2, OpenGL, FreeType, a C++ compiler and the normal codec dependencies. Linux PyroWave builds use the [bundled codec sources](../runtime/vendor/README.md) and the [native toolchain](../runtime/README.md). Build a precompiled archive with `STREAMING_SHARED=1` for modular linking, or let the client build it from source. Set `M7_PYRO_LIB_DIR` to an empty string for a standard-only package.
 
 Start with a recursive app checkout, the app's usual native build dependencies and pinned sources, Rust, binutils, glibc and patchelf. From the app root, fetch dependencies once, then choose the matching build command. The output directory must be new. Package the whole directory alongside the app's ordinary assets and core plugins.
 
@@ -141,7 +141,7 @@ Publish the digest file before replacing `latest.json`. The signing tool uses Op
 cargo test --workspace --all-features --locked
 cargo build --locked -p streaming-input --features updates --example input-map
 python3 -B test-input.py target/debug/examples/input-map
-python3 -B smoke.py /path/to/moonlight-7 /path/to/vibeshine-core /path/to/Tsuki/client/assets/sweep-720p.h264au out
+python3 -B smoke.py /path/to/moonlight-7 /path/to/vibeshine-core ../runtime/assets/sweep-720p.h264au out
 ```
 
 The last command uses the four Linux artifacts built above, glibc loader diagnostics, temporary keys and a local repository. It checks actual library loads, H.264 encoding, video playback fixtures, rejection of invalid releases, rollback and unchanged executable hashes.

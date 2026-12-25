@@ -1,0 +1,6 @@
+{
+  "contract": "video-draw/1",
+  "id": "core.video-draw.inset",
+  "version": "1.0.0",
+  "name": "Vulkan picture in picture"
+}

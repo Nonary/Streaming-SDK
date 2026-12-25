@@ -27,8 +27,18 @@
 // CPU or the GPU, delays the picture.
 
 // Graphics API of every object in this header. A plugin that does not know the
-// value must return NULL from open. Only D3D11 exists today.
-enum { M7_DRAW_D3D11 = 1 };
+// value must return NULL from open. Check before using ANY graphics handle.
+enum { M7_DRAW_D3D11 = 1, M7_DRAW_OPENGL = 2, M7_DRAW_VULKAN = 3 };
+
+// OpenGL (desktop 3.3+): device and context are the current SDL_GLContext.
+// The target framebuffer is already bound. target is its GLuint name encoded
+// as (void *)(uintptr_t)name. texture, view and source view encode a GLuint
+// GL_TEXTURE_2D the same way. The bottom row is at v=0, including uploaded
+// sources. Areas and viewports still use the top left as their origin.
+// Draw on this context only. Keep open, close, viewport and redraw free of
+// state changes. During draw, use private GL objects, texture units 0..2,
+// a program and VAO. Restore other state if changed. Do not switch contexts.
+// For Vulkan handles and synchronization see draw_vulkan.h.
 
 // Capabilities in the provider table. Each costs a full-size copy per picture.
 enum {
@@ -38,7 +48,7 @@ enum {
 
 typedef struct {
   M7OpenV1 base; // check base.size before reading past it
-  void *device;  // ID3D11Device
+  void *device;  // D3D11: ID3D11Device. For other APIs see backend notes above.
   uint32_t backend;
 } M7DrawOpenV1;
 
@@ -50,7 +60,7 @@ typedef struct {
   const char *name;  // provider ID of a source, otherwise NULL
   uint64_t id;       // changes whenever the pixels do
   float content[4];  // normalized x, y, width, height without black bars
-  void *texture, *view; // ID3D11Texture2D and ID3D11ShaderResourceView
+  void *texture, *view; // D3D11: ID3D11Texture2D and ID3D11ShaderResourceView
 } M7ImageV1;
 
 typedef struct {
@@ -62,9 +72,9 @@ typedef struct {
   uint32_t colour;          // of the target. Always M7_COLOUR_SRGB for a layer
   uint32_t fresh;           // a layer's surface is empty, whatever it held before
   M7ViewportV1 picture;     // the part of the stream that shows, and where
-  // The context starts each call in its default state, plus this target and a
-  // full-size viewport. The host clears it again afterwards.
-  void *context, *target;   // ID3D11DeviceContext and ID3D11RenderTargetView
+  // D3D11 and OpenGL start with this target and a full-size viewport.
+  // Vulkan supplies a command buffer with no active render pass.
+  void *context, *target;   // D3D11: ID3D11DeviceContext and ID3D11RenderTargetView
   const void *images;       // use m7_image(), a later M7ImageV1 may be longer
   uint32_t image_count, image_size;
 } M7DrawFrameV1;
@@ -130,7 +140,7 @@ typedef struct {
   uint32_t size, width, height, format;
   uint32_t stride;       // bytes per row of pixels
   const uint8_t *pixels; // top row first, valid until the next read or close
-  void *view;            // or an ID3D11ShaderResourceView on the lent device
+  void *view;            // alternatively a GPU view in the negotiated backend
   uint64_t id;           // must change with the pixels, or they are not uploaded
 } M7SourceImageV1;
 

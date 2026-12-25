@@ -1,13 +1,14 @@
 # Streaming SDK
 
-Build plugins for [Amaterasu](https://github.com/Nonary/Amaterasu) and [Tsuki](https://github.com/Nonary/Tsuki). Each application pins this repository as its `sdk` submodule. Start from the revision used by the application you target.
+Build [standalone streaming clients](runtime/README.md) and plugins for [Amaterasu](https://github.com/Nonary/Amaterasu) and [Tsuki](https://github.com/Nonary/Tsuki). Each application pins this repository as its `sdk` submodule. Start from the revision used by the application you target.
 
 | Extension | Where to start |
 | --- | --- |
+| Complete client, embedded playback or backend CLI | [Client runtime](runtime/README.md) and [standalone player](examples/client) |
 | Host permissions, paired routes, session hooks, capture or encoding | [Amaterasu host SDK](host/README.md) and [Rust examples](host/examples) |
 | Client rendering, filters, input, sessions, timing or launcher UI | [Tsuki client SDK](client/README.md) and [native examples](client/examples) |
 
-The two Rust packages have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. A host plugin that handles a client request runs on Amaterasu. A viewer plugin runs on Tsuki. Paired extensions should document their wire format and test both ends together.
+The Rust workspaces have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. A host plugin that handles a client request runs on Amaterasu. A viewer plugin runs on Tsuki. Paired extensions should document their wire format and test both ends together.
 
 Choose individual built-ins and publish signed updates for a single module with the [module guide](modules/README.md).
 
@@ -18,6 +19,7 @@ Run each suite from this repository root.
 ```sh
 cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
 cargo test --manifest-path client/Cargo.toml --locked
+cargo test --manifest-path runtime/Cargo.toml --workspace --locked
 sh client/test-headers.sh
 ```
 

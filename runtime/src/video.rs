@@ -1,0 +1,2571 @@
+mod mode;
+pub use mode::WindowMode;
+pub use mode::{DecoderPolicy, Mode, Presentation, Ullm, MAX_PIXELS};
+mod hud;
+mod profile;
+pub use profile::Profile;
+#[cfg(windows)]
+mod dxgi;
+#[cfg(any(windows, target_os = "linux"))]
+mod timing_snapshot;
+#[cfg(windows)]
+mod composition;
+mod layers;
+#[cfg(linux_pyrowave)]
+mod vulkan;
+#[cfg(linux_pyrowave)]
+mod fsr_trace;
+#[cfg(linux_pyrowave)]
+pub(crate) use fsr_trace::trace_ingress;
+#[cfg(linux_pyrowave)]
+pub(crate) use vulkan::Mastering;
+#[cfg(target_os = "linux")]
+mod smoothing;
+#[cfg(target_os = "linux")]
+mod sdl_hud;
+#[cfg(target_os = "linux")]
+mod wayland_pacing;
+#[cfg(any(windows, target_os = "linux"))]
+mod pacing_plugin;
+#[cfg(any(windows, target_os = "linux", test))]
+mod drawing;
+mod providers;
+pub(crate) use providers::Providers;
+use crate::plugins::native::{Factories, Desktop, Factory, Instance, VideoDecoder};
+mod timing;
+mod sweep;
+pub(crate) const GRAYSCALE_MODULE: crate::plugins::Descriptor = Grayscale::MODULE;
+pub(crate) const CORE_MODULES: &[crate::plugins::Descriptor] = &[
+    Decoder::MODULE, GRAYSCALE_MODULE,
+    #[cfg(not(windows))] SdlRenderer::MODULE,
+    #[cfg(windows)] dxgi::Dxgi::MODULE,
+];
+use crate::{control::Result, rgb_oracle::Oracle};
+use layers::{Grayscale, PostProcess, Renderer, SdlRenderer};
+use tsuki_sdk::{PresentHook, Submission, with_present_hook};
+use sdl2::{
+    event::{Event, WindowEvent},
+    keyboard::{Keycode, Mod},
+    pixels::{Color, PixelFormatEnum},
+    render::{Canvas, Texture},
+    video::Window,
+};
+use std::{
+    collections::{VecDeque, hash_map::DefaultHasher},
+    ffi::{CString, c_char, c_void},
+    hash::{Hash, Hasher},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    ptr::NonNull,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+pub const WIDTH: u32 = 1280;
+#[cfg(test)]
+pub const HEIGHT: u32 = 720;
+#[cfg(test)]
+const LUMA_BYTES: usize = (WIDTH * HEIGHT) as usize;
+#[cfg(test)]
+const FRAME_BYTES: usize = LUMA_BYTES * 3 / 2;
+pub const MAX_UNIT_BYTES: usize = 1024 * 1024;
+// The live PyroWave transport accepts up to 4096 1024-byte packets.
+// Keep the Annex B and digest fixture limits independent.
+#[cfg(target_os = "linux")]
+const MAX_PYRO_BYTES: usize = 4096 * 1024;
+const QUEUE_ITEMS: usize = 4;
+// Windows enforces the playout buffer by holding each picture on the
+// playback thread, so the buffer waits here as encoded units: two at a
+// two-frame allowance, three at four frames. Never let bytes overflow, and
+// reset the chain, before the item count the controller's queue model uses.
+#[cfg(windows)]
+const QUEUE_BYTES: usize = QUEUE_ITEMS * MAX_UNIT_BYTES;
+#[cfg(not(windows))]
+const QUEUE_BYTES: usize = 2 * MAX_UNIT_BYTES;
+const DISPLAY_START_BUDGET: Duration = Duration::from_secs(5);
+
+unsafe extern "C" {
+    fn ml_decoder_open(
+        vaapi_path: *const c_char,
+        d3d: i32,
+        format: i32,
+        width: u32,
+        height: u32,
+    ) -> *mut c_void;
+    fn ml_decoder_surface_counts(decoder: *const c_void, acquired: *mut u64, released: *mut u64);
+    fn ml_decoder_close(decoder: *mut c_void);
+    fn ml_decoder_reset(decoder: *mut c_void);
+    fn ml_decoder_send(
+        decoder: *mut c_void,
+        data: *const u8,
+        len: i32,
+        meta: *const FrameMeta,
+    ) -> i32;
+    #[cfg(any(windows, target_os = "linux"))]
+    fn ml_stats_input(now: u64, seq: u32, rtp: u32, live: i32, host: u32, rtt: u32, variance: u32, bytes: u32, first: u64, assembled: u64);
+    fn ml_frame_clock() -> u64;
+    #[cfg(windows)]
+    fn ml_capture_clock_reset();
+    fn ml_decoder_last_failure(decoder: *mut c_void) -> *const std::ffi::c_char;
+    fn ml_decoder_receive(
+        decoder: *mut c_void, output: *mut u8, len: i32, meta: *mut FrameMeta,
+        packets: *const PyroPacket, packet_count: usize, critical_packets: u32,
+    ) -> i32;
+}
+
+unsafe extern "C" {
+    fn ml_feedback_open(window: *mut c_void, quiet: i32) -> *mut c_void;
+    #[cfg(not(target_os = "linux"))]
+    fn ml_feedback_poll(tracker: *mut c_void);
+    fn ml_feedback_suspend(tracker: *mut c_void);
+    fn ml_feedback_request(tracker: *mut c_void, frame: u64);
+    fn ml_feedback_close(tracker: *mut c_void);
+}
+
+struct WaylandFeedback(NonNull<c_void>);
+
+impl Drop for WaylandFeedback {
+    fn drop(&mut self) {
+        // SAFETY: playback drops its sole tracker before destroying the borrowed SDL window.
+        unsafe { ml_feedback_close(self.0.as_ptr()) };
+    }
+}
+
+pub(crate) use stream_compat::video::Packet as PyroPacket;
+
+pub struct AccessUnit {
+    pub data: Vec<u8>,
+    pub(crate) pyro_packets: Vec<PyroPacket>,
+    pub(crate) critical_packets: u32,
+    pub idr: bool,
+    pub sequence: u32,
+    pub rtp: u32,
+    pub source_us: u64,
+    pub receive_us: u64,
+    pub reassembled_us: u64,
+    pub capture_host_us: u64,
+    pub modeled_lead_us: u32,
+    pub hdr: bool,
+    pub full_range: bool,
+    #[cfg(linux_pyrowave)]
+    pub(crate) mastering: Option<Mastering>,
+    pub arrived: Instant,
+}
+
+pub struct Queue {
+    units: VecDeque<AccessUnit>,
+    bytes: usize,
+    generation: u64,
+    needs_idr: bool,
+    closed: bool,
+    dropped: u64,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            units: VecDeque::with_capacity(QUEUE_ITEMS),
+            bytes: 0,
+            generation: 0,
+            needs_idr: true,
+            closed: false,
+            dropped: 0,
+        }
+    }
+}
+
+impl Queue {
+    pub fn empty(&self) -> bool { self.units.is_empty() }
+    pub fn can_predict(&self) -> bool { !self.closed && !self.needs_idr && self.empty() }
+    pub fn accepts_live(&mut self, len: usize, idr: bool, packet_count: usize) -> bool {
+        #[cfg(target_os = "linux")]
+        if packet_count != 0 {
+            if self.closed {
+                return false;
+            }
+            if len == 0 || len > MAX_PYRO_BYTES || packet_count > 4096 || (self.needs_idr && !idr) {
+                self.dropped += 1;
+                return false;
+            }
+            // Independent pictures. Keep the normal 2 MiB queue budget for
+            // small pictures, with room for two larger high-bitrate units.
+            while self.units.len() >= QUEUE_ITEMS ||
+                (self.units.len() >= 2 && self.bytes + len > QUEUE_BYTES) {
+                self.skip_picture("capacity");
+            }
+            return true;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = packet_count;
+        self.accepts(len, idr)
+    }
+    // Reserve before copying native data. Queue and current unit have independent
+    // caps. One producer and one consumer share this short critical section.
+    pub fn accepts(&mut self, len: usize, idr: bool) -> bool {
+        if self.closed {
+            return false;
+        }
+        if len == 0 || len > MAX_UNIT_BYTES {
+            self.break_chain();
+            self.dropped += 1;
+            return false;
+        }
+        if self.units.len() == QUEUE_ITEMS || len + self.bytes > QUEUE_BYTES {
+            self.break_chain();
+        }
+        if self.needs_idr && !idr {
+            self.dropped += 1;
+            return false;
+        }
+        true
+    }
+
+    pub fn push(&mut self, unit: AccessUnit) {
+        debug_assert!(!self.needs_idr || unit.idr);
+        self.needs_idr = false;
+        self.bytes += unit.data.len();
+        self.units.push_back(unit);
+    }
+
+    pub fn break_chain(&mut self) {
+        self.dropped += self.units.len() as u64;
+        self.units.clear();
+        self.bytes = 0;
+        self.generation = self.generation.wrapping_add(1);
+        self.needs_idr = true;
+    }
+
+    // Each PyroWave access unit is independently reconstructed. Never spend
+    // an entire GPU decode on a stale picture when a newer one is complete.
+    pub fn pop_for_playback(&mut self, low_latency: bool, fps: i32, horizon_us: u64) -> Option<(u64, AccessUnit)> {
+        if low_latency && fps > 0 {
+            // Only extend admission for contiguous originals. A reset, older
+            // provider or stale report keeps the one-period fallback.
+            let period = Duration::from_micros(1_000_000 / fps as u64);
+            let protected = period.max(Duration::from_micros(horizon_us.min(25_000)));
+            while self.units.len() > 1 && !self.units[0].pyro_packets.is_empty()
+                && !self.units[1].pyro_packets.is_empty() && self.units[0].arrived.elapsed() >= period {
+                if self.units[0].sequence.wrapping_add(1) == self.units[1].sequence
+                    && self.units[0].arrived.elapsed() < protected {
+                    break;
+                }
+                self.skip_picture("stale");
+            }
+        }
+        self.pop()
+    }
+
+    fn skip_picture(&mut self, _reason: &'static str) {
+        let (_, _unit) = self.pop().expect("nonempty playback queue");
+        #[cfg(linux_pyrowave)]
+        {
+            fsr_trace::record(format!("[fsr-v1] packet={} rtp={} receive={} assembled={} checked={} action={_reason}\n",
+                _unit.sequence, _unit.rtp, _unit.receive_us, _unit.reassembled_us,
+                unsafe { ml_frame_clock() }).as_bytes());
+        }
+        self.dropped += 1;
+    }
+
+    pub fn pop(&mut self) -> Option<(u64, AccessUnit)> {
+        let unit = self.units.pop_front()?;
+        self.bytes -= unit.data.len();
+        Some((self.generation, unit))
+    }
+
+    pub fn observe(&self) {
+        crate::session::wire::ingress(self.units.len(), self.dropped);
+    }
+
+    pub fn close(&mut self) -> u64 {
+        self.closed = true;
+        self.break_chain();
+        self.dropped
+    }
+}
+
+pub const INTEL_RENDER_NODE: &str = "/dev/dri/by-path/pci-0000:00:02.0-render";
+
+#[derive(Default)]
+pub enum DecodePreference {
+    #[default]
+    Software,
+    Vaapi(PathBuf),
+    Explicit(Profile),
+    Fallback(Profile),
+}
+
+impl DecodePreference {
+    pub fn explicit(name: &str) -> Result<Self> {
+        let profile = Profile::parse(name).ok_or("unknown video profile")?;
+        // A package may provide PyroWave even in a standard-codec build.
+        // Check the selected decoder and renderer in with_output.
+        if cfg!(target_os = "linux") && (profile.ten() || profile.full()) && profile.0 < 0x10000 {
+            return Err("On Linux, HDR and YUV 4:4:4 require a PyroWave profile.".into());
+        }
+        if !cfg!(any(target_os = "linux", windows)) {
+            return Err("Explicit video profiles are unavailable on this platform".into());
+        }
+        Ok(Self::Explicit(profile))
+    }
+
+    pub fn profile(&self) -> Profile {
+        match self {
+            Self::Explicit(p) | Self::Fallback(p) => *p,
+            _ => Profile::H264,
+        }
+    }
+}
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_explicit_profiles_allow_packaged_pyrowave() {
+    for codec in ["h264", "hevc", "av1"] {
+        assert_eq!(DecodePreference::explicit(codec).unwrap().profile(), Profile::parse(codec).unwrap());
+    }
+    for codec in ["pyrowave-444-hdr", "hevc10-hdr", "av1-444", "unknown"] {
+        assert!(DecodePreference::explicit(codec).is_err());
+    }
+    for codec in ["pyrowave", "pyrowave-444", "pyrowave10", "pyrowave10-hdr", "pyrowave10-444-hdr"] {
+        assert_eq!(DecodePreference::explicit(codec).unwrap().profile(), Profile::parse(codec).unwrap());
+    }
+}
+
+pub fn vaapi_option(flag: &str) -> Option<DecodePreference> {
+    if flag == "--vaapi" {
+        return Some(DecodePreference::Vaapi(INTEL_RENDER_NODE.into()));
+    }
+    let path = PathBuf::from(flag.strip_prefix("--vaapi=")?);
+    path.is_absolute().then_some(DecodePreference::Vaapi(path))
+}
+
+enum DecodeOutput {
+    Frame,
+    Empty,
+    Skipped(String),
+}
+
+type DecodeApi = streaming_decode::Api<FrameMeta, PyroPacket>;
+const LINKED: DecodeApi = DecodeApi {
+    open: ml_decoder_open, close: ml_decoder_close, reset: ml_decoder_reset,
+    counts: ml_decoder_surface_counts, failure: ml_decoder_last_failure,
+    send: ml_decoder_send, receive: ml_decoder_receive,
+};
+
+fn decoder_api(format: i32) -> &'static DecodeApi {
+    // PyroWave keeps the linked Vulkan bridge and direct plane path.
+    if cfg!(target_os = "linux") && format & 0xf0000 == 0 {
+        static API: std::sync::OnceLock<DecodeApi> = std::sync::OnceLock::new();
+        return API.get_or_init(|| {
+            // SAFETY: FrameMeta and PyroPacket match the SDK C headers. The clock
+            // lives for the process and the operator pins the native publisher.
+            match unsafe { streaming_decode::updated(ml_frame_clock) } {
+                Ok(Some(api)) => api,
+                Ok(None) => LINKED,
+                Err(_) => {
+                    eprintln!("client.decode unavailable or incompatible, using bundled decoder");
+                    LINKED
+                }
+            }
+        });
+    }
+    &LINKED
+}
+
+enum DecoderHandle {
+    #[cfg(linux_pyrowave)]
+    Vulkan(std::rc::Rc<vulkan::Display>, Option<FrameMeta>),
+    Linked(NonNull<c_void>, &'static DecodeApi),
+    Package(Instance<VideoDecoder>),
+}
+
+struct Decoder {
+    handle: DecoderHandle,
+    hardware: bool,
+    profile: Profile,
+    mode: Mode,
+    policy: DecoderPolicy,
+    #[cfg(test)]
+    inject_failure: bool,
+}
+crate::plugins::builtin!(Decoder, "video-decoder", "Video decoder", "video-decode/1");
+
+impl Decoder {
+    fn selected(
+        factory: Option<Factory<VideoDecoder>>,
+        preference: &DecodePreference,
+        mode: Mode,
+        policy: DecoderPolicy,
+    ) -> Result<Self> {
+        let Some(factory) = factory else {
+            return Self::open(preference, mode, policy);
+        };
+        let profile = preference.profile();
+        let hardware = factory.hardware();
+        if matches!(preference, DecodePreference::Vaapi(_))
+            || (policy == DecoderPolicy::Hardware && !hardware)
+            || (policy == DecoderPolicy::Software && hardware)
+        {
+            return Err(format!(
+                "{} does not satisfy the requested decoder policy",
+                factory.id()
+            )
+            .into());
+        }
+        Ok(Self {
+            handle: DecoderHandle::Package(factory.decoder(mode, profile)?),
+            hardware,
+            profile,
+            mode,
+            policy,
+            #[cfg(test)]
+            inject_failure: false,
+        })
+    }
+
+    fn open(preference: &DecodePreference, mode: Mode, policy: DecoderPolicy) -> Result<Self> {
+        let profile = preference.profile();
+        let api = decoder_api(profile.0);
+        if policy == DecoderPolicy::Software && profile.0 & 0xf0000 != 0 {
+            return Err("PyroWave requires a Vulkan decoder; software was requested".into());
+        }
+        if (cfg!(windows) || (cfg!(linux_pyrowave) && profile.0 & 0xf0000 != 0))
+            && policy != DecoderPolicy::Software
+            && !matches!(preference, DecodePreference::Fallback(_))
+        {
+            if let Some(native) = NonNull::new(unsafe {
+                (api.open)(std::ptr::null(), 1, profile.0, mode.width, mode.height)
+            }) {
+                println!(
+                    "[decode] {} device opened; waiting for hardware output",
+                    if profile.0 & 0xf0000 != 0 {
+                        "PyroWave Vulkan"
+                    } else {
+                        "D3D11VA"
+                    }
+                );
+                return Ok(Self {
+                    handle: DecoderHandle::Linked(native, api),
+                    hardware: true,
+                    profile,
+                    mode,
+                    policy,
+                    #[cfg(test)]
+                    inject_failure: false,
+                });
+            }
+            if profile.0 & 0xf0000 != 0 {
+                return Err("PyroWave Vulkan decoder unavailable".into());
+            }
+            crate::incident::warn("video.decoder.open", "D3D11VA unavailable", "Native decoder open returned no context for the requested profile", "Checking software fallback policy");
+        }
+        if let DecodePreference::Vaapi(path) = preference {
+            let path = CString::new(path.as_os_str().as_encoded_bytes())?;
+            // SAFETY: the adapter consumes the terminated path while opening the
+            // device. It returns a new context owned by this thread.
+            if let Some(native) = NonNull::new(unsafe {
+                (api.open)(path.as_ptr(), 0, 1, mode.width, mode.height)
+            }) {
+                println!("[decode] VA-API device opened; waiting for hardware output");
+                return Ok(Self {
+                    handle: DecoderHandle::Linked(native, api),
+                    hardware: true,
+                    profile,
+                    mode,
+                    policy,
+                    #[cfg(test)]
+                    inject_failure: false,
+                });
+            }
+            crate::incident::warn("video.decoder.open", "VA-API unavailable", "Native decoder open returned no context for the requested device", "Checking software fallback policy");
+        }
+        if policy == DecoderPolicy::Hardware {
+            return Err("required hardware decoder could not open the selected profile".into());
+        }
+        // SAFETY: a NULL path selects a fresh software decoder owned by this thread.
+        NonNull::new(unsafe {
+            (api.open)(std::ptr::null(), 0, profile.0, mode.width, mode.height)
+        })
+        .map(|native| Self {
+            handle: DecoderHandle::Linked(native, api),
+            hardware: false,
+            profile,
+            mode,
+            policy,
+            #[cfg(test)]
+            inject_failure: false,
+        })
+        .ok_or_else(|| "FFmpeg H.264 software decoder failed to open".into())
+    }
+
+    fn frame(&self) -> Frame {
+        #[cfg(linux_pyrowave)]
+        if matches!(&self.handle, DecoderHandle::Vulkan(display, _) if display.direct()) {
+            return Frame(
+                Vec::new(),
+                FrameMeta::default(),
+                self.profile,
+                self.mode,
+                0,
+                None,
+            );
+        }
+        Frame(
+            vec![0; self.profile.size(self.mode)],
+            FrameMeta::default(),
+            self.profile,
+            self.mode,
+            0,
+            None,
+        )
+    }
+
+    fn surface_counts(&self) -> (u64, u64) {
+        let DecoderHandle::Linked(native, api) = self.handle else {
+            return (0, 0);
+        };
+        let mut acquired = 0;
+        let mut released = 0;
+        // SAFETY: this thread owns the valid decoder and both writable counters.
+        unsafe { (api.counts)(native.as_ptr(), &mut acquired, &mut released) };
+        (acquired, released)
+    }
+
+    fn reset(&mut self) {
+        // SAFETY: self owns the live decoder and has exclusive access.
+        match &mut self.handle {
+            DecoderHandle::Linked(native, api) => unsafe { (api.reset)(native.as_ptr()) },
+            DecoderHandle::Package(d) => d.reset(),
+            #[cfg(linux_pyrowave)]
+            DecoderHandle::Vulkan(_, pending) => *pending = None,
+        }
+    }
+
+    fn send(&mut self, unit: &AccessUnit) -> Result<()> {
+        let len = i32::try_from(unit.data.len())?;
+        let meta = FrameMeta {
+            // Tag 2 carries valid timing (bit 0) and full-range PyroWave (bit 1).
+            tags: [unit.sequence, unit.rtp, 1 | (u32::from(unit.full_range) << 1), unit.hdr.into()],
+            receive_us: unit.receive_us,
+            reassembled_us: unit.reassembled_us,
+            capture_host_us: unit.capture_host_us,
+            modeled_lead_us: unit.modeled_lead_us,
+            lost_packets: unit.pyro_packets.iter().filter(|p| p.flags & 1 != 0).count() as u32,
+            ..Default::default()
+        };
+        let (native, api) = match &mut self.handle {
+            DecoderHandle::Linked(native, api) => (native, *api),
+            #[cfg(linux_pyrowave)]
+            DecoderHandle::Vulkan(_, pending) => {
+                *pending = Some(meta);
+                return Ok(());
+            }
+            DecoderHandle::Package(d) => {
+                // Use the same monotonic domain as the linked packet adapter.
+                let meta = FrameMeta {
+                    decode_submit_us: unsafe { ml_frame_clock() },
+                    ..meta
+                };
+                return d.send(unit, &meta);
+            }
+        };
+        // SAFETY: native adapter copies exactly len bytes before returning.
+        let result = unsafe {
+            (api.send)(
+                native.as_ptr(),
+                unit.data.as_ptr(), len, &meta,
+            )
+        };
+        if result < 0 {
+            return Err(format!("decoder rejected access unit ({result})").into());
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, frame: &mut Frame, unit: &AccessUnit,
+               #[cfg(windows)] direct: Option<(&mut dyn Renderer, u64)>) -> Result<DecodeOutput> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.inject_failure) {
+            return Err("injected decoder-output failure".into());
+        }
+        let (native, api) = match &mut self.handle {
+            DecoderHandle::Linked(native, api) => (native, *api),
+            #[cfg(linux_pyrowave)]
+            DecoderHandle::Vulkan(display, pending) => {
+                let Some(meta) = pending.take() else { return Ok(DecodeOutput::Empty) };
+                frame.1 = meta;
+                frame.1.decode_submit_us = unsafe { ml_frame_clock() };
+                return display.decode(unit, &mut frame.0);
+            }
+            DecoderHandle::Package(d) => {
+                frame.1 = FrameMeta::default();
+                return Ok(if d.receive(&mut frame.0, &mut frame.1)? {
+                    DecodeOutput::Frame
+                } else {
+                    DecodeOutput::Empty
+                });
+            }
+        };
+        #[cfg(windows)]
+        let direct_result = direct.map_or(0, |(renderer, id)|
+            renderer.receive_pyro_planes(*native, id, &mut frame.1, unit));
+        #[cfg(not(windows))]
+        let direct_result = 0;
+        // Zero from the optional fast path means the decoder still owns the packet.
+        let result = if direct_result != 0 {
+            direct_result
+        } else {
+            // SAFETY: frame is an exclusive fixed-size buffer for one negotiated frame.
+            unsafe {
+                (api.receive)(
+                    native.as_ptr(),
+                    frame.0.as_mut_ptr(),
+                    frame.0.len() as i32,
+                    &mut frame.1,
+                    unit.pyro_packets.as_ptr(),
+                    unit.pyro_packets.len(),
+                    unit.critical_packets,
+                )
+            }
+        };
+        match result {
+            0 => Ok(DecodeOutput::Empty),
+            n if n == frame.0.len() as i32 => Ok(DecodeOutput::Frame),
+            _ => {
+                // SAFETY: optional provider-owned NUL-terminated buffer; read before
+                // the next decode or destruction, both exclusive to this thread.
+                let reason = unsafe {
+                    let ptr = (api.failure)(native.as_ptr());
+                    (!ptr.is_null()).then(|| std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned())
+                };
+                let reason = reason.filter(|s| !s.is_empty());
+                // M7_PYRO_SKIP_FRAME belongs only to this mapped PyroWave ABI;
+                // FFmpeg errors (including -2) retain their usual handling.
+                if result == -2 && self.profile.0 & 0xf0000 != 0 && !unit.pyro_packets.is_empty() {
+                    return Ok(DecodeOutput::Skipped(reason.unwrap_or_else(|| "PyroWave rejected the access unit".into())));
+                }
+                Err(format!("decoder could not output negotiated planar frame ({result}): {}", reason.as_deref().unwrap_or("native decoder supplied no further detail")).into())
+            }
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let DecoderHandle::Linked(native, api) = self.handle else {
+            return;
+        };
+        let hardware = self.hardware;
+        let counts = hardware.then(|| self.surface_counts());
+        // SAFETY: decoder was allocated by this adapter and has one owner.
+        unsafe { (api.close)(native.as_ptr()) };
+        if let Some((acquired, released)) = counts {
+            println!(
+                "[decode] hardware context closed; output frame leases acquired {acquired}, released {released}"
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub(crate) struct FrameMeta {
+    tags: [u32; 4],
+    receive_us: u64,
+    reassembled_us: u64,
+    decode_submit_us: u64,
+    lost_packets: u32,
+    modeled_lead_us: u32,
+    capture_host_us: u64,
+}
+impl FrameMeta {
+    /// m7_generated in frame_timing.h: made by a filter's extra or a redraw.
+    #[cfg(target_os = "linux")]
+    fn generated(&self) -> bool {
+        self.tags[..3] == [0; 3] && self.reassembled_us == 0 && self.decode_submit_us == 0
+    }
+}
+/// Pointer mapping through a lower and then an upper layer.
+fn stack(
+    below: Option<crate::desktop::provider::Viewport>,
+    above: Option<crate::desktop::provider::Viewport>,
+) -> Option<crate::desktop::provider::Viewport> {
+    match (below, above) {
+        (Some(a), Some(b)) => Some(a.then(b)),
+        (a, b) => b.or(a),
+    }
+}
+// Decode completion stays with the picture, even if another picture finishes
+// before this one is submitted. It is local state, not part of FrameMeta's ABI.
+struct Frame(
+    Vec<u8>,
+    FrameMeta,
+    Profile,
+    Mode,
+    u64,
+    Option<crate::desktop::provider::Viewport>,
+);
+
+// SDL requires GUI initialization on the main thread and may wait indefinitely
+// for an unresponsive display server. Only watch the pre-session interval.
+struct DisplayStartup {
+    ready: mpsc::Sender<()>,
+    watchdog: Option<JoinHandle<()>>,
+}
+
+impl DisplayStartup {
+    fn watch(signal: &Arc<AtomicBool>) -> Result<Self> {
+        let (ready, waiting) = mpsc::channel();
+        // Only the standalone backend owns its process. An embedded application
+        // handles display timeouts itself and must never be terminated here.
+        if !crate::CLI.load(Ordering::Relaxed) {
+            return Ok(Self { ready, watchdog: None });
+        }
+        let deadline = Instant::now() + DISPLAY_START_BUDGET;
+        let signal = Arc::clone(signal);
+        let watchdog = thread::Builder::new()
+            .name("display-startup".into())
+            .spawn(move || loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                match waiting.recv_timeout(remaining.min(Duration::from_millis(25))) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                let (status, diagnostic) = if signal.load(Ordering::Acquire) {
+                    (130, "interrupted while waiting for the local display. No session launched.")
+                } else if Instant::now() >= deadline {
+                    (1, "local display initialization timed out after 5 seconds. No session launched.")
+                } else {
+                    continue;
+                };
+                let _ = writeln!(std::io::stderr().lock(), "{}: {diagnostic}", crate::application().id);
+                std::process::exit(status);
+            })?;
+        Ok(Self {
+            ready,
+            watchdog: Some(watchdog),
+        })
+    }
+
+    fn complete(&mut self) {
+        if let Some(watchdog) = self.watchdog.take() {
+            let _ = self.ready.send(());
+            let _ = watchdog.join();
+        }
+    }
+}
+
+impl Drop for DisplayStartup {
+    fn drop(&mut self) {
+        self.complete();
+    }
+}
+
+// The four integers use Moonlight Qt's persisted units. None preserves the
+// native provider's automatic defaults for CLI users and fixtures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VrrSettings(pub [i32; 6]);
+
+impl VrrSettings {
+    // Both consumers use the launch profile's fifth field. Fixed playback
+    // and automatic CLI launches have no saved profile attached.
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub(crate) fn interval_tolerance_us(settings: Option<Self>) -> u32 {
+        match settings {
+            Some(Self([1, _, _, _, tolerance, _])) => tolerance as u32,
+            _ => 500,
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        if text == "0" { return Ok(Self([0; 6])); } // VRR off: no profile attached
+        let values = text
+            .split(',')
+            .map(str::parse)
+            .collect::<std::result::Result<Vec<i32>, _>>()?;
+        // Accept old launch commands but never apply the retired Absorb flag.
+        let values: [i32; 6] = match values.as_slice() {
+            [.., 0 | 1] if values.len() == 7 => values[..6].try_into()?,
+            v => v.try_into().map_err(|_| "expected six VRR settings")?,
+        };
+        // Only the Linux timed FIFO has a bounded ingress reserve beyond
+        // four source frames. Older providers retain their existing cap.
+        let max_buffer = if cfg!(target_os = "linux") { 6000 } else { 4000 };
+        let ranges = [
+            0..=1,
+            250..=max_buffer,
+            9000..=9999,
+            10..=300,
+            250..=2000,
+            0..=1,
+        ];
+        if !values
+            .iter()
+            .zip(ranges)
+            .all(|(value, range)| range.contains(value))
+            || values[4] % 250 != 0
+        {
+            return Err("VRR settings out of range".into());
+        }
+        Ok(Self(if values[0] == 0 { [0; 6] } else { values }))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn parses_vrr_launcher_settings() {
+    assert_eq!(VrrSettings::interval_tolerance_us(None), 500);
+    assert_eq!(VrrSettings::interval_tolerance_us(Some(VrrSettings::parse("0").unwrap())), 500);
+    for tolerance in (250..=2000).step_by(250) {
+        for smoothing in [0, 1] {
+            let profile = VrrSettings::parse(&format!("1,500,9900,60,{tolerance},{smoothing}")).unwrap();
+            assert_eq!(VrrSettings::interval_tolerance_us(Some(profile)), tolerance);
+        }
+    }
+    assert_eq!(VrrSettings::parse("0").unwrap().0, [0; 6]);
+    assert_eq!(VrrSettings::parse("0,4000,9995,300,2000,0").unwrap().0, [0; 6]);
+    assert_eq!(VrrSettings::parse("1,6000,9950,120,500,1").is_ok(), cfg!(target_os = "linux"));
+    assert!(VrrSettings::parse("1,6001,9950,120,500,1").is_err());
+    assert_eq!(
+        VrrSettings::parse("1,500,9900,60,500,1").unwrap().0,
+        [1, 500, 9900, 60, 500, 1]
+    );
+    assert_eq!(VrrSettings::parse("1,500,9900,60,500,0,1").unwrap().0,
+        [1, 500, 9900, 60, 500, 0]);
+    for invalid in [
+        "1,500,9900",
+        "2,500,9900,60,500,1,0",
+        "1,500,9900,60,501,1,0",
+    ] {
+        assert!(VrrSettings::parse(invalid).is_err());
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn check_pacing_provider(require_proposals: bool) -> Result<()> {
+    let pacing = pacing_plugin::select()?;
+    if require_proposals && !pacing.supports_proposals() {
+        return Err("packaged FSR repair requires a pacing provider with timing proposals".into());
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct OutputConfig {
+    #[cfg(linux_pyrowave)]
+    pub verify_rgb: bool,
+    pub providers: Providers,
+    #[cfg(target_os = "linux")]
+    pub repair_tolerance_us: Option<u32>,
+    pub layout: tsuki_sdk::timing_feed::StatsLayout,
+    #[cfg(target_os = "linux")]
+    pub timing_feed: bool,
+    pub hide_until_connected: bool,
+    pub mode: Mode,
+    pub vrr: Option<VrrSettings>,
+    pub ultra_low_latency: Ullm,
+    pub presentation: Option<Presentation>,
+    pub decoder: DecoderPolicy,
+}
+pub fn with_output<T>(
+    fixture: bool,
+    signal: &Arc<AtomicBool>,
+    preference: &DecodePreference,
+    mut config: OutputConfig,
+    run: impl FnOnce(&mut Playback<'_>) -> Result<T>,
+) -> Result<T> {
+    let providers = std::mem::take(&mut config.providers);
+    let OutputConfig {
+        mode,
+        vrr,
+        ultra_low_latency,
+        presentation,
+        decoder: policy,
+        ..
+    } = config;
+    if !cfg!(any(windows, target_os = "linux")) &&
+        (vrr.is_some() || presentation.is_some() || ultra_low_latency != Ullm::Off) {
+        return Err("presentation settings require Windows or Linux".into());
+    }
+    #[cfg(target_os = "linux")]
+    if ultra_low_latency == Ullm::CompositionControl ||
+        (ultra_low_latency == Ullm::Scheduled && !presentation.unwrap_or_default().vsync) {
+        return Err("Wayland Ultra Low Latency requires V-Sync".into());
+    }
+    let vrr_requested = vrr.is_some_and(|v| v.0[0] == 1);
+    ultra_low_latency.validate(presentation.unwrap_or_default().vsync, vrr_requested)?;
+    if providers.renderer.is_some() && (vrr_requested || ultra_low_latency != Ullm::Off) {
+        return Err(
+            "the selected renderer does not provide the DXGI VRR or Ultra Low Latency path".into(),
+        );
+    }
+    #[cfg(all(target_os = "linux", not(linux_pyrowave)))]
+    if preference.profile().0 >= 0x10000 && providers.decoder.is_none() {
+        return Err("This build needs a video-decode/1 provider or the Vulkan PyroWave decoder to play this profile.".into());
+    }
+    let mut startup = DisplayStartup::watch(signal)?;
+    let mut post = providers.post;
+    if !providers.filters.is_empty() {
+        post.push(Box::new(providers.filters.filter(mode, preference.profile())?));
+    }
+    #[cfg(linux_pyrowave)]
+    let vulkan = !fixture && preference.profile().0 >= 0x10000 && providers.renderer.is_none();
+    #[cfg(linux_pyrowave)]
+    if vulkan && config.verify_rgb {
+        return Err("The SDL RGB check is unavailable on direct PyroWave Vulkan output.".into());
+    }
+    #[cfg(linux_pyrowave)]
+    if vulkan && providers.decoder.is_none() && policy == DecoderPolicy::Software {
+        return Err("PyroWave requires a Vulkan decoder; software was requested".into());
+    }
+    #[cfg(linux_pyrowave)]
+    let filters = vulkan.then(|| vulkan::Filters::select(
+        providers.decoder.is_some(), &mut post, preference.profile(),
+    ));
+    #[cfg(target_os = "linux")]
+    let repair_tolerance = config.repair_tolerance_us
+        .unwrap_or_else(|| VrrSettings::interval_tolerance_us(vrr));
+    #[cfg(target_os = "linux")]
+    let pacing = wayland_pacing::Request {
+        presentation, vrr, ullm: ultra_low_latency == Ullm::Scheduled, plugin: providers.pacing,
+        loaded: Default::default(),
+    };
+    let run = move |playback: &mut Playback<'_>| {
+        // Join the watchdog before run can start the authenticated host session.
+        startup.complete();
+        #[cfg(target_os = "linux")]
+        playback.renderer.configure_stats(config.layout, config.timing_feed)?;
+        playback.post = post;
+        run(playback)
+    };
+    #[cfg(linux_pyrowave)]
+    if let Some(filters) = filters {
+        let profile = preference.profile();
+        let decoder = providers.decoder.map(|factory|
+            Decoder::selected(Some(factory), preference, mode, policy)
+        ).transpose()?;
+        let repair = providers.repair.map(|factory|
+            smoothing::Smoothing::vulkan(factory, mode, profile, repair_tolerance)
+        ).transpose()?;
+        let display = vulkan::Display::open(mode, profile, &pacing, repair.is_some(), &filters)?;
+        return display.playback(mode, profile, policy, decoder, &pacing, repair, providers.draws, providers.sources, run);
+    }
+    #[cfg(target_os = "linux")]
+    if providers.renderer.is_none() && (preference.profile().ten() || preference.profile().full()) {
+        return Err("Full chroma and 10-bit playback require live PyroWave Vulkan output or a compatible video-render/1 provider.".into());
+    }
+    if let Some(renderer) = providers.renderer {
+        return providers::with_renderer(
+            renderer,
+            providers.decoder,
+            fixture,
+            preference,
+            &config,
+            run,
+        );
+    }
+    if cfg!(windows) {
+        #[cfg(not(windows))]
+        return Err("DXGI requires Windows".into());
+        #[cfg(windows)]
+        {
+            // sdl2-compat defaults Windows to DPI-unaware. On a scaled display,
+            // DWM then rescales the whole viewer instead of showing the swapchain
+            // at physical pixels. Must precede SDL video initialization.
+            dxgi::prepare_window();
+            sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
+            let sdl = sdl2::init()?;
+            let video = sdl.video()?;
+            let presentation = presentation.unwrap_or_default();
+            let pacing = providers.pacing.as_ref().map(pacing_plugin::PacingPlugin::load).transpose().map_err(|e| {
+                crate::incident::warn("pacing.load", "Pacing plugin unavailable", e,
+                    "Using standard DXGI without adaptive or fixed frame pacing")
+            }).ok().flatten();
+            let window_mode = presentation.effective_window(ultra_low_latency == Ullm::CompositionControl ||
+                (pacing.is_some() && (vrr_requested || (ultra_low_latency == Ullm::Scheduled && presentation.vsync))));
+            println!("[display] requested {:?}, vsync {}, pacing {}; effective window {:?}",
+                presentation.window, presentation.vsync, pacing.is_some() && presentation.vsync && presentation.pacing, window_mode);
+            let mut builder = video.window(&format!("{} · DXGI", crate::application().name), mode.width, mode.height);
+            builder.allow_highdpi();
+            if config.hide_until_connected { builder.hidden(); }
+            match window_mode {
+                WindowMode::Windowed => builder.resizable(),
+                WindowMode::Borderless => builder.fullscreen_desktop(),
+                WindowMode::Fullscreen => builder.fullscreen(),
+            };
+            let window = builder.position_centered().build()?;
+            let renderer =
+                dxgi::Dxgi::open(&window, preference.profile(), pacing, vrr, mode, presentation, config.layout, ultra_low_latency, providers.repair,
+                    providers.draws, providers.sources)?;
+            let mut events = sdl.event_pump()?;
+            let mut decoder = Decoder::selected(providers.decoder, preference, mode, policy)?;
+            let mut playback = Playback::new(
+                window.clone(),
+                Box::new(renderer),
+                &mut events,
+                &mut decoder,
+            );
+            return run(&mut playback);
+        }
+    }
+    let mut output = Output::open(
+        fixture, preference, mode, policy, providers.decoder,
+        presentation.map_or(WindowMode::Windowed, |p| p.window),
+        #[cfg(target_os = "linux")]
+        pacing,
+        #[cfg(target_os = "linux")]
+        providers.repair.map(|factory| (factory, repair_tolerance)),
+        #[cfg(target_os = "linux")]
+        providers.draws,
+        #[cfg(target_os = "linux")]
+        providers.sources,
+    )?;
+    let driver = output.driver;
+    let renderer = output.canvas.info().name;
+    output.playback(|playback| {
+        println!("SDL window initialized ({driver}, {renderer} renderer)");
+        run(playback)
+    })
+}
+
+struct Output {
+    #[cfg(target_os = "linux")]
+    pacing: wayland_pacing::Request,
+    #[cfg(target_os = "linux")]
+    repair: Option<smoothing::Smoothing>,
+    // The context borrowed by drawing providers belongs to the canvas.
+    #[cfg(target_os = "linux")]
+    drawing: Option<drawing::GlDrawing>,
+    canvas: Canvas<Window>,
+    events: sdl2::EventPump,
+    decoder: Decoder,
+    driver: &'static str,
+    _sdl: sdl2::Sdl,
+}
+
+impl Output {
+    fn open(
+        fixture: bool,
+        preference: &DecodePreference,
+        mode: Mode,
+        policy: DecoderPolicy,
+        factory: Option<Factory<VideoDecoder>>,
+        window_mode: WindowMode,
+        #[cfg(target_os = "linux")]
+        pacing: wayland_pacing::Request,
+        #[cfg(target_os = "linux")]
+        smoothing: Option<(Factory<crate::plugins::native::VideoRepair>, u32)>,
+        #[cfg(target_os = "linux")]
+        draws: Factories<crate::plugins::native::VideoDraw>,
+        #[cfg(target_os = "linux")]
+        sources: Factories<crate::plugins::native::VideoSource>,
+    ) -> Result<Self> {
+        let decoder = Decoder::selected(factory, preference, mode, policy)?;
+        let sdl = sdl2::init()?;
+        let video = sdl.video()?;
+        let driver = video.current_video_driver();
+        if !fixture && !matches!(driver, "wayland" | "x11" | "windows") {
+            return Err("live stream requires a native desktop window".into());
+        }
+        let title = if fixture {
+            "Local fixture"
+        } else {
+            "Live video"
+        };
+        #[cfg(target_os = "linux")]
+        let require_gl = smoothing.is_some() || (pacing.requested()
+            && (driver == "wayland" || driver == "x11" && pacing.plugin.is_some()));
+        #[cfg(not(target_os = "linux"))]
+        let require_gl = false;
+        #[cfg(target_os = "linux")]
+        let draw = !draws.is_empty();
+        #[cfg(not(target_os = "linux"))]
+        let draw = false;
+        let create_canvas = |gl: bool| -> Result<Canvas<Window>> {
+            let mut builder = video.window(&format!("{} · {title}", crate::application().name), mode.width, mode.height);
+            builder.position_centered().resizable();
+            // Keep the display refresh rate even if the stream resolution differs.
+            if window_mode != WindowMode::Windowed {
+                builder.fullscreen_desktop();
+            }
+            if gl {
+                builder.opengl();
+                let index = sdl2::render::drivers().position(|d| d.name == "opengl")
+                    .ok_or("The SDL OpenGL driver is unavailable")?;
+                Ok(builder.build()?.into_canvas().index(index as u32).accelerated().build()?)
+            } else {
+                Ok(builder.build()?.into_canvas().software().build()?)
+            }
+        };
+        // Drawing is optional. Do not lose the stream when GL is unavailable,
+        // and do not silently change a required repair or pacing mode.
+        let mut canvas = match create_canvas(require_gl || draw) {
+            Err(error) if draw && !require_gl => {
+                crate::incident::warn("video.draw.load", "Draw plugins unavailable", error,
+                    "Continuing with the software renderer");
+                create_canvas(false)?
+            }
+            other => other?,
+        };
+        if let Some(refresh) = canvas.window()
+            .display_index()
+            .ok()
+            .and_then(|index| video.current_display_mode(index).ok())
+            .map(|m| m.refresh_rate)
+            && let Some(rate) = timing::protected_rate(refresh)
+        {
+            println!(
+                "[display] {refresh} Hz mode; Qt below-refresh recommendation {rate} fps; requested FPS headroom {}. SDL renderer: checking presentation support.",
+                timing::has_headroom(mode.fps, refresh)
+            );
+        }
+        canvas.set_draw_color(Color::BLACK);
+        canvas.clear();
+        canvas.present();
+        let events = sdl.event_pump()?;
+        // SAFETY: SDL2 is initialized and this process owns its one renderer.
+        unsafe {
+            sdl2::sys::SDL_SetYUVConversionMode(
+                sdl2::sys::SDL_YUV_CONVERSION_MODE::SDL_YUV_CONVERSION_BT709,
+            )
+        };
+        Ok(Self {
+            #[cfg(target_os = "linux")]
+            pacing,
+            #[cfg(target_os = "linux")]
+            repair: smoothing.map(|(factory, tolerance)| {
+                smoothing::Smoothing::open(factory, &canvas, mode, preference.profile(), tolerance)
+            }).transpose()?,
+            #[cfg(target_os = "linux")]
+            drawing: drawing::GlDrawing::open(&canvas, draws, sources, mode, preference.profile())
+                .unwrap_or_else(|error| {
+                    crate::incident::warn("video.draw.load", "Draw plugins unavailable", error,
+                        "Continuing with the plain picture");
+                    None
+                }),
+            canvas,
+            events,
+            decoder,
+            driver,
+            _sdl: sdl,
+        })
+    }
+
+    fn playback<T>(&mut self, run: impl FnOnce(&mut Playback<'_>) -> Result<T>) -> Result<T> {
+        let creator = self.canvas.texture_creator();
+        let texture = creator.create_texture_streaming(
+            PixelFormatEnum::IYUV,
+            self.decoder.mode.width,
+            self.decoder.mode.height,
+        )?;
+        let window = self.canvas.window().clone();
+        #[cfg(target_os = "linux")]
+        let (feedback, scheduled, adaptive) = self.pacing.open(&mut self.canvas, self.decoder.mode)?;
+        let renderer = Box::new(SdlRenderer {
+            #[cfg(target_os = "linux")]
+            scheduled,
+            #[cfg(target_os = "linux")]
+            adaptive,
+            #[cfg(target_os = "linux")]
+            hud: sdl_hud::Hud::new(self.decoder.mode, self.decoder.profile, self.pacing.vrr),
+            #[cfg(target_os = "linux")]
+            repair: self.repair.as_mut(),
+            #[cfg(target_os = "linux")]
+            drawing: self.drawing.take(),
+            overlay: Default::default(),
+            canvas: &mut self.canvas,
+            texture,
+            #[cfg(target_os = "linux")]
+            feedback,
+            #[cfg(not(target_os = "linux"))]
+            feedback: None,
+            #[cfg(target_os = "linux")]
+            auto_feedback: false,
+        });
+        run(&mut Playback::new(
+            window,
+            renderer,
+            &mut self.events,
+            &mut self.decoder,
+        ))
+    }
+}
+impl<'a> Playback<'a> {
+    fn new(
+        window: Window,
+        renderer: Box<dyn Renderer + 'a>,
+        events: &'a mut sdl2::EventPump,
+        decoder: &'a mut Decoder,
+    ) -> Self {
+        let frame = decoder.frame();
+        Self {
+            renderer,
+            window,
+            capture: None,
+            show_stats: false,
+            focused: true,
+            post: Vec::new(),
+            events,
+            decoder,
+            trace: None,
+            feed: None,
+            frames: vec![frame],
+            deferred: None,
+            spare: None,
+            redraw: None,
+            additional_ids: 0,
+            layer_inputs: VecDeque::new(),
+            remapped: false,
+            overlap_input: false,
+            stats: Stats::default(),
+            last_pyro_skip_warning: None,
+            created: Instant::now(),
+            generation: None,
+            oracle: None,
+            digest: None,
+            processed_digest: None,
+            hardware_verified: false,
+            recovering: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Stats {
+    pub units: u64,
+    pub decoded: u64,
+    pyro_skipped: u64,
+    superseded: u64,
+    pub presented: u64,
+    pub changes: u64,
+    measure_motion: bool,
+    last_hash: Option<u64>,
+}
+
+// Keep one real picture. A later decode cancels all outstanding proposals.
+const MAX_PROPOSALS: usize = 4;
+struct Spare {
+    start: Instant,
+    source: Frame,
+    id: u64,
+    interval: u32,
+    offsets: [u32; MAX_PROPOSALS],
+    count: usize,
+    index: usize,
+}
+impl Spare {
+    fn at(&self, index: usize) -> Instant {
+        let us = if index == self.count { self.interval } else { self.offsets[index] };
+        self.start + Duration::from_micros(us.into())
+    }
+}
+
+pub struct Playback<'a> {
+    window: Window,
+    capture: Option<crate::desktop::Capture>,
+    pub show_stats: bool,
+    pub focused: bool,
+    renderer: Box<dyn Renderer + 'a>,
+    post: Vec<Box<dyn PostProcess>>,
+    events: &'a mut sdl2::EventPump,
+    decoder: &'a mut Decoder,
+    // The handoff gate can hold one original while the decoder uses another.
+    frames: Vec<Frame>,
+    deferred: Option<(u64, Frame)>,
+    // One spare planar slot, reclaimed immediately if a real frame arrives.
+    spare: Option<Spare>,
+    // Input of the first layer that can request a repaint, one per picture
+    // still waiting to be presented. Everything above it runs again.
+    layer_inputs: VecDeque<(u64, Frame)>,
+    redraw: Option<(Instant, u64, Frame)>,
+    // A layer has moved the picture, so pointer input needs its mapping.
+    remapped: bool,
+    additional_ids: u64,
+    overlap_input: bool,
+    trace: Option<crate::diagnostics::Trace>,
+    pub feed: Option<crate::diagnostics::feed::Feed>,
+    pub stats: Stats,
+    last_pyro_skip_warning: Option<Instant>,
+    created: Instant,
+    generation: Option<u64>,
+    pub oracle: Option<Oracle>,
+    digest: Option<openssl::sha::Sha256>,
+    processed_digest: Option<openssl::sha::Sha256>,
+    hardware_verified: bool,
+    recovering: bool,
+}
+
+struct ObservePresentation<'a> {
+    stats: &'a mut Stats,
+    created: Instant,
+}
+
+impl PresentHook<Frame, Box<dyn std::error::Error + Send + Sync>> for ObservePresentation<'_> {
+    fn submit(
+        &mut self,
+        frame: Frame,
+        next: impl FnOnce(Frame) -> Result<Submission>,
+    ) -> Result<Submission> {
+        let value = self.stats.measure_motion.then(|| {
+            let mut hash = DefaultHasher::new();
+            frame.0[..frame.3.pixels()].hash(&mut hash);
+            hash.finish()
+        });
+        let outcome = next(frame)?;
+        if outcome == Submission::Accepted {
+            self.stats.presented += 1;
+            if self.stats.presented == 1 {
+                println!(
+                    "first renderer submit returned at {} ms (no display timestamp)",
+                    self.created.elapsed().as_millis()
+                );
+            }
+            if self.stats.last_hash.is_some() && self.stats.last_hash != value {
+                self.stats.changes += 1;
+                if self.stats.changes == 1 {
+                    println!(
+                        "first submitted frame with changed luma at {} ms",
+                        self.created.elapsed().as_millis()
+                    );
+                }
+            }
+            self.stats.last_hash = value;
+        }
+        Ok(outcome)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DecodeProgress {
+    Normal,
+    NeedIdr,
+}
+
+impl Playback<'_> {
+    pub fn enable_wayland_feedback(&mut self) {
+        self.renderer.enable_feedback();
+    }
+    pub fn start_trace(&mut self, dir: &Path, description: String) {
+        match crate::diagnostics::Trace::start(dir, description) {
+            Ok(t) => {
+                #[cfg(linux_pyrowave)]
+                self.renderer.start_trace(&t.directory);
+                self.trace = Some(t);
+            }
+            Err(e) => {
+                crate::incident::warn("trace.open", "Timing capture did not start", e, "Streaming continues without timing capture")
+            }
+        }
+    }
+    pub fn start_overlay(&mut self) {
+        self.renderer.toggle_overlay();
+        println!("[overlay] frame timing graph enabled (F3 toggles)");
+    }
+    pub fn hardware_decoder(&self) -> bool { self.decoder.hardware }
+    pub fn composition_active(&self) -> bool { self.renderer.composition_active() }
+    pub fn vrr_active(&self) -> bool { self.renderer.vrr_active() }
+    pub fn queue_horizon_us(&self) -> u64 { self.renderer.queue_horizon_us() }
+    pub fn ullm_rate_limit_hz(&self) -> Option<i32> { self.renderer.ullm_rate_limit_hz() }
+    pub fn reveal(&mut self) { self.window.show(); self.window.raise(); }
+
+    pub fn capture(
+        &mut self,
+        link: crate::desktop::Link,
+        p: crate::desktop::Intent,
+        factories: Factories<Desktop>,
+    ) -> Result<()> {
+        let mappers = factories.desktop()?;
+        self.capture = Some(crate::desktop::Capture::new(
+            link,
+            self.window.clone(),
+            p,
+            mappers,
+        ));
+        Ok(())
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn pad_buttons(&self) -> u32 {
+        self.capture.as_ref().map_or(0, |c| c.pad_buttons)
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn input_focused(&self) -> bool { self.window.has_input_focus() }
+    pub fn quit_requested(&mut self, signal: &AtomicBool) -> bool {
+        if signal.load(Ordering::Acquire) {
+            return true;
+        }
+        if let Some(c) = &mut self.capture {
+            c.sync();
+            let actions = c.take_actions();
+            if actions & 1 != 0 {
+                self.show_stats = !self.show_stats
+            }
+            if actions & 2 != 0 {
+                self.renderer.toggle_overlay()
+            }
+            if actions & 4 != 0 {
+                return true;
+            }
+        }
+        let quit = self.events.poll_iter().any(|event| {
+            let handled = self.capture.as_mut().is_some_and(|c| c.event(&event));
+            if let Event::Window { win_event, .. } = event {
+                match win_event {
+                    WindowEvent::FocusGained => self.focused = true,
+                    WindowEvent::FocusLost => self.focused = false,
+                    _ => (),
+                }
+            }
+            if matches!(
+                event,
+                Event::Window {
+                    win_event: WindowEvent::Resized(..)
+                        | WindowEvent::SizeChanged(..)
+                        | WindowEvent::Hidden
+                        | WindowEvent::Minimized
+                        | WindowEvent::Restored,
+                    ..
+                }
+            ) {
+                // SAFETY: this thread exclusively owns the live tracker.
+                self.renderer.suspend_feedback();
+            }
+            #[cfg(windows)]
+            if matches!(event, Event::AppDidEnterForeground { .. } | Event::Window { win_event: WindowEvent::Restored, .. }) {
+                // Safe when disconnected: the bridge guards the common-c session lifetime.
+                unsafe { ml_capture_clock_reset() };
+            }
+            if handled {
+                return false;
+            }
+            if let Event::KeyDown {
+                keycode: Some(key),
+                keymod,
+                repeat: false,
+                ..
+            } = event
+            {
+                let chord = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+                    && keymod.intersects(Mod::LALTMOD | Mod::RALTMOD)
+                    && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+                if chord {
+                    match key {
+                        Keycode::Q => return true,
+                        Keycode::E => {
+                            println!("ui-disconnect-and-exit");
+                            return true;
+                        }
+                        Keycode::S => self.show_stats = !self.show_stats,
+                        Keycode::F => self.renderer.toggle_overlay(),
+                        _ => (),
+                    }
+                }
+            }
+            if matches!(
+                event,
+                Event::KeyDown {
+                    keycode: Some(Keycode::F3),
+                    repeat: false,
+                    ..
+                }
+            ) {
+                self.renderer.toggle_overlay();
+            }
+            matches!(
+                event,
+                Event::Quit { .. }
+                    | Event::Window {
+                        win_event: WindowEvent::Close,
+                        ..
+                    }
+                    | Event::KeyDown {
+                        keycode: Some(Keycode::Escape),
+                        ..
+                    }
+            )
+        });
+        self.renderer.poll_feedback();
+        if let Some(trace) = &mut self.trace {
+            trace.resolve(|id, sample| self.renderer.resolve_trace(id, sample));
+        }
+        if let Some(feed) = &mut self.feed { feed.poll(|| self.renderer.timing_snapshot()); }
+        quit
+    }
+
+    // Only the live loop guarantees service_handoff after event and pad
+    // polling and before the next queue pop. Let the GPU decode and draw
+    // during that work, keeping presentation behind the feedback gate.
+    pub fn enable_input_overlap(&mut self) {
+        self.overlap_input = self.renderer.overlap_input_with_decode();
+    }
+
+    pub fn process(&mut self, generation: u64, unit: AccessUnit) -> Result<DecodeProgress> {
+        self.stats.units += 1;
+        if self.stats.units == 1 {
+            println!(
+                "first video access unit at {} ms (sequence {}, RTP {}, source {} us, local handoff age {} ms)",
+                self.created.elapsed().as_millis(),
+                unit.sequence,
+                unit.rtp,
+                unit.source_us,
+                unit.arrived.elapsed().as_millis()
+            );
+        }
+        let may_retry_initial_idr = unit.idr && !self.hardware_verified;
+        let progress = self.decode_unit(generation, &unit)?;
+        if progress == DecodeProgress::NeedIdr && may_retry_initial_idr {
+            // No VA-API output was accepted. This complete IDR is safe to
+            // submit once to the fresh software decoder.
+            self.generation = None;
+            return self.decode_unit(generation, &unit);
+        }
+        Ok(progress)
+    }
+
+    fn decode_unit(&mut self, generation: u64, unit: &AccessUnit) -> Result<DecodeProgress> {
+        if self.overlap_input && self.deferred.is_some() {
+            return Err("unserviced Vulkan decode before the next picture".into());
+        }
+        if self.generation != Some(generation) {
+            self.discard_deferred();
+            self.discard_spare();
+            if let Some(c) = &mut self.capture {
+                c.viewport(Default::default());
+            }
+            self.remapped = false;
+            self.redraw = None;
+            self.layer_inputs.clear();
+            self.renderer.reset_timing();
+            self.decoder.reset();
+            self.generation = Some(generation);
+        }
+        if self.renderer.before_decode(unit)? {
+            crate::session::wire::skipped();
+            self.stats.superseded += 1;
+            return Ok(DecodeProgress::Normal);
+        }
+        if let Err(error) = self
+            .decoder
+            .send(unit)
+        {
+            crate::session::wire::decode_error();
+            return self.decoder_error(error);
+        }
+        for _ in 0..16 {
+            let mut frame = self.frames.pop().unwrap_or_else(|| self.decoder.frame());
+            frame.5 = None; // recycled storage still has the last picture's mapping
+            // A deferred frame can still own the D3D input planes. Never map
+            // over it or bypass a CPU pixel consumer. Frame IDs are assigned
+            // only on successful decode, including across decoder resets.
+            #[cfg(windows)]
+            let direct = (frame.2.0 & 0xc0000 != 0 && self.deferred.is_none()
+                && self.post.is_empty() && self.digest.is_none() && self.processed_digest.is_none()
+                && self.oracle.is_none() && !self.stats.measure_motion)
+                .then_some((&mut *self.renderer as &mut dyn Renderer, self.stats.decoded + 1));
+            match self.decoder.receive(&mut frame, unit, #[cfg(windows)] direct) {
+                Ok(DecodeOutput::Frame) => {
+                    frame.4 = self.renderer.decoder_output(&frame.1);
+                }
+                Ok(DecodeOutput::Empty) => {
+                    self.frames.push(frame);
+                    return Ok(DecodeProgress::Normal);
+                }
+                Ok(DecodeOutput::Skipped(reason)) => {
+                    self.frames.push(frame);
+                    self.stats.pyro_skipped += 1;
+                    if self.last_pyro_skip_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
+                        self.last_pyro_skip_warning = Some(Instant::now());
+                        crate::incident::warn(
+                            "video.pyrowave.frame",
+                            &format!("Discarded PyroWave frame {} ({} skipped this stream)", unit.sequence, self.stats.pyro_skipped),
+                            reason,
+                            "Continuing with the next independent frame",
+                        );
+                    }
+                    return Ok(DecodeProgress::Normal);
+                }
+                Err(error) => {
+                    self.frames.push(frame);
+                    crate::session::wire::decode_error();
+                    return self.decoder_error(error);
+                }
+            }
+            if self.decoder.hardware && !self.hardware_verified {
+                self.hardware_verified = true;
+                if frame.0.is_empty() {
+                    println!("[decode] GPU-resident PyroWave {}x{} {} {} HDR active={}",
+                        frame.3.width, frame.3.height, if frame.2.full() { "4:4:4" } else { "4:2:0" },
+                        if frame.2.ten() { "R16" } else { "R8" }, frame.1.tags[3]);
+                } else {
+                    println!("[decode] hardware frame verified and downloaded at negotiated depth/chroma");
+                }
+            }
+            if let Some(digest) = self.digest.as_mut() {
+                digest.update(&frame.0);
+            }
+            crate::session::wire::decoded(
+                frame.1.tags[0],
+                frame.1.tags[1],
+                frame.1.decode_submit_us,
+            );
+            self.stats.decoded += 1;
+            if self.stats.decoded == 1 {
+                println!(
+                    "first decoded planar frame at {} ms",
+                    self.created.elapsed().as_millis()
+                );
+            }
+            self.filter(self.stats.decoded, &mut frame)?;
+            if let Some(digest) = self.processed_digest.as_mut() {
+                digest.update(&frame.0);
+            }
+            self.discard_spare();
+            self.offer_decoded(self.stats.decoded, frame)?;
+        }
+        Err("decoder exceeded the output budget for one access unit".into())
+    }
+
+    fn filter(&mut self, id: u64, frame: &mut Frame) -> Result<()> {
+        let first = self.post.iter().position(|layer| layer.can_redraw());
+        for (i, layer) in self.post.iter_mut().enumerate() {
+            if first == Some(i) && !frame.0.is_empty() {
+                // A pending handoff can still present the previous picture.
+                // Save each repaint's input under its own decode ID.
+                self.layer_inputs.push_back((id,
+                    Frame(frame.0.clone(), frame.1, frame.2, frame.3, 0, frame.5)));
+            }
+            layer.apply(frame)?;
+        }
+        Ok(())
+    }
+
+    fn offer_decoded(&mut self, id: u64, frame: Frame) -> Result<()> {
+        if self.overlap_input {
+            // Direct Vulkan emits one frame per independent access unit.
+            // Never let another decode reuse its slot before presentation.
+            debug_assert!(self.deferred.is_none());
+            self.renderer.prepare_handoff(&frame, id, self.show_stats)?;
+            self.deferred = Some((id, frame));
+            return Ok(());
+        }
+        let mut ready = self.renderer.handoff_ready()?;
+        // A flip can arrive during decode. At refresh-rate input, serving a
+        // full frame of backlog first can keep us one picture behind forever.
+        // Preserve cadence for closely spaced completions after a short stall.
+        if ready && let Some((_, held)) = &self.deferred
+            && held.4 != 0 && frame.3.fps > 0
+            && frame.4.saturating_sub(held.4) >= 1_000_000 / frame.3.fps as u64
+        {
+            self.discard_deferred();
+        }
+        if ready && let Some((held_id, held)) = self.deferred.take() {
+            self.present_frame(held_id, held)?;
+            // Presenting the held picture can close admission again. Never
+            // enqueue the newcomer using the same confirmation.
+            ready = self.renderer.handoff_ready()?;
+        }
+        if ready {
+            self.present_frame(id, frame)
+        } else {
+            self.discard_deferred();
+            self.deferred = Some((id, frame));
+            Ok(())
+        }
+    }
+
+    fn present_frame(&mut self, frame_id: u64, frame: Frame) -> Result<()> {
+        let layer_input = self.layer_inputs.front().is_some_and(|(id, _)| *id == frame_id)
+            .then(|| self.layer_inputs.pop_front().unwrap().1);
+        let frame_id = frame_id + self.additional_ids;
+        // A skipped real submission still consumes its ID.
+        if let Some((_, id, _)) = &mut self.redraw { *id = frame_id; }
+        let viewport = frame.5;
+        let (decoded, submitted) = (self.stats.decoded, self.stats.presented);
+        self.raise_panel();
+        let present = |mut frame: Frame| {
+            if !self.renderer.native_stats(self.show_stats) && self.show_stats {
+                hud::draw(&mut frame, decoded, submitted, self.created.elapsed());
+            }
+            let result = self.renderer.submit(&frame, frame_id, self.oracle.as_mut());
+            crate::session::wire::submitted(
+                frame_id,
+                frame.1.tags,
+                matches!(result, Ok(Submission::Accepted)),
+            );
+            if let Some(trace) = self.trace.as_mut()
+                && let Some(sample) = self.renderer.observation()
+            {
+                trace.observe(
+                    frame_id,
+                    frame.1.tags,
+                    match result {
+                        Ok(Submission::Accepted) => 0,
+                        Ok(Submission::Skipped) => 1,
+                        Err(_) => -1,
+                    },
+                    sample,
+                );
+                trace.resolve(|id, sample| self.renderer.resolve_trace(id, sample));
+            }
+            self.frames.push(frame);
+            result
+        };
+        let outcome = with_present_hook(
+            present,
+            ObservePresentation {
+                stats: &mut self.stats,
+                created: self.created,
+            },
+        )(frame)?;
+        // Vulkan may lend its tracker to a worker during event polling.
+        // The tracker has been returned here and the accepted frame recorded.
+        #[cfg(target_os = "linux")]
+        if let Some(feed) = &mut self.feed { feed.poll(|| self.renderer.timing_snapshot()); }
+        let accepted = outcome == Submission::Accepted;
+        let accepted_at = (accepted && !self.post.is_empty()).then(Instant::now);
+        for layer in &mut self.post {
+            layer.submitted(false, accepted);
+        }
+        if accepted {
+            if let Some(base) = layer_input {
+                self.redraw = Some((Instant::now(), frame_id, base));
+            }
+            self.map_input(viewport);
+            if let Some(start) = accepted_at
+                && let Some(layer) = self.post.last_mut()
+                && let Some(frame) = self.frames.last()
+                && !frame.0.is_empty()
+            {
+                let interval = 1_000_000 / frame.3.fps.max(1) as u32;
+                let mut offsets = [0; MAX_PROPOSALS];
+                let count = layer.schedule(&frame.1, interval, &mut offsets)?;
+                if count > 0 {
+                    self.spare = Some(Spare {
+                        start, source: self.frames.pop().unwrap(), id: frame_id,
+                        interval, offsets, count, index: 0,
+                    });
+                }
+            }
+            // Only the renderer's plugins repaint. The finished picture is
+            // already here, so keep that instead of copying every input.
+            if self.renderer.can_redraw() && !self.post.iter().any(|layer| layer.can_redraw()) {
+                let next = if self.spare.is_none() { self.frames.pop() } else { None };
+                let old = std::mem::replace(&mut self.redraw,
+                    next.map(|frame| (Instant::now(), frame_id, frame)));
+                self.frames.extend(old.map(|(_, _, frame)| frame));
+            }
+        }
+        if self.recovering && outcome == Submission::Accepted {
+            self.recovering = false;
+            println!("[decode] software presentation resumed after fresh IDR");
+        }
+        Ok(())
+    }
+
+    fn raise_panel(&mut self) {
+        if let Some(panel) = self.capture.as_mut().and_then(|c| c.clicked.take()) {
+            self.renderer.raise(panel);
+        }
+    }
+
+    /// Clicks go by what is on the display now.
+    fn map_input(&mut self, filtered: Option<crate::desktop::provider::Viewport>) {
+        let viewport = stack(filtered, self.renderer.viewport());
+        // Go back to the plain mapping once nothing moves the picture.
+        if let Some(c) = &mut self.capture && (viewport.is_some() || self.remapped) {
+            c.viewport(viewport.unwrap_or_default());
+        }
+        self.remapped = viewport.is_some();
+        if let Some(c) = &mut self.capture {
+            c.panels(self.renderer.panels());
+        }
+    }
+
+    fn discard_deferred(&mut self) {
+        if let Some((id, frame)) = self.deferred.take() {
+            self.layer_inputs.retain(|(saved, _)| *saved != id);
+            if let Some(sample) = self.renderer.local_skip(&frame)
+                && let Some(trace) = self.trace.as_mut() {
+                trace.observe(id, frame.1.tags, 1, sample);
+            }
+            self.frames.push(frame);
+        }
+    }
+
+    pub fn service_handoff(&mut self) -> Result<()> {
+        if self.deferred.is_some() && self.renderer.handoff_ready()? {
+            let (id, frame) = self.deferred.take().unwrap();
+            self.present_frame(id, frame)?;
+        }
+        Ok(())
+    }
+
+    pub fn packet_header(&self) -> Option<u64> { self.renderer.packet_header() }
+    pub fn idle_timeout(&self, limit: Duration) -> Duration {
+        let limit = self.spare.as_ref().map_or(limit, |s| {
+            limit.min(s.at(s.index).saturating_duration_since(Instant::now()))
+        });
+        self.renderer.idle_timeout(limit)
+    }
+    pub(crate) fn discard_spare(&mut self) {
+        if let Some(s) = self.spare.take() {
+            self.frames.push(s.source);
+        }
+    }
+    pub fn on_idle(&mut self) -> Result<()> {
+        if let Some(s) = self.spare.as_mut()
+            && Instant::now() >= s.at(s.index)
+        {
+            let index = s.index;
+            s.index += 1;
+            let deadline = s.at(s.index);
+            if self.deferred.is_none() && Instant::now() < deadline
+                && self.renderer.handoff_ready()?
+                && let Some(layer) = self.post.last_mut()
+            {
+                // Never feed an earlier synthetic result into a later slot.
+                // Reuse the original allocation on the last (usually only) slot.
+                let base = &mut s.source;
+                let mut copy;
+                let frame = if s.index == s.count {
+                    base
+                } else {
+                    copy = Frame(base.0.clone(), base.1, base.2, base.3, 0, base.5);
+                    &mut copy
+                };
+                if layer.extra(frame, unsafe { ml_frame_clock() }, index as u32)? {
+                    frame.1 = FrameMeta::default();
+                    frame.4 = 0;
+                    let accepted = if Instant::now() < deadline && self.renderer.handoff_ready()? {
+                        self.additional_ids += 1;
+                        s.id += 1;
+                        self.renderer.submit(frame, s.id, None)? == Submission::Accepted
+                    } else {
+                        false
+                    };
+                    layer.submitted(true, accepted);
+                }
+            }
+            if s.index == s.count {
+                self.discard_spare();
+            }
+        }
+        self.raise_panel();
+        if self.deferred.is_none()
+            && let Some((last, id, base)) = self.redraw.as_mut()
+            && last.elapsed() >= Duration::from_millis(16)
+            && self.renderer.handoff_ready()?
+        {
+            *last = Instant::now();
+            // Ask every layer. Each may be running an animation of its own.
+            let now = unsafe { ml_frame_clock() };
+            let first = self.post.iter().position(|layer| layer.can_redraw());
+            let start = first.unwrap_or(self.post.len());
+            let layers = &mut self.post[start..];
+            let mut wanted = self.renderer.redraw(now)?;
+            for layer in layers.iter_mut() {
+                wanted |= layer.redraw(now)?;
+            }
+            if wanted {
+                self.additional_ids += 1;
+                *id += 1;
+                let (accepted, viewport) = if first.is_some() {
+                    let mut frame = Frame(base.0.clone(), base.1, base.2, base.3, 0, base.5);
+                    for layer in layers.iter_mut() {
+                        layer.apply(&mut frame)?;
+                    }
+                    frame.1 = FrameMeta::default();
+                    let outcome = self.renderer.submit(&frame, *id, None)?;
+                    for layer in layers.iter_mut() {
+                        layer.submitted(true, outcome == Submission::Accepted);
+                    }
+                    (outcome == Submission::Accepted, frame.5)
+                } else {
+                    // Already filtered. Its own metadata no longer applies.
+                    (base.1, base.4) = Default::default();
+                    (self.renderer.submit(base, *id, None)? == Submission::Accepted, base.5)
+                };
+                if accepted {
+                    self.map_input(viewport);
+                }
+            }
+        }
+        self.renderer.on_idle()
+    }
+    pub fn awaiting_handoff(&self) -> bool { self.deferred.is_some() }
+    pub fn wait_for_handoff(&self) { self.renderer.wait_for_handoff(); }
+
+    fn decoder_error(
+        &mut self,
+        error: Box<dyn std::error::Error + Send + Sync>,
+    ) -> Result<DecodeProgress> {
+        if matches!(self.decoder.handle, DecoderHandle::Package(_))
+            || self.decoder.policy == DecoderPolicy::Hardware
+            || !self.decoder.hardware
+            || self.decoder.profile.0 & 0xf0000 != 0
+        {
+            return Err(error);
+        }
+        crate::incident::warn("video.decoder.recover", "Hardware decode failed", error, "Dropping hardware reference state and attempting software recovery at an IDR");
+        *self.decoder = Decoder::open(
+            &DecodePreference::Fallback(self.decoder.profile),
+            self.decoder.mode,
+            self.decoder.policy,
+        )?;
+        self.recovering = true;
+        Ok(DecodeProgress::NeedIdr)
+    }
+
+    #[cfg(test)]
+    pub fn inject_vaapi_output_failure(&mut self) -> Result<()> {
+        let (acquired, released) = self.decoder.surface_counts();
+        if matches!(self.decoder.handle, DecoderHandle::Package(_))
+            || self.decoder.policy == DecoderPolicy::Hardware
+            || !self.decoder.hardware
+            || !self.hardware_verified
+            || acquired < 5
+            || acquired != released
+        {
+            return Err(
+                "test could not confirm five real hardware presentations before injection".into(),
+            );
+        }
+        self.decoder.inject_failure = true;
+        Ok(())
+    }
+
+    pub fn recovering(&self) -> bool {
+        self.recovering
+    }
+
+    pub fn report(&self) {
+        println!(
+            "video totals: access units {}, decoded {}, submitted {}",
+            self.stats.units, self.stats.decoded, self.stats.presented
+        );
+        if self.stats.measure_motion { println!("submitted luma changes: {}", self.stats.changes); }
+        if self.stats.pyro_skipped != 0 {
+            println!("[decode] PyroWave frames skipped: {}", self.stats.pyro_skipped);
+        }
+        if self.stats.superseded != 0 {
+            println!("[judder] Late originals replaced: {}", self.stats.superseded);
+        }
+    }
+}
+
+// A closed, one-second GOP; SPS/PPS and IDR recur on every loop. Timestamps
+// continue across loops exactly as they do on a single live stream.
+const DEMO: &[u8] = include_bytes!("../assets/demo-4k60.h264au");
+pub fn demo(signal: &Arc<AtomicBool>, mut config: OutputConfig, check_backbuffer: bool, stats: bool, graph: bool, rate_sweep: bool, trace_dir: Option<&Path>, feed: Option<crate::diagnostics::feed::Feed>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    { config.timing_feed = feed.is_some(); }
+    config.providers = Providers::select(&mut Default::default(), None)?;
+    if config.providers.renderer.is_some() && (check_backbuffer || rate_sweep) {
+        return Err("the presentation test requires the linked DXGI renderer".into());
+    }
+    config.mode = if rate_sweep { Mode { width:1280,height:720,fps:120 } } else { Mode { width:3840,height:2160,fps:60 } };
+    let description = trace_dir.map(|dir| (dir, format!("Local demo: {:?}, presentation {:?}, VRR {:?}, mode {:?}",
+        config.mode,config.presentation,config.vrr,config.ultra_low_latency)));
+    with_output(true, signal, &DecodePreference::Explicit(Profile::H264), config, |playback| {
+        if let Some((dir, description)) = description { playback.start_trace(dir, description); }
+        let start = Instant::now();
+        playback.stats.measure_motion = true;
+        playback.show_stats = stats;
+        if graph { playback.start_overlay(); }
+        playback.feed = feed;
+        if rate_sweep { return sweep::run(playback,signal); }
+        let mut input = DEMO;
+        let mut sequence = 0;
+        while start.elapsed() < Duration::from_secs(10) {
+            if playback.quit_requested(signal) { return Ok(()); }
+            playback.service_handoff()?;
+            if input.is_empty() { input = DEMO; }
+            let unit = read_fixture_unit(&mut input, sequence)?.ok_or("empty demo clip")?;
+            if check_backbuffer && matches!(sequence, 0 | 29 | 59) {
+                playback.renderer.check_next_upload();
+            }
+            playback.process(0, unit)?;
+            sequence += 1;
+            let next = Duration::from_micros(u64::from(sequence) * 1_000_000 / 60);
+            thread::sleep(next.saturating_sub(start.elapsed()));
+        }
+        playback.report();
+        if playback.stats.changes < 2 { return Err("demo did not present moving video".into()); }
+        Ok(())
+    })
+}
+
+pub fn fixture(
+    path: &Path,
+    signal: &Arc<AtomicBool>,
+    preference: &DecodePreference,
+    mode: Mode,
+    feedback: bool,
+    filter: Option<crate::plugins::Filter>,
+    overlay: bool,
+) -> Result<()> {
+    let mut input = std::io::BufReader::new(std::fs::File::open(path)?);
+    if !input.get_ref().metadata()?.is_file() {
+        return Err("expected a regular fixture file".into());
+    }
+    let providers = Providers::select(&mut Default::default(), filter)?;
+    providers.check_display(feedback, false)?;
+    with_output(
+        true,
+        signal,
+        preference,
+        OutputConfig {
+            providers,
+            mode,
+            ..Default::default()
+        },
+        |playback| {
+            if overlay {
+                playback.start_overlay();
+            }
+            if feedback {
+                playback.enable_wayland_feedback();
+            }
+            playback.stats.measure_motion = true;
+            playback.processed_digest = Some(openssl::sha::Sha256::new());
+            playback.digest = Some(openssl::sha::Sha256::new());
+            let mut queue = Queue::default();
+            let fixture_start = Instant::now();
+            for sequence in 0..600 {
+                if playback.quit_requested(signal) {
+                    return Err("fixture stopped before completion".into());
+                }
+                let Some(mut unit) = read_fixture_unit(&mut input, sequence)? else {
+                    break;
+                };
+                unit.rtp = (u64::from(sequence) * 90_000 / mode.fps as u64) as u32;
+                unit.source_us = u64::from(sequence) * 1_000_000 / mode.fps as u64;
+                unit.hdr = preference.profile().1;
+                if sequence == 0 && preference.profile().0 != 1 {
+                    unit.idr = true;
+                }
+                if !queue.accepts(unit.data.len(), unit.idr) {
+                    continue;
+                }
+                queue.push(unit);
+                let (generation, unit) = queue.pop().expect("fixture queued an access unit");
+                if playback.process(generation, unit)? == DecodeProgress::NeedIdr {
+                    queue.break_chain();
+                }
+                let next = fixture_start
+                    + Duration::from_micros(
+                        (u64::from(sequence) + 1) * 1_000_000 / mode.fps as u64,
+                    );
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+            playback.report();
+            println!(
+                "canonical planar SHA-256: {}",
+                hex::encode(playback.digest.take().expect("fixture digest").finish())
+            );
+            println!(
+                "renderer input YUV{}P{} SHA-256: {}",
+                if preference.profile().full() { "444" } else { "420" },
+                if preference.profile().ten() { "10LE" } else { "" },
+                hex::encode(playback.processed_digest.take().unwrap().finish())
+            );
+            queue.close();
+            if playback.recovering() {
+                return Err("fixture ended before software IDR recovery".into());
+            }
+            if playback.stats.changes < 2 {
+                return Err(
+                    "fixture requires at least three successive distinct presented frames".into(),
+                );
+            }
+            Ok(())
+        },
+    )?;
+    println!("offline fixture stopped: decoder and SDL window released");
+    Ok(())
+}
+
+fn read_fixture_unit(input: &mut impl Read, sequence: u32) -> Result<Option<AccessUnit>> {
+    let mut len = [0; 4];
+    if input.read(&mut len[..1])? == 0 {
+        return Ok(None);
+    }
+    input.read_exact(&mut len[1..])?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 || len > MAX_UNIT_BYTES {
+        return Err("invalid fixture access unit length".into());
+    }
+    let mut data = vec![0; len];
+    input.read_exact(&mut data)?;
+    let idr = data
+        .windows(4)
+        .any(|nalu| nalu[..3] == [0, 0, 1] && nalu[3] & 0x1f == 5);
+    let assembled = unsafe { ml_frame_clock() };
+    #[cfg(any(windows, target_os = "linux"))]
+    unsafe { ml_stats_input(assembled, sequence, sequence * 1500, 0, 0, 0, 0, 0, 0, 0) };
+    Ok(Some(AccessUnit {
+        data,
+        pyro_packets: Vec::new(),
+        critical_packets: 0,
+        sequence,
+        idr,
+        rtp: sequence * 1500,
+        hdr: false,
+        full_range: false,
+        #[cfg(linux_pyrowave)]
+        mastering: None,
+        receive_us: 0, // fixture, not a network observation
+        reassembled_us: assembled,
+        capture_host_us: 0,
+        modeled_lead_us: 0,
+        source_us: u64::from(sequence) * 1_000_000 / 60,
+        arrived: Instant::now(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_display_startup_never_exits_the_process() {
+        let signal = Arc::new(AtomicBool::new(true));
+        let startup = DisplayStartup::watch(&signal).unwrap();
+        assert!(startup.watchdog.is_none());
+    }
+
+    fn unit(len: usize, idr: bool) -> AccessUnit {
+        AccessUnit {
+            data: vec![0; len],
+            pyro_packets: Vec::new(),
+            critical_packets: 0,
+            idr,
+            sequence: 0,
+            rtp: 0,
+            receive_us: 0, reassembled_us: 0, source_us: 0, capture_host_us: 0, modeled_lead_us: 0,
+            hdr: false,
+            full_range: false,
+            #[cfg(linux_pyrowave)]
+            mastering: None,
+            arrived: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn low_latency_sheds_only_expired_independent_units() {
+        for (pyro, low_latency, expired) in [(true,true,true), (false,true,true), (true,false,true), (true,true,false)] {
+            let mut queue = Queue::default();
+            for sequence in 1..=2 {
+                let mut picture = unit(100, sequence == 1);
+                picture.sequence = sequence;
+                if pyro { picture.pyro_packets.push(PyroPacket::default()); }
+                if expired { picture.arrived -= Duration::from_millis(25); }
+                queue.push(picture);
+            }
+            let skipped = pyro && low_latency && expired;
+            assert_eq!(queue.pop_for_playback(low_latency, 116, 0).unwrap().1.sequence, if skipped { 2 } else { 1 });
+            assert_eq!(queue.bytes, if skipped { 0 } else { 100 });
+            assert_eq!(queue.dropped, u64::from(skipped));
+        }
+    }
+
+    #[test]
+    fn scheduled_recovery_requires_a_contiguous_successor_and_bounded_age() {
+        for (next, age, expected) in [(2, 12, 1), (3, 12, 3), (2, 26, 2)] {
+            let mut queue = Queue::default();
+            for sequence in [1, next] {
+                let mut picture = unit(100, sequence == 1);
+                picture.sequence = sequence;
+                picture.pyro_packets.push(PyroPacket::default());
+                picture.arrived -= Duration::from_millis(age);
+                queue.push(picture);
+            }
+            let (_, picture) = queue.pop_for_playback(true, 116, u64::MAX).unwrap();
+            assert_eq!(picture.sequence, expected);
+        }
+    }
+
+    #[test]
+    fn ingress_bounds_bytes_and_recovers_only_at_idr() {
+        let mut queue = Queue::default();
+        assert!(!queue.accepts(1, false));
+        for i in 0..QUEUE_BYTES / MAX_UNIT_BYTES {
+            assert!(queue.accepts(MAX_UNIT_BYTES, i == 0));
+            queue.push(unit(MAX_UNIT_BYTES, i == 0));
+        }
+        assert!(!queue.accepts(1, false));
+        assert!(queue.pop().is_none());
+        assert!(queue.accepts(1, true));
+        queue.push(unit(1, true));
+        let (epoch, next) = queue.pop().unwrap();
+        assert_eq!(epoch, 1);
+        assert!(next.idr);
+        queue.close();
+        assert!(!queue.accepts(1, true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn large_pyrowave_pictures_keep_two_slots_without_resetting_the_chain() {
+        let mut q = Queue::default();
+        assert!(!q.accepts_live(MAX_UNIT_BYTES + 1, true, 0));
+        let generation = q.generation;
+        for i in 0..3 {
+            let len = MAX_UNIT_BYTES + 1 + i;
+            assert!(q.accepts_live(len, true, 1200));
+            q.push(unit(len, true));
+        }
+        assert_eq!(q.units.len(), 2);
+        assert_eq!(q.bytes, 2 * MAX_UNIT_BYTES + 5);
+        assert!(!q.accepts_live(MAX_PYRO_BYTES + 1, true, 4096));
+        assert!(!q.accepts_live(MAX_PYRO_BYTES, true, 4097));
+        assert_eq!(q.pop().unwrap().0, generation);
+        assert_eq!(q.pop().unwrap().1.data.len(), MAX_UNIT_BYTES + 3);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fixed_ullm_waits_for_matched_feedback_and_keeps_one_local_frame() -> Result<()> {
+        use std::cell::{Cell, RefCell};
+
+        #[derive(Default)]
+        struct Gate {
+            pending: Cell<bool>,
+            prepared: Cell<Option<u64>>,
+            submitted: RefCell<Vec<(u64, u64)>>,
+            skipped: RefCell<Vec<(u32, u64)>>,
+            animated: Cell<bool>,
+            pixel: Cell<Option<u8>>,
+            generated: Cell<bool>,
+        }
+        struct RendererStub<'a>(&'a Gate);
+        impl Renderer for RendererStub<'_> {
+            fn overlap_input_with_decode(&self) -> bool { true }
+            fn prepare_handoff(&mut self, _: &Frame, id: u64, _: bool) -> Result<()> {
+                assert!(self.0.prepared.replace(Some(id)).is_none());
+                Ok(())
+            }
+            fn handoff_ready(&mut self) -> Result<bool> {
+                Ok(!self.0.pending.get())
+            }
+            fn submit(&mut self, frame: &Frame, id: u64, _: Option<&mut Oracle>) -> Result<Submission> {
+                assert!(!self.0.pending.replace(true), "second unconfirmed present");
+                self.0.submitted.borrow_mut().push((id, frame.4));
+                self.0.pixel.set(frame.0.first().copied());
+                self.0.generated.set(frame.1.tags == [0; 4] && frame.1.reassembled_us == 0);
+                Ok(Submission::Accepted)
+            }
+            fn can_redraw(&self) -> bool { self.0.animated.get() }
+            fn redraw(&mut self, _: u64) -> Result<bool> { Ok(self.0.animated.get()) }
+            fn local_skip(&mut self, frame: &Frame) -> Option<crate::diagnostics::Sample> {
+                self.0.skipped.borrow_mut().push((frame.1.tags[0], frame.4));
+                None
+            }
+            fn toggle_overlay(&mut self) {}
+            fn enable_feedback(&mut self) {}
+            fn suspend_feedback(&mut self) {}
+            fn poll_feedback(&mut self) {}
+        }
+
+        // SDL's video and controller tests must not initialize or tear down
+        // the same global SDL state on different test threads.
+        const CHILD: &str = "M7_TEST_HANDOFF_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "video::tests::fixed_ullm_waits_for_matched_feedback_and_keeps_one_local_frame"])
+                .env(CHILD, "1")
+                .env("SDL_VIDEODRIVER", "dummy")
+                .output()?;
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return Ok(());
+        }
+        let sdl = sdl2::init()?;
+        let video = sdl.video()?;
+        let window = video.window("handoff test", 64, 64).hidden().build()?;
+        let mut events = sdl.event_pump()?;
+        let mode = Mode { width: 256, height: 256, fps: 120 };
+        let mut decoder = Decoder::open(&DecodePreference::Software, mode, DecoderPolicy::Software)?;
+        let tmp = tempfile::tempdir()?;
+        let gate = Gate::default();
+        let mut playback = Playback::new(
+            window,
+            Box::new(RendererStub(&gate)),
+            &mut events,
+            &mut decoder,
+        );
+
+        let frame = |seq: u32| Frame(
+            Vec::new(), FrameMeta { tags: [seq, 0, 0, 0], ..Default::default() },
+            Profile::H264, mode, u64::from(seq) * 8_333, None,
+        );
+        playback.offer_decoded(1, frame(1))?;
+        playback.offer_decoded(2, frame(2))?;
+        playback.service_handoff()?;
+        assert_eq!(*gate.submitted.borrow(), [(1, 8_333)]);
+        assert!(playback.awaiting_handoff());
+
+        // The flip arrived during decode. Don't start a permanent one-frame
+        // queue by submitting 2 when picture 3 is already a full period newer.
+        gate.pending.set(false);
+        playback.offer_decoded(3, frame(3))?;
+        assert_eq!(*gate.submitted.borrow(), [(1, 8_333), (3, 24_999)]);
+        assert_eq!(*gate.skipped.borrow(), [(2, 16_666)]);
+        assert!(!playback.awaiting_handoff());
+
+        // Without a new confirmation, keep only the newest held picture.
+        playback.offer_decoded(4, frame(4))?;
+        playback.offer_decoded(5, frame(5))?;
+        assert_eq!(*gate.skipped.borrow(), [(2, 16_666), (4, 33_332)]);
+
+        // A short decode burst can still fill consecutive display slots.
+        let mut burst = frame(6);
+        burst.4 = 42_000;
+        gate.pending.set(false);
+        playback.offer_decoded(6, burst)?;
+        assert_eq!(*gate.submitted.borrow(), [(1, 8_333), (3, 24_999), (5, 41_665)]);
+        assert!(playback.awaiting_handoff());
+        gate.pending.set(false);
+        playback.service_handoff()?;
+        assert_eq!(*gate.submitted.borrow(), [(1, 8_333), (3, 24_999), (5, 41_665), (6, 42_000)]);
+        assert!(!playback.awaiting_handoff());
+
+        // With overlap enabled, even an open gate lets the loop service
+        // input once between decode and presentation, without a second pop.
+        gate.pending.set(false);
+        playback.enable_input_overlap();
+        playback.offer_decoded(7, frame(7))?;
+        assert_eq!(gate.prepared.get(), Some(7));
+        assert!(playback.awaiting_handoff());
+        assert_eq!(gate.submitted.borrow().last().unwrap().0, 6);
+        playback.service_handoff()?;
+        assert_eq!(gate.submitted.borrow().last().unwrap().0, 7);
+        assert!(!playback.awaiting_handoff());
+
+        // The provider chooses two offsets. Backpressure and a broken
+        // decode chain cancel opportunities without consuming IDs.
+        let mut layer = crate::plugins::native::Plugins::<crate::plugins::native::VideoFilter>::fixture_layer(tmp.path())?;
+        let planar = |seq| {
+            let mut f = frame(seq);
+            f.0 = vec![0; Profile::H264.size(mode)];
+            f
+        };
+        let mut real = planar(8);
+        layer.apply(&mut real)?;
+        assert!(real.5.unwrap() != Default::default());
+        playback.post.push(Box::new(layer));
+        gate.pending.set(false);
+        playback.present_frame(8, real)?;
+        let due = |s: &mut Spare| {
+            s.start = Instant::now() - Duration::from_micros(s.offsets[s.index].into());
+        };
+        let s = playback.spare.as_mut().unwrap();
+        assert_eq!(&s.offsets[..s.count], &[s.interval / 4, s.interval * 3 / 4]);
+        due(s);
+        playback.on_idle()?;
+        assert_eq!(playback.spare.as_ref().unwrap().index, 1);
+        assert_eq!(gate.submitted.borrow().last().unwrap().0, 8);
+        due(playback.spare.as_mut().unwrap());
+        let limit = Duration::from_millis(20);
+        assert_eq!(playback.idle_timeout(limit), Duration::ZERO);
+        playback.discard_spare();
+        assert_eq!(playback.idle_timeout(limit), limit);
+        let mut real = planar(9);
+        playback.post[0].apply(&mut real)?;
+        gate.pending.set(false);
+        playback.present_frame(9, real)?;
+        for id in [10, 11] {
+            due(playback.spare.as_mut().unwrap());
+            gate.pending.set(false);
+            playback.on_idle()?;
+            assert_eq!(gate.submitted.borrow().last(), Some(&(id, 0)));
+        }
+        assert!(playback.spare.is_none());
+        gate.pending.set(false);
+        let mut real = planar(10);
+        playback.post[0].apply(&mut real)?;
+        playback.present_frame(10, real)?;
+        gate.pending.set(false);
+        playback.spare.as_mut().unwrap().start = Instant::now() - Duration::from_secs(1);
+        playback.on_idle()?;
+        playback.on_idle()?;
+        assert!(playback.spare.is_none());
+        assert_eq!(gate.submitted.borrow().last().unwrap().0, 12);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("events"))?,
+            "open\nextra\nextra\n"
+        );
+        playback.post.clear();
+
+        // A pending presentation must block redraw. Retain the original pixels
+        // across repeated idle calls and keep IDs unique on resumed delivery.
+        struct Idle;
+        impl PostProcess for Idle {
+            fn apply(&mut self, f: &mut Frame) -> Result<()> {
+                assert_eq!(f.0[0], 0);
+                f.0[0] += 1;
+                Ok(())
+            }
+            fn can_redraw(&self) -> bool { true }
+            fn redraw(&mut self, _: u64) -> Result<bool> { Ok(true) }
+        }
+        playback.post.push(Box::new(Idle));
+        playback.layer_inputs.push_back((20, planar(20)));
+        gate.pending.set(false);
+        playback.present_frame(20, planar(20))?;
+        for next in [23, 24] {
+            playback.redraw.as_mut().unwrap().0 = Instant::now() - Duration::from_millis(30);
+            playback.on_idle()?;
+            assert_eq!(gate.submitted.borrow().last().unwrap().0, next - 1);
+            gate.pending.set(false);
+            playback.on_idle()?;
+            assert_eq!(gate.submitted.borrow().last().unwrap().0, next);
+        }
+        gate.pending.set(false);
+        playback.present_frame(21, planar(21))?;
+        assert_eq!(gate.submitted.borrow().last().unwrap().0, 25);
+
+        // Only the middle of three filters is animated. Its repaint keeps the
+        // lower one's work and runs itself and the upper one again, in order.
+        struct Step(u8, bool);
+        impl PostProcess for Step {
+            fn apply(&mut self, f: &mut Frame) -> Result<()> {
+                f.0[0] = f.0[0] * 2 + self.0;
+                Ok(())
+            }
+            fn can_redraw(&self) -> bool { self.1 }
+            fn redraw(&mut self, _: u64) -> Result<bool> { Ok(self.1) }
+        }
+        let idle = |playback: &mut Playback| {
+            gate.pending.set(false);
+            playback.redraw.as_mut().unwrap().0 = Instant::now() - Duration::from_millis(30);
+            playback.on_idle()
+        };
+        playback.post = vec![Box::new(Step(1, false)), Box::new(Step(2, true)), Box::new(Step(3, false))];
+        let mut real = planar(30);
+        playback.filter(30, &mut real)?;
+        assert_eq!((real.0[0], playback.layer_inputs.len()), (11, 1));
+        gate.pending.set(false);
+        playback.present_frame(30, real)?;
+        for _ in 0..2 {
+            gate.pixel.take();
+            idle(&mut playback)?;
+            assert_eq!(gate.pixel.get(), Some(11));
+            assert!(gate.generated.get());
+        }
+        // A second animated filter still leaves one saved input per picture.
+        playback.post[2] = Box::new(Step(3, true));
+        let mut real = planar(31);
+        playback.filter(31, &mut real)?;
+        assert_eq!(playback.layer_inputs.len(), 1);
+        gate.pending.set(false);
+        playback.present_frame(31, real)?;
+        idle(&mut playback)?;
+        assert_eq!(gate.pixel.get(), Some(11));
+
+        // Nothing but the renderer's own plugins are animated. The filtered
+        // picture is kept as it is, without a copy or another filter pass.
+        playback.post = vec![Box::new(Step(1, false))];
+        gate.animated.set(true);
+        let mut real = planar(32);
+        playback.filter(32, &mut real)?;
+        let pixels = real.0.as_ptr();
+        assert!(playback.layer_inputs.is_empty());
+        gate.pending.set(false);
+        playback.present_frame(32, real)?;
+        assert!(!gate.generated.get());
+        for _ in 0..2 {
+            gate.pixel.take();
+            idle(&mut playback)?;
+            assert_eq!(gate.pixel.get(), Some(1));
+            assert!(gate.generated.get());
+            assert_eq!(playback.redraw.as_ref().unwrap().2.0.as_ptr(), pixels);
+        }
+        gate.animated.set(false);
+        gate.pixel.take();
+        idle(&mut playback)?;
+        assert_eq!(gate.pixel.get(), None);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Intel VA-API and an independently generated short-GOP fixture"]
+    fn vaapi_hardware_recovers_at_next_idr() {
+        let path = std::env::var_os("MOONLIGHT_TEST_VAAPI_FIXTURE")
+            .expect("set MOONLIGHT_TEST_VAAPI_FIXTURE to the generated short-GOP clip");
+        let node = std::fs::canonicalize(INTEL_RENDER_NODE).unwrap();
+        let open_nodes = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .filter(|fd| std::fs::canonicalize(fd.path()).is_ok_and(|path| path == node))
+                .count()
+        };
+        let initial_fds = open_nodes();
+        let signal = Arc::new(AtomicBool::new(false));
+        let mut input = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+        let preference = DecodePreference::Vaapi(INTEL_RENDER_NODE.into());
+        with_output(
+            true,
+            &signal,
+            &preference,
+            OutputConfig::default(),
+            |playback| {
+                assert!(playback.decoder.hardware);
+                assert!(open_nodes() > initial_fds);
+                let mut queue = Queue::default();
+                let mut skipped = 0;
+                let mut recovered = None;
+                for seq in 0..60 {
+                    let unit =
+                        read_fixture_unit(&mut input, seq)?.expect("60 fixture access units");
+
+                    if !queue.accepts(unit.data.len(), unit.idr) {
+                        assert!((6..20).contains(&seq));
+                        skipped += 1;
+                        continue;
+                    }
+                    if seq == 5 {
+                        assert_eq!(playback.decoder.surface_counts(), (5, 5));
+                        assert_eq!(playback.stats.presented, 5);
+                        playback.decoder.inject_failure = true;
+                    }
+                    queue.push(unit);
+                    let (epoch, unit) = queue.pop().unwrap();
+                    let presented_before = playback.stats.presented;
+                    match playback.process(epoch, unit)? {
+                        DecodeProgress::NeedIdr => {
+                            assert_eq!(seq, 5);
+                            assert!(!playback.decoder.hardware);
+                            assert!(playback.recovering());
+                            assert_eq!(playback.stats.presented, presented_before);
+                            assert_eq!(
+                                open_nodes(),
+                                initial_fds,
+                                "VA-API device fd survived fallback"
+                            );
+                            queue.break_chain();
+                        }
+                        DecodeProgress::Normal if seq >= 20 && recovered.is_none() => {
+                            assert_eq!(seq, 20);
+                            assert!(!playback.recovering());
+                            assert_eq!(playback.stats.presented, presented_before + 1);
+                            recovered = Some(seq);
+                        }
+                        DecodeProgress::Normal => {}
+                    }
+                }
+                assert_eq!(recovered, Some(20));
+                assert_eq!(skipped, 14);
+                assert_eq!(playback.stats.presented, 45);
+                assert_eq!(queue.close(), 14);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(open_nodes(), initial_fds);
+    }
+}

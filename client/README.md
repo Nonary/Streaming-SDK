@@ -1,5 +1,7 @@
 # Tsuki client SDK
 
+To build your own viewer, start with the [streaming client runtime](../runtime/README.md). This directory contains the plugin interfaces and [drawing examples](examples/draw/README.md).
+
 The [native headers](include) describe the versioned C interfaces for trusted providers. Keep the ABI version, structure sizes, lifetime rules and operation IDs in the headers. Tsuki loads native providers with the privileges of the viewer.
 
 ## Build a filter

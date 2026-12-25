@@ -1,0 +1,1046 @@
+//! Linked GameStream host and session providers. All GameStream preflight,
+//! launch, wire negotiation, recovery and shutdown belong here.
+use super::provider::{HostProvider, Plan, SessionProvider};
+use super::*;
+use crate::{
+    audio,
+    control::{Endpoint, Paired, Server, SessionAction},
+};
+use crate::{
+    cli, control,
+    plugins::packaged::{Preferences, Selection},
+};
+use std::{
+    ffi::{CStr, CString, c_char, c_void},
+    os::raw::c_int,
+    ptr,
+    sync::atomic::AtomicI32,
+};
+pub(super) struct Host;
+pub(super) struct Session {
+    endpoint: Endpoint,
+    host: Arc<Paired>,
+    server: Server,
+    app_id: u32,
+    action: SessionAction,
+    protocol: Arc<crate::plugins::client_protocol::Protocol>,
+    hooks: Vec<Selection>,
+    audio_route: AudioRoute,
+    mode: crate::video::Mode,
+    profile: crate::video::Profile,
+    bitrate: i32,
+    pace: i32,
+}
+crate::plugins::builtin!(
+    Host,
+    "host-provider.gamestream",
+    "GameStream host",
+    "host-provider/1"
+);
+crate::plugins::builtin!(
+    Session,
+    "session-provider.gamestream",
+    "GameStream session",
+    "session-provider/1"
+);
+pub(crate) const HOST_MODULE: crate::plugins::Descriptor = Host::MODULE;
+pub(crate) const SESSION_MODULE: crate::plugins::Descriptor = Session::MODULE;
+
+impl HostProvider for Host {
+    fn command(&mut self, args: &[&str]) -> Result<()> {
+        match args {
+            ["ui-calibration-v1", rest @ ..] => crate::calibration::command(rest)?,
+            ["ui-operation-v1", addr, expected] => control::routes::command(addr, expected, false)?,
+            ["ui-transfer-v1", addr, expected] => control::routes::command(addr, expected, true)?,
+            ["ui-status-v1", addr] => {
+                let ep = control::Endpoint::parse(addr)?;
+                if control::Paired::configured(ep)? {
+                    match control::Paired::open(ep).and_then(|host| host.server()) {
+                        Ok(server) => println!(
+                            "{} {}",
+                            if server.codecs == 0 {
+                                "unsupported"
+                            } else {
+                                "paired"
+                            },
+                            hex::encode(server.id)
+                        ),
+                        Err(e) => {
+                            if ep.probe().is_ok() {
+                                println!("unverified -")
+                            } else {
+                                return Err(e);
+                            }
+                        }
+                    }
+                } else {
+                    ep.probe()?;
+                    println!("candidate -")
+                }
+            }
+            ["test-network", _endpoint] => println!("{}", test_network()),
+            ["sleep", addr, id] => {
+                let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
+                host.request_sleep(&String::from_utf8(hex::decode(id)?)?)?;
+                println!("Host accepted the sleep request. This is not confirmation of sleep.");
+            }
+            ["probe", addr] => {
+                let server = control::Endpoint::parse(addr)?.probe()?;
+                println!(
+                    "unverified host: {:?}, ID {:?}, state {:?}, app {}, version {:?}, HTTPS port {}, paired {}",
+                    server.name,
+                    server.id,
+                    server.state,
+                    server.app,
+                    server.version,
+                    server.https_port,
+                    server.paired
+                );
+            }
+            ["ui-pair-v1", addr] => {
+                control::pair_with_host_pin(control::Endpoint::parse(addr)?)?;
+                println!("paired host verified and profile saved");
+            }
+            ["pair", addr, id, fingerprint] => {
+                control::pair(control::Endpoint::parse(addr)?, id, fingerprint)?;
+                println!("paired host verified and profile saved");
+            }
+            ["pair", addr] if *addr != "--search" => {
+                control::pair_with_host_pin(control::Endpoint::parse(addr)?)?;
+                println!("paired host verified and profile saved");
+            }
+            ["quit", addr] => {
+                control::Paired::open(control::Endpoint::parse(addr)?)?.quit_session(None, None)?;
+                println!("Host confirmed quit.");
+            }
+            ["ui-quit-session-v1", addr, app, expected] => {
+                control::Paired::open(control::Endpoint::parse(addr)?)?
+                    .quit_session(Some(expected), Some(app.parse()?))?;
+                println!("Host confirmed quit.");
+            }
+            ["list-apps", addr] => cli::list_apps(control::Endpoint::parse(addr)?)?,
+            ["ui-cover-v2", addr, id, expected] => {
+                use std::io::Write;
+                let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
+                if hex::encode(host.server()?.id) != *expected {
+                    return Err("cover no longer belongs to the selected library".into());
+                }
+                std::io::stdout()
+                    .lock()
+                    .write_all(&host.artwork(id.parse()?)?)?;
+            }
+            ["ui-cover-v1", addr, id] => {
+                use std::io::Write;
+                let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
+                std::io::stdout()
+                    .lock()
+                    .write_all(&host.artwork(id.parse()?)?)?;
+            }
+            [
+                version @ ("ui-library-v1" | "ui-library-v2" | "ui-library-v3"),
+                addr,
+            ] => {
+                let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
+                let (server, apps) = host.library(*version == "ui-library-v3")?;
+                if *version != "ui-library-v1" {
+                    println!(
+                        "host {} {} {}",
+                        hex::encode(&server.id),
+                        hex::encode(&server.name),
+                        u8::from(server.require_idle().is_ok())
+                    );
+                }
+                if *version == "ui-library-v3" {
+                    println!(
+                        "meta {} {} {} {} {} {} {} {} {}",
+                        server.app,
+                        server.https_port,
+                        server.codecs,
+                        u8::from(server.sleep_supported),
+                        hex::encode(&server.addresses[0]),
+                        hex::encode(&server.addresses[1]),
+                        hex::encode(&server.addresses[2]),
+                        hex::encode(&server.addresses[3]),
+                        u8::from(server.paired_session_control)
+                    );
+                    if let Some(fields) = server.fields {
+                        println!("fields {}", hex::encode(fields));
+                    }
+                    if let Some(run) = server.run {
+                        println!("run {run}");
+                    }
+                }
+                for app in apps {
+                    let extra = app
+                        .details
+                        .map(|data| format!(" {}", hex::encode(data)))
+                        .unwrap_or_default();
+                    println!(
+                        "{} {} {}{extra}",
+                        app.id,
+                        u8::from(server.app == app.id),
+                        hex::encode(app.title)
+                    );
+                }
+            }
+            ["list", addr] => {
+                let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
+                let (server, apps) = host.library(false)?;
+                println!(
+                    "authenticated host: {:?}, state {:?}, current app {}",
+                    server.name, server.state, server.app
+                );
+                for app in apps {
+                    println!("{}  {:?}", app.id, app.title);
+                }
+            }
+            ["resume-status", addr] => {
+                let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
+                let server = host.server()?;
+                println!(
+                    "pinned and paired host: {:?}, ID {:?}, state {:?}, current app {}",
+                    server.name, server.id, server.state, server.app
+                );
+                match server.activity() {
+                    control::Activity::Idle => {
+                        println!(
+                            "activity: this paired view reports free; the host may withhold a running app"
+                        )
+                    }
+                    control::Activity::ReportedApp => println!(
+                        "activity: app reported; active versus retained and session owner are unknown"
+                    ),
+                    control::Activity::Undetermined => println!(
+                        "activity: undetermined; host state and current app do not establish a session"
+                    ),
+                }
+                if server.paired_session_control {
+                    println!(
+                        "Paired devices can resume a retained session or quit the reported app."
+                    );
+                } else {
+                    println!(
+                        "Using standard GameStream resume and quit; the host decides whether to accept them."
+                    );
+                }
+            }
+            ["discover"] => println!("{{\"service\":\"_nvstream._tcp.local.\"}}"),
+            _ => return Err("invalid GameStream host command".into()),
+        }
+        Ok(())
+    }
+    fn authorize(
+        self: Box<Self>,
+        address: &str,
+        app: &str,
+        options: &mut Options,
+        preferences: &mut Preferences,
+    ) -> Result<Box<dyn SessionProvider>> {
+        let endpoint = Endpoint::parse(address)?;
+        if let Some(name) = &options.profile_name {
+            options.decoder = DecodePreference::explicit(name)?;
+        }
+        let mut speaker_mask = 0;
+        if let Some(channels) = options.channels {
+            speaker_mask = crate::local_audio::preset(channels.try_into()?)?;
+        }
+        if let Some(mask) = &options.channel_layout {
+            speaker_mask = crate::local_audio::layout(mask)?;
+        }
+        let app_id = app.parse::<u32>()?;
+        if app_id == 0 {
+            return Err("app ID must be nonzero".into());
+        }
+        let mut protocol = crate::plugins::client_protocol::Protocol::select(preferences)?;
+        if let Some(invocation) = options.invocation.take() {
+            if options.library_host.is_none() {
+                return Err("an invocation requires the selected library".into());
+            }
+            protocol
+                .bind(serde_json::from_slice(&invocation).map_err(|_| "invalid invocation")?)?;
+        }
+        let host = Paired::open(endpoint)?;
+        let (server, list_query) = host.preflight(&mut protocol, app_id)?;
+        if options
+            .library_host
+            .as_ref()
+            .is_some_and(|id| *id != server.id)
+        {
+            return Err("authenticated host no longer matches the selected library".into());
+        }
+        let action = server.session_action(app_id, options.resume_requested)?;
+        protocol.verify_selection(action.is_resume(), options.library_host.is_some())?;
+        let apps = host.apps(&list_query, Some(&protocol))?;
+        let mut matches = apps.iter().filter(|app| app.id == app_id);
+        let app = matches
+            .next()
+            .ok_or("app ID is absent from the authenticated host app list")?;
+        if matches.next().is_some() {
+            return Err("app ID is ambiguous in the authenticated host app list".into());
+        }
+        protocol.select_app(app.identity.clone())?;
+        let hooks = preferences.arrange(crate::plugins::packaged::Slot::SessionHooks)?.plugins;
+        let protocol = Arc::new(protocol);
+        let host = Arc::new(host);
+        println!("selected authenticated app {}: {:?}", app.id, app.title);
+
+        Ok(Box::new(Session {
+            endpoint,
+            host,
+            server,
+            app_id,
+            action,
+            protocol,
+            hooks,
+            audio_route: AudioRoute {
+                pad: options.pad,
+                speaker_mask,
+                portable: false,
+                host_speakers: options.host_speakers,
+                optimize: options.optimize,
+            },
+            mode: options.mode.unwrap_or_default(),
+            profile: options.decoder.profile(),
+            bitrate: 0,
+            pace: 0,
+        }))
+    }
+}
+impl SessionProvider for Session {
+    fn negotiate(&mut self, options: &mut Options) -> Result<Plan> {
+        let Self {
+            endpoint,
+            server,
+            app_id,
+            action,
+            ..
+        } = self;
+        let endpoint = *endpoint;
+        let app_id = *app_id;
+        if cfg!(windows) && matches!(options.decoder, DecodePreference::Software) {
+            for name in ["av110", "hevc10", "av1", "hevc", "h264"] {
+                let p = crate::video::Profile::parse(name).unwrap();
+                if server.codecs & p.scm() != 0 {
+                    options.decoder = DecodePreference::Explicit(p);
+                    break;
+                }
+            }
+        }
+        let profile = options.decoder.profile();
+        // Foundation offers PyroWave only in DESCRIBE. A bit alone never selects it.
+        let offered = if profile.0 >= 0x10000 {
+            extended::route(&server.version, profile, false)
+        } else {
+            server.codecs & profile.scm() != 0
+        };
+        if !offered {
+            return Err("host does not advertise the requested video profile".into());
+        }
+        let pace = options.pace.unwrap_or(0);
+        if !(0..=9999).contains(&pace) || (pace != 0 && profile.0 < 0x10000) {
+            return Err("packet pace requires PyroWave and 0–9999 Mbps".into());
+        }
+        let bitrate_kbps = options.bitrate_kbps.unwrap_or(8000);
+        if let Some(requested) = options.bitrate_kbps {
+            let (step, max) = if profile.0 >= 0x10000 {
+                (5000, 3_000_000)
+            } else {
+                (500, 500_000)
+            };
+            if !(step..=max).contains(&requested) || requested % step != 0 {
+                return Err("bitrate is out of range for requested codec".into());
+            }
+        }
+
+        let requested = self.mode;
+        let mode = resume_mode::select(
+            resume_mode::path(endpoint).ok().as_deref(),
+            &server.id,
+            app_id,
+            action.is_resume(),
+            requested,
+        );
+        if mode != requested {
+            println!(
+                "resuming at the previously accepted mode ({mode:?}); fresh launch preference remains {requested:?}"
+            );
+        }
+
+        self.mode = mode;
+        self.profile = profile;
+        self.bitrate = bitrate_kbps.try_into()?;
+        self.pace = pace;
+        options.bitrate_kbps = Some(bitrate_kbps);
+        Ok(Plan {
+            video: Some(mode),
+            resume: action.is_resume(),
+            #[cfg(any(windows, target_os = "linux"))]
+            attributes: Some(crate::input::gamestream_attributes),
+            stage: Some(stage),
+            interrupt: Some(interrupt_transport),
+        })
+    }
+    fn open_outputs(&mut self, options: &Options) -> Option<Box<dyn provider::Outputs>> {
+        let requested = self.audio_route.speaker_mask != 0;
+        let local = if self.audio_route.speaker_mask != 0 {
+            match crate::local_audio::Worker::start(self.audio_route.speaker_mask) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    crate::incident::warn(
+                        "audio.open",
+                        "Local audio did not start",
+                        e,
+                        "Host playback requested; video continues",
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let stereo = if options.stereo && self.audio_route.speaker_mask == 0 {
+            match audio::Worker::start() {
+                Ok(worker) => Some(worker),
+                Err(error) => {
+                    crate::incident::warn(
+                        "audio.worker.start",
+                        "Stereo worker did not start",
+                        error,
+                        "Video continues without local audio",
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let speaker_mask = if local.is_some() {
+            self.audio_route.speaker_mask
+        } else if stereo.is_some() {
+            3
+        } else {
+            0
+        };
+        self.audio_route = AudioRoute {
+            pad: options.pad,
+            speaker_mask,
+            portable: local.is_some(),
+            host_speakers: speaker_mask == 0 || options.host_speakers,
+            optimize: options.optimize,
+        };
+
+        Some(Box::new(Workers {
+            local,
+            stereo,
+            requested,
+        }))
+    }
+    fn desktop(&self) -> crate::desktop::Link {
+        crate::desktop::Link::new(send_desktop, || {
+            (if extended::active() {
+                extended::flags()
+            } else {
+                unsafe { LiGetHostFeatureFlags() }
+            }) & 1
+                != 0
+        })
+    }
+    fn run(self: Box<Self>, io: StreamIo<'_>) -> Result<()> {
+        let Self {
+            endpoint,
+            host,
+            protocol,
+            hooks,
+            server,
+            app_id,
+            action,
+            mode,
+            profile,
+            bitrate: bitrate_kbps,
+            pace,
+            mut audio_route,
+        } = *self;
+        let (host, protocol) = (&host, &protocol);
+        audio_route.pad = io.pad;
+        let (cancellation, progress, pads) = (io.cancellation, io.progress, io.pads);
+        #[cfg(any(windows, target_os = "linux"))]
+        let pad_feed = io.pad_feed.clone();
+        NATIVE_STAGE.store(0, Ordering::Relaxed);
+        NATIVE_STAGE_STATUS.store(0, Ordering::Relaxed);
+        NATIVE_TERMINATION.store(NO_TERMINATION, Ordering::Release);
+        // SAFETY: this library function returns a static NUL-terminated constant.
+        let native_query = unsafe { CStr::from_ptr(LiGetLaunchUrlQueryParameters()) }.to_str()?;
+        let ip = CString::new(endpoint.0.ip().to_string())?;
+        let enhanced = !hooks.is_empty()
+            || server.paired_session_control
+            || protocol.transport().requires_transport()
+            || audio_route.pad.force
+            || std::env::var_os("MOONLIGHT_CAPTURE_TIMING").as_deref() == Some("1".as_ref())
+            || std::env::var_os("M7_EXTENDED_GAMESTREAM").as_deref() == Some("1".as_ref());
+        let version = CString::new(server.version)?;
+        let gfe = server.gfe_version.map(CString::new).transpose()?;
+        let mut session = wire::Session::start(
+            hooks,
+            mode,
+            profile,
+            protocol.clone(),
+            host.clone(),
+            app_id,
+            server.fields.as_deref(),
+        )?;
+        let mut lease = host.prepare(protocol, cancellation)?;
+        if let Some(l) = lease.as_mut()
+            && protocol.check_prepare()
+        {
+            match session.review(serde_json::to_vec(&l.reply)?)? {
+                1 => (),
+                0 => {
+                    l.release = None;
+                    return Err("provider declined preparation".into());
+                }
+                _ => return Err("provider aborted preparation".into()),
+            }
+        }
+        let public_fields = host.start_fields(protocol, app_id, action, cancellation)?;
+        let announce = protocol.announce();
+        println!("requesting video profile {profile:?}");
+        println!(
+            "requesting {}x{} at {} fps, {bitrate_kbps} kbps for app {app_id}",
+            mode.width, mode.height, mode.fps
+        );
+        #[cfg(any(windows, target_os = "linux"))]
+        let mut input = crate::input::route(audio_route.pad, pad_feed);
+        let request = host.launch(
+            protocol,
+            app_id,
+            action,
+            native_query,
+            &public_fields,
+            audio_route,
+            pads,
+            profile.1,
+            mode,
+            cancellation,
+        );
+        let mode_file = resume_mode::path(endpoint);
+        let launch = match request {
+            Err(e) if action.is_resume() && crate::control::is_gamestream_not_found(&*e) => {
+                if let Ok(path) = &mode_file {
+                    resume_mode::forget_if_matches(path, &server.id, app_id, mode);
+                }
+                return Err(format!("Resume rejected (GameStream 404) at {}x{} {} FPS. Refresh the app list. If the app is still running, use its original resolution and frame rate. No quit or fresh launch was sent.", mode.width, mode.height, mode.fps).into());
+            }
+            result => result?,
+        };
+        // The host has accepted this mode, even if the subsequent RTSP connection fails.
+        if server.paired_session_control
+            && let Err(e) =
+                mode_file.and_then(|path| resume_mode::save(&path, &server.id, app_id, mode))
+        {
+            crate::incident::warn(
+                "resume.mode",
+                "Could not remember stream mode",
+                e,
+                "Stream continues; resume may require the original mode",
+            );
+        }
+        if cancellation.stopped() {
+            return Ok(());
+        }
+        if let Some(fields) = &launch.fields
+            && fields.len() <= 2000
+        {
+            println!("ui-fields {}", hex::encode(fields));
+        }
+        let rtsp = CString::new(launch.url)?;
+        let result = ConnectRequest {
+            address: &ip,
+            version: &version,
+            gfe: gfe.as_deref(),
+            url: &rtsp,
+            codecs: server.codecs,
+            legacy_pyrowave: server.legacy_pyrowave,
+            key: launch.key,
+            iv: launch.iv,
+            profile,
+            audio: if audio_route.portable {
+                2
+            } else {
+                i32::from(audio_route.speaker_mask != 0)
+            },
+            surround: audio_route.surround_info(),
+            bitrate: bitrate_kbps,
+            width: mode.width,
+            height: mode.height,
+            fps: mode.fps,
+            pace,
+            attributes: &announce,
+            enhanced,
+        }
+        .connect();
+        if result != 0 {
+            return Err(format!(
+            "native connection failed (stage {}, status {}, result {result}, implicated ports: {})",
+            NATIVE_STAGE.load(Ordering::Relaxed),
+            NATIVE_STAGE_STATUS.load(Ordering::Relaxed),
+            ports(unsafe { LiGetPortFlagsFromStage(NATIVE_STAGE.load(Ordering::Relaxed)) })
+        )
+        .into());
+        }
+        let _connection = Connection;
+        let _live = session.connected(serde_json::json!({
+        "app":app_id, "resume":action.is_resume(), "values":protocol.invocation().values,
+        "server":server.fields.as_deref().and_then(|b|serde_json::from_slice::<serde_json::Value>(b).ok()),
+        "start":launch.fields.as_deref().and_then(|b|serde_json::from_slice::<serde_json::Value>(b).ok()),
+        "prepared":lease.as_ref().map(|l|&l.reply),
+    }))?;
+        let _capture = io.connected()?;
+        while !cancellation.stopped() {
+            let reason = NATIVE_TERMINATION.load(Ordering::Acquire);
+            if reason != NO_TERMINATION {
+                #[cfg(any(windows, target_os = "linux"))]
+                input.stop();
+                return Err(format!("native connection terminated ({reason})").into());
+            }
+            session.drain();
+            if progress.request_idr.swap(false, Ordering::AcqRel) {
+                // SAFETY: this worker has successfully started the common-c
+                // connection and cannot concurrently call its own stop.
+                if extended::active() {
+                    extended::refresh();
+                } else {
+                    unsafe { LiRequestIdrFrame() };
+                }
+                println!("[decode] active transport requested a fresh IDR");
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            if input.poll() {
+                println!("[input] local disconnect chord");
+                break;
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            if input.take_stats_toggle() {
+                progress.stats_toggle.fetch_xor(true, Ordering::AcqRel);
+                println!("[input] local stats chord");
+            }
+            thread::park_timeout(POLL);
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        input.stop();
+        Ok(())
+    }
+}
+fn stage(last: &mut i32) {
+    let stage = NATIVE_STAGE.load(Ordering::Relaxed);
+    if stage != *last && (1..12).contains(&stage) {
+        *last = stage;
+        let label = unsafe { CStr::from_ptr(LiGetStageName(stage)) };
+        println!("ui-stage {}", label.to_string_lossy());
+    }
+}
+const NO_TERMINATION: i32 = i32::MIN;
+
+unsafe extern "C" {
+    fn ml_stock_connect(
+        address: *const c_char,
+        version: *const c_char,
+        gfe_version: *const c_char,
+        rtsp_url: *const c_char,
+        codecs: c_int,
+        key: *const u8,
+        iv: *const u8,
+        audio_mode: c_int,
+        surround: u32,
+        format: c_int,
+        hdr: c_int,
+        bitrate_kbps: c_int,
+        width: u32,
+        height: u32,
+        fps: i32,
+    ) -> c_int;
+    fn ml_copy_unit(
+        unit: *const c_void,
+        out: *mut u8,
+        len: usize,
+        packets: *mut crate::video::PyroPacket,
+        count: usize,
+    ) -> c_int;
+    fn LiTestClientConnectivity(server: *const c_char, port: u16, flags: u32) -> u32;
+    fn LiStringifyPortFlags(flags: u32, separator: *const c_char, out: *mut c_char, size: c_int);
+    fn LiGetStageName(stage: c_int) -> *const c_char;
+    fn LiGetPortFlagsFromStage(stage: c_int) -> u32;
+    fn LiGetLaunchUrlQueryParameters() -> *const c_char;
+    fn LiInterruptConnection();
+    fn LiRequestIdrFrame();
+    fn LiStopConnection();
+}
+
+pub(super) fn interrupt_transport() {
+    if extended::active() {
+        extended::interrupt();
+    } else {
+        unsafe { LiInterruptConnection() }
+    }
+}
+
+// Callers hold TRANSPORT. Both providers share the exact same launch and media
+// choices. Only the stock boundary needs C strings and raw pointers.
+pub(super) struct ConnectRequest<'a> {
+    pub address: &'a CStr,
+    pub version: &'a CStr,
+    pub gfe: Option<&'a CStr>,
+    pub url: &'a CStr,
+    pub codecs: u32,
+    pub legacy_pyrowave: bool,
+    pub key: [u8; 16],
+    pub iv: [u8; 16],
+    pub profile: crate::video::Profile,
+    pub audio: i32,
+    pub surround: u32,
+    pub bitrate: i32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: i32,
+    pub pace: i32,
+    pub attributes: &'a [crate::plugins::client_protocol::Attribute],
+    pub enhanced: bool,
+}
+impl ConnectRequest<'_> {
+    pub(super) fn connect(self) -> i32 {
+        let version = self.version.to_str().unwrap_or_default();
+        if !extended::route(
+            version,
+            self.profile,
+            self.enhanced || !self.attributes.is_empty(),
+        ) {
+            if self.profile.0 >= 0x10000 {
+                return -1;
+            }
+            // SAFETY: all references outlive synchronous startup. The stock
+            // connection copies its configuration before returning.
+            return unsafe {
+                ml_stock_connect(
+                    self.address.as_ptr(),
+                    self.version.as_ptr(),
+                    self.gfe.map_or(ptr::null(), CStr::as_ptr),
+                    self.url.as_ptr(),
+                    self.codecs as i32,
+                    self.key.as_ptr(),
+                    self.iv.as_ptr(),
+                    self.audio,
+                    self.surround,
+                    self.profile.0,
+                    self.profile.1.into(),
+                    self.bitrate,
+                    self.width,
+                    self.height,
+                    self.fps,
+                )
+            };
+        }
+        match self.start_extended() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("extended session startup failed: {e}");
+                let code = e
+                    .to_string()
+                    .strip_prefix("RTSP status ")
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(-1);
+                NATIVE_STAGE_STATUS.store(code, Ordering::Relaxed);
+                code
+            }
+        }
+    }
+
+    fn start_extended(&self) -> Result<()> {
+        let (scheme, rest) = self
+            .url
+            .to_str()?
+            .split_once("://")
+            .ok_or("invalid RTSP URL")?;
+        let peer: std::net::SocketAddr = rest.split('/').next().unwrap_or_default().parse()?;
+        if !matches!(scheme, "rtsp" | "rtspenc")
+            || peer.ip() != self.address.to_str()?.parse::<std::net::IpAddr>()?
+        {
+            return Err("invalid RTSP peer".into());
+        }
+        extended::start(extended::Start {
+            peer,
+            sealed: scheme == "rtspenc",
+            codecs: self.codecs,
+            profile: self.profile,
+            audio: self.audio,
+            surround: self.surround,
+            width: self.width,
+            height: self.height,
+            fps: self.fps.try_into()?,
+            bitrate: self.bitrate.try_into()?,
+            pace: self.pace.try_into()?,
+            link: std::env::var("M7_LINK_MBPS")
+                .ok()
+                .map(|v| v.parse())
+                .transpose()?
+                .unwrap_or(0),
+            legacy_offer: self.legacy_pyrowave,
+            legacy: std::env::var_os("M7_PYROWAVE_LEGACY").as_deref() == Some("1".as_ref()),
+            key: self.key,
+            iv: self.iv,
+            attributes: self.attributes,
+        })
+    }
+}
+
+fn ports(flags: u32) -> String {
+    let mut buffer = [0i8; 256];
+    // common-c writes a terminated list into the provided bounded buffer.
+    unsafe {
+        LiStringifyPortFlags(flags, c", ".as_ptr(), buffer.as_mut_ptr(), 256);
+        CStr::from_ptr(buffer.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+pub fn test_network() -> String {
+    // Fixed Moonlight connectivity service, never a discovered or user-supplied test target.
+    match unsafe {
+        LiTestClientConnectivity(c"qt.conntest.moonlight-stream.org".as_ptr(), 443, u32::MAX)
+    } {
+        u32::MAX => "Test infrastructure unreachable; the result is inconclusive.".into(),
+        0 => "Streaming ports do not appear blocked. This test does not verify the host firewall."
+            .into(),
+        blocked => format!(
+            "Apparently blocked: {}. Check your network policy and try another network.",
+            ports(blocked)
+        ),
+    }
+}
+static NATIVE_STAGE: AtomicI32 = AtomicI32::new(0);
+static NATIVE_STAGE_STATUS: AtomicI32 = AtomicI32::new(0);
+static NATIVE_TERMINATION: AtomicI32 = AtomicI32::new(NO_TERMINATION);
+
+// Called only by the process-global connection while the session is active.
+#[unsafe(no_mangle)]
+extern "C" fn ml_unit(
+    source: *const c_void,
+    len: c_int,
+    sequence: c_int,
+    idr: c_int,
+    rtp: u32,
+    source_us: u64,
+    receive_us: u64,
+    reassembled_us: u64,
+    capture_host_us: u64,
+    modeled_lead_us: u32,
+    hdr: c_int,
+    packet_count: usize,
+    critical_packets: u32,
+) -> c_int {
+    let arrived = Instant::now();
+    let len = usize::try_from(len).unwrap_or(0);
+    let idr = idr != 0;
+    let accepted = StreamIo::ingest(len, idr, packet_count, || {
+        if source.is_null() {
+            return None;
+        }
+        let mut data = vec![0; len];
+        let mut pyro_packets = vec![crate::video::PyroPacket::default(); packet_count];
+        // SAFETY: the C caller retains the unit and its chain until this callback
+        // returns. Native submit bounded packet_count; both slices are writable
+        // for their stated lengths and the adapter checks each fragment.
+        if unsafe {
+            ml_copy_unit(
+                source,
+                data.as_mut_ptr(),
+                data.len(),
+                pyro_packets.as_mut_ptr(),
+                pyro_packets.len(),
+            )
+        } != 0
+        {
+            return None;
+        }
+        Some(AccessUnit {
+        data,
+        pyro_packets,
+        critical_packets,
+        idr,
+        sequence: sequence as u32,
+        rtp,
+        source_us, receive_us, reassembled_us, capture_host_us, modeled_lead_us,
+        hdr: hdr != 0,
+        full_range: false,
+        #[cfg(linux_pyrowave)]
+        // Only the live callback guarantees the host metadata lock still exists.
+        mastering: if hdr != 0 && packet_count != 0 {
+            unsafe { crate::video::Mastering::from_host() }
+        } else {
+            None
+        },
+        arrived,
+    })
+    });
+    if accepted { 0 } else { -1 }
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn ml_stage(stage: c_int, status: c_int) {
+    NATIVE_STAGE.store(stage, Ordering::Relaxed);
+    NATIVE_STAGE_STATUS.store(status, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn ml_terminated(error: c_int) {
+    NATIVE_TERMINATION.store(error, Ordering::Release);
+}
+
+pub(crate) const TRANSPORT_MODULE: crate::plugins::Descriptor = Connection::MODULE;
+struct Connection;
+crate::plugins::builtin!(
+    Connection,
+    "common-c",
+    "GameStream transport",
+    "transport/1"
+);
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // SAFETY: only this worker calls the non-thread-safe stop after a
+        // successful start. The connection joins its producer before returning.
+        if extended::active() {
+            extended::stop();
+        } else {
+            unsafe { LiStopConnection() }
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn LiSendKeyboardEvent(key: i16, action: i8, mods: i8) -> i32;
+    fn LiSendMouseMoveEvent(x: i16, y: i16) -> i32;
+    fn LiSendMousePositionEvent(x: i16, y: i16, w: i16, h: i16) -> i32;
+    fn LiSendMouseButtonEvent(action: i8, button: i32) -> i32;
+    fn LiSendScrollEvent(clicks: i8) -> i32;
+    fn LiSendHScrollEvent(clicks: i8) -> i32;
+    fn LiSendUtf8TextEvent(p: *const u8, len: u32) -> i32;
+}
+unsafe extern "C" {
+    fn LiGetHostFeatureFlags() -> u32;
+    fn LiSendTouchEvent(phase: u8, id: u32, x: f32, y: f32, p: f32, a: f32, b: f32, r: u16) -> i32;
+    fn LiSendPenEvent(
+        phase: u8,
+        tool: u8,
+        buttons: u8,
+        x: f32,
+        y: f32,
+        p: f32,
+        a: f32,
+        b: f32,
+        r: u16,
+        tilt: u8,
+    ) -> i32;
+}
+
+fn send_desktop(message: crate::desktop::Message<'_>) -> bool {
+    if extended::active() {
+        return extended::desktop(message);
+    }
+    use crate::desktop::Message::*;
+    // SAFETY: capture is live only between successful start and connection stop.
+    unsafe {
+        (match message {
+            Key {
+                code,
+                down,
+                modifiers,
+            } => LiSendKeyboardEvent(
+                (0x8000 | u16::from(code)) as i16,
+                if down { 3 } else { 4 },
+                modifiers,
+            ),
+            Button { button, down } => {
+                LiSendMouseButtonEvent(if down { 7 } else { 8 }, button.into())
+            }
+            Move { x, y } => LiSendMouseMoveEvent(x, y),
+            Position {
+                x,
+                y,
+                width,
+                height,
+            } => LiSendMousePositionEvent(x, y, width, height),
+            Scroll { x, y } => {
+                LiSendScrollEvent(y);
+                LiSendHScrollEvent(x)
+            }
+            Text { text } => LiSendUtf8TextEvent(text.as_ptr(), text.len() as u32),
+            Contact {
+                pen,
+                phase,
+                id,
+                x,
+                y,
+                pressure,
+                major,
+                minor,
+                rotation,
+                tool,
+                buttons,
+                tilt,
+            } => {
+                if pen {
+                    LiSendPenEvent(
+                        phase, tool, buttons, x, y, pressure, major, minor, rotation, tilt,
+                    )
+                } else {
+                    LiSendTouchEvent(phase, id, x, y, pressure, major, minor, rotation)
+                }
+            }
+        }) == 0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct AudioRoute {
+    pub pad: crate::input::Intent,
+    pub speaker_mask: u16,
+    pub host_speakers: bool,
+    pub portable: bool,
+    pub optimize: bool,
+}
+impl AudioRoute {
+    // Both GameStream requests must describe the exact same speaker layout.
+    pub fn surround_info(self) -> u32 {
+        let mask = if self.speaker_mask == 0 {
+            3
+        } else {
+            self.speaker_mask
+        };
+        (u32::from(mask) << 16) | mask.count_ones()
+    }
+}
+
+struct Workers {
+    local: Option<crate::local_audio::Worker>,
+    stereo: Option<audio::Worker>,
+    requested: bool,
+}
+impl provider::Outputs for Workers {
+    fn host_fallback(&self) -> bool {
+        self.requested && self.local.is_none()
+    }
+    fn update(&mut self, muted: bool, elapsed: Option<Duration>) {
+        if let Some(sink) = self.local.as_mut() {
+            sink.mute(muted);
+            if let Some(t) = elapsed {
+                sink.check_startup(t)
+            }
+        }
+    }
+}
+impl Drop for Workers {
+    fn drop(&mut self) {
+        if let Some(worker) = self.stereo.as_mut() {
+            worker.stop();
+        }
+    }
+}

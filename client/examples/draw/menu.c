@@ -1,7 +1,7 @@
 // A menu over the stream. F8 opens it. Two halves in one library: the layer
 // shows it, desktop-input/1 gets the key it claimed and, while the menu is open,
 // whatever happens on it. The game sees none of that, and all of the rest.
-#include "draw_d3d11.h"
+#include "draw_quad.h"
 
 enum { ROWS = 3, KEY_ENTER = 40, KEY_ESCAPE = 41, KEY_F8 = 65, KEY_DOWN = 81, KEY_UP = 82 };
 static const float area[4] = {0.3f, 0.2f, 0.4f, 0.6f};
@@ -34,28 +34,22 @@ static int32_t input(void *context, const M7DesktopEventV1 *e, M7DesktopReportV1
   return 0; // the game gets nothing that was meant for the menu
 }
 
-typedef struct { Quad quad; ID3D11ShaderResourceView *white; } Menu;
+typedef struct { Quad quad; QuadTexture white; } Menu;
 
 static void finish(void *context) {
   Menu *p = (Menu *)context;
-  if (p->white) ID3D11ShaderResourceView_Release(p->white);
+  quad_release(p->white);
   quad_close(&p->quad);
   free(p);
 }
 static void *start(const M7OpenV1 *info) {
-  ID3D11Device *device = lent_device(info);
+  DrawDevice *device = lent_device(info);
   Menu *p = device ? (Menu *)calloc(1, sizeof(*p)) : NULL;
   if (!p) return NULL;
   // Three texels: a plain row, the selected one, and one that is on.
   const uint32_t texels[3] = {0xff403020, 0xffc08040, 0xff40c040};
-  D3D11_TEXTURE2D_DESC d = {.Width = 3, .Height = 1, .MipLevels = 1, .ArraySize = 1,
-    .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0}, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  D3D11_SUBRESOURCE_DATA data = {texels, sizeof(texels), 0};
-  ID3D11Texture2D *texture = NULL;
-  int ok = quad_open(&p->quad, device, NULL) && SUCCEEDED(ID3D11Device_CreateTexture2D(device, &d, &data, &texture)) &&
-    SUCCEEDED(ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource *)texture, NULL, &p->white));
-  if (texture) ID3D11Texture2D_Release(texture);
-  if (ok) return p;
+  p->white = quad_upload(device, texels, 3, 1);
+  if (p->white && quad_open(&p->quad, device, NULL)) return p;
   finish(p);
   return NULL;
 }
@@ -68,12 +62,11 @@ static int32_t layer(void *context, const M7DrawFrameV1 *frame, M7LayerV1 *out) 
   menu.changed = 0;
   if (!menu.open || !stale) return 0;
   const float panel[4] = {0, 0, 0, 0.75f};
-  ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)frame->context;
-  ID3D11DeviceContext_ClearRenderTargetView(ctx, (ID3D11RenderTargetView *)frame->target, panel);
+  quad_clear(frame, panel);
   for (int i = 0; i < ROWS; ++i) {
     const float texel[4] = {((menu.row == i ? 1 : menu.on[i] ? 2 : 0) + 0.5f) / 3, 0.5f, 0, 0};
     const float at[4] = {area[0] + 0.02f, area[1] + area[3] * i / ROWS + 0.02f, area[2] - 0.04f, area[3] / ROWS - 0.04f};
-    quad_draw(&p->quad, ctx, p->white, texel, at, 0);
+    quad_draw(&p->quad, frame->context, p->white, texel, at, 0);
   }
   return 1;
 }

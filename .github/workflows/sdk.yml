@@ -11,6 +11,7 @@ jobs:
           persist-credentials: false
       - run: cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
       - run: cargo test --manifest-path client/Cargo.toml --locked
+      - run: sudo apt-get update && sudo apt-get install -y libvulkan-dev
       - run: sh client/test-headers.sh
   modules:
     runs-on: ubuntu-24.04
@@ -32,3 +33,25 @@ jobs:
             cmake -S "client/$name" -B "$RUNNER_TEMP/$name" -DCMAKE_BUILD_TYPE=Release
             cmake --build "$RUNNER_TEMP/$name" --parallel 2
           done
+  client-runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libavcodec-dev libswscale-dev libavutil-dev libssl-dev \
+            libsdl2-dev libgl-dev libopus-dev libfreetype-dev libasound2-dev libwayland-dev \
+            libvulkan-dev libgl1-mesa-dri mesa-vulkan-drivers qt6-base-dev glslang-tools glslc xvfb xauth
+      - run: cargo test --manifest-path runtime/Cargo.toml --workspace --locked
+      - run: cargo test --manifest-path runtime/Cargo.toml --locked sdl_draw_source_pixels_and_input -- --ignored
+        env:
+          SDL_VIDEODRIVER: offscreen
+          LIBGL_ALWAYS_SOFTWARE: "1"
+      - run: sh modules/client/tests/draw-gl.sh
+      - run: sh modules/client/tests/draw-vulkan.sh
+      - run: cargo build --manifest-path examples/client/Cargo.toml --locked
+      - run: sh examples/client/smoke.sh
+      - run: python3 runtime/check-linux-timing.py examples/client/target/debug/standalone-client
+      - run: xvfb-run -a python3 runtime/tests/test-stream-providers.py

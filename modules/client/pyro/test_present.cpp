@@ -1143,7 +1143,234 @@ static void swapMotionTest(const char *file) {
   require(passed, "4K swap did not follow the recorded motion time");
 }
 
+// No codec required. Exercise the public planar format through the actual
+// Vulkan texture upload, shader, presentation slots and final RGB10 readback.
+static void planarTest() {
+  for (int profile : {0x10000, 0x20000, 0x40000, 0x80000}) {
+    const bool ten = profile >= 0x40000;
+    const bool full = profile & 0xa0000;
+    // Odd chroma stride tests buffer copy alignment between planes.
+    constexpr int width = 258, height = 258;
+    const int pixels = width * height;
+    const int samples = full ? 3 * pixels : pixels + pixels / 2;
+    std::unique_ptr<M7Display> d(m7_display_open_input(
+        nullptr, profile, width, height, ten, 1, 0, 0, nullptr, 0, 0, M7_INPUT_DECODER));
+    if (!d) throw SDL_GetError();
+    require(!d->codec, "a replacement decoder must not open the built-in codec");
+    std::vector<uint8_t> planes(samples * (ten ? 2 : 1));
+    require(m7_display_upload(d.get(), planes.data(), planes.size() - 1) < 0,
+            "short provider frame admitted");
+    for (int level : {16, 235, 126, 60, 196}) {
+      for (int i = 0; i < samples; ++i) {
+        const int v = i < pixels ? level : 128;
+        if (ten) {
+          planes[2*i] = uint8_t(v << 2);
+          planes[2*i+1] = uint8_t(v >> 6);
+        } else {
+          planes[i] = uint8_t(v);
+        }
+      }
+      if (m7_display_upload(d.get(), planes.data(), planes.size()) != 1 ||
+          m7_display_draw(d.get(), ten, 0, nullptr, 0, 0, 0, 0, nullptr, -1) ||
+          m7_display_present(d.get()))
+        throw SDL_GetError();
+      VK(vkDeviceWaitIdle(d->device));
+      const auto rgb = readback(*d);
+      const int want = int(std::round((level - 16) * 1023. / 219));
+      for (int i = 0; i < pixels; i += 137)
+        for (int shift : {0, 10, 20})
+          require(std::abs(int((rgb[i] >> shift) & 1023) - want) <= 1,
+                  "provider planes lost depth, chroma or slot identity");
+    }
+  }
+  std::puts("Planar provider upload passed at both depths and chroma modes");
+}
+
+// Simulate a plugin recording transfer commands on the presenter's device.
+// Both source and target keep GENERAL layout throughout the callback.
+static void pluginCopy(const M7DrawFrameV1 *frame, const M7ImageV1 &image) {
+  const auto &context = *static_cast<const M7VulkanFrameV1 *>(frame->context);
+  const auto &target = *static_cast<const M7VulkanImageV1 *>(frame->target);
+  const auto &source = *static_cast<const M7VulkanImageV1 *>(image.view);
+  VkImageBlit blit{};
+  blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  blit.srcOffsets[1] = {int(image.width), int(image.height), 1};
+  blit.dstOffsets[1] = {int(frame->width), int(frame->height), 1};
+  vkCmdBlitImage(context.command, source.image, VK_IMAGE_LAYOUT_GENERAL,
+                 target.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+}
+
+static void pluginTest(bool hdr) {
+  std::unique_ptr<M7Display> d(m7_display_open_input(nullptr, 0x40000, 256, 256,
+      hdr, 1, 0, 0, nullptr, 0, 0, M7_INPUT_DECODER));
+  require(bool(d), SDL_GetError());
+  auto *device = static_cast<M7VulkanDeviceV1 *>(m7_display_draw_device(d.get()));
+  require(device && device->device == d->device && device->get_proc, "missing Vulkan draw device");
+  SourceInput source{};
+  source.name = "core.video-source.test";
+  source.context = &hdr;
+  source.read = [](void *context, uint64_t, M7SourceImageV1 *out) {
+    static const uint8_t green[] = {0, 128, 0, 128};
+    static const uint8_t dark[] = {0, 8, 0, 128};
+    *out = {sizeof(*out), 1, 1, M7_SOURCE_RGBA8, 4,
+            *static_cast<bool *>(context) ? dark : green, nullptr, 1};
+    return 1;
+  };
+  LayerInput layer{};
+  layer.id = "core.video-draw.test";
+  layer.flags = M7_DRAW_PICTURE;
+  layer.run = [](void *, const M7DrawFrameV1 *frame, M7LayerV1 *state) {
+    auto *src = m7_find_image(frame, M7_IMAGE_SOURCE, "core.video-source.test");
+    auto *picture = m7_find_image(frame, M7_IMAGE_PICTURE, nullptr);
+    if (!src || !picture || picture->content[2] != .5f ||
+        bool(frame->fresh) != (frame->id == 1)) return -1;
+    if (!frame->fresh) return 0; // Retain both the surface and its input region.
+    pluginCopy(frame, *src);
+    *state = {sizeof(*state), M7_LAYER_POINTER, {0, 0, 1, .5f}};
+    return 1;
+  };
+  DrawInputs in{};
+  in.moves = in.layers = in.sources = 1;
+  in.layer = &layer;
+  in.source = &source;
+  in.view = {{.5f, 0, .5f, 1}, {0, 0, .5f, 1}};
+  in.effect.flags = M7_DRAW_PREVIOUS;
+  in.effect.run = [](void *, const M7DrawFrameV1 *frame) {
+    auto *picture = m7_find_image(frame, M7_IMAGE_PICTURE, nullptr);
+    auto *previous = m7_find_image(frame, M7_IMAGE_PREVIOUS, nullptr);
+    const auto expected = m7_generated(frame->frame) ? 1 : frame->id - 1;
+    if (!picture || picture->id != frame->id ||
+        (expected ? !previous || previous->id != expected : previous != nullptr))
+      return -1;
+    pluginCopy(frame, previous ? *previous : *picture);
+    return 1;
+  };
+
+  std::vector<uint16_t> planes(256 * 256 * 3 / 2, 512);
+  for (unsigned id = 1; id <= 4; ++id) {
+    // First original is white on the right. Two black frames exercise
+    // previous-picture access, including a second use of the first slot.
+    // Turn off all plugins on the last picture and check its full extent.
+    std::fill_n(planes.begin(), 256 * 256, id == 4 ? 940 : 64);
+    if (id == 1)
+      for (int row = 0; row < 256; ++row)
+        std::fill_n(planes.begin() + row * 256 + 128, 128, 940);
+    if (m7_display_upload(d.get(), reinterpret_cast<const uint8_t *>(planes.data()),
+                          planes.size() * sizeof(uint16_t)) != 1)
+      throw SDL_GetError();
+    const uint32_t blue = 0xff0000ff;
+    M7FrameMeta meta{{id, id * 1500, 1, 0}};
+    in.ran = 0;
+    if (id < 4) m7_display_set_draw(d.get(), &in, id, id * 16667);
+    int result = m7_display_draw_frame(d.get(), hdr, 0, &blue, 1, 1, 1, id, nullptr, -1, &meta);
+    m7_display_set_draw(d.get(), nullptr, 0, 0);
+    require(!result, SDL_GetError());
+    m7_display_finish_draw(d.get());
+    auto pixels = readback(*d);
+    auto check = [&](int x, int y, int r, int g, int b) {
+      uint32_t p = pixels[y*256 + x];
+      require(std::abs(int(p & 1023) - r) <= 3 &&
+              std::abs(int((p >> 10) & 1023) - g) <= 3 &&
+              std::abs(int((p >> 20) & 1023) - b) <= 3,
+              "Vulkan draw pixel mismatch");
+    };
+    // Opaque blue HUD above everything else (203 nit white in HDR).
+    if (hdr) check(8, 8, 296, 201, 582);
+    else check(8, 8, 0, 0, 1023);
+    if (id == 4) {
+      require(!in.ran, "unexpected plugin callback");
+      check(9, 8, 1023, 1023, 1023);
+      check(255, 255, 1023, 1023, 1023);
+      continue;
+    }
+    require(in.ran && source.result == 1 && in.effect.result == 1 &&
+            layer.result == int(id == 1) && layer.shown == M7_LAYER_POINTER &&
+            layer.area[3] == .5f, "Vulkan plugin callback failed");
+    // Dark sRGB green (8/128) at 203 nits, converted to BT.2020 PQ
+    // and premultiplied again. SDR uses the original full green.
+    auto layerOver = [&](int x, int under) {
+      if (hdr) check(x, 127, under + 53, under + 76, under + 31);
+      else check(x, 127, under, under + 514, under);
+    };
+    layerOver(128, 0); // Layer over a black bar.
+    check(128, 128, 0, 0, 0);
+    if (id <= 2) {
+      check(127, 128, 1023, 1023, 1023);
+      layerOver(127, 509);
+      if (id == 1) {
+        // A redraw has its own ID but must not advance the source history.
+        in.ran = 0;
+        m7_display_set_draw(d.get(), &in, 99, 25000);
+        int redrawn = m7_display_redraw(d.get());
+        m7_display_set_draw(d.get(), nullptr, 0, 0);
+        m7_display_finish_draw(d.get());
+        require(!redrawn && in.ran && in.effect.result == 1 && layer.result == 0 &&
+                readback(*d) == pixels, "redraw changed the picture");
+      }
+    } else {
+      check(127, 128, 0, 0, 0);
+      layerOver(127, 0);
+    }
+  }
+  std::printf("Vulkan draw (%s): source, effect, previous, viewport, redraw, retained layer, pointer, HUD and bypass passed\n",
+              hdr ? "HDR" : "SDR");
+}
+
+// The stock decoder and presenter must share one device even when a CPU
+// filter requires readback. Feed fixture.cpp's ramps, then blacken half.
+static void filteredTest(const char *file, bool ten, bool full) {
+  constexpr int w = 1280, h = 720, y = w * h;
+  const int profile = 0x10000 << (int(ten) * 2 + int(full));
+  std::unique_ptr<M7Display> d(m7_display_open_input(
+      nullptr, profile, w, h, ten, 1, 0, 0, nullptr, 0, 0, M7_INPUT_FILTER));
+  if (!d) throw SDL_GetError();
+  std::vector<uint8_t> planes((full ? 3*y : y + y/2) * (ten ? 2 : 1));
+  std::ifstream in(file, std::ios::binary);
+  for (int frame = 0; frame < 5; ++frame) {
+    auto wire = unit(in);
+    M7PyroPacket packet{uint32_t(wire.size()), M7_PYRO_RECORD_START};
+    if (m7_display_readback(d.get(), wire.data(), wire.size(), &packet, 1, 1,
+                            planes.data(), planes.size()) != int(planes.size()))
+      throw SDL_GetError();
+    if (ten) {
+      for (size_t i = 1; i < planes.size(); i += 2)
+        require(planes[i] <= 3, "CPU planes are not right-aligned 10-bit");
+      for (int i = 0; i < y/2; ++i) {
+        planes[2*i] = 64;
+        planes[2*i+1] = 0;
+      }
+    } else std::fill_n(planes.data(), y/2, 16);
+    if (m7_display_upload(d.get(), planes.data(), planes.size()) != 1 ||
+        m7_display_draw(d.get(), ten, 0, nullptr, 0, 0, 0, 0, nullptr, -1) ||
+        m7_display_present(d.get()))
+      throw SDL_GetError();
+    VK(vkDeviceWaitIdle(d->device));
+    const auto rgb = readback(*d);
+    for (int i = 0; i < y; i += 113) {
+      const int code = i < y/2 ? 0 : (i % w + frame * 37) % 210;
+      const int want = int(std::round(code * 1023. / 219));
+      for (int shift : {0, 10, 20})
+        require(std::abs(int((rgb[i] >> shift) & 1023) - want) < 65,
+                "CPU-filtered picture was lost or stale");
+    }
+  }
+  std::puts("Shared-device decode, filter and re-upload passed");
+}
+
 int main(int argc, char **argv) try {
+  if (argc == 5 && !std::strcmp(argv[1], "filtered")) {
+    filteredTest(argv[4], std::atoi(argv[2]), std::atoi(argv[3]));
+    return 0;
+  }
+  if (argc == 2 && !std::strcmp(argv[1], "plugins")) {
+    pluginTest(false);
+    pluginTest(true);
+    return 0;
+  }
+  if (argc == 2 && !std::strcmp(argv[1], "planar")) {
+    planarTest();
+    return 0;
+  }
   if (argc == 3 && !std::strcmp(argv[1], "swaps")) {
     swapMotionTest(argv[2]);
     return 0;

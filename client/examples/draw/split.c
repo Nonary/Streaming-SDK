@@ -2,7 +2,7 @@
 // camera, another computer or the test pattern. Neither the host nor the ABI
 // knows what a split screen is. It says where the stream goes, and puts the
 // second picture on a layer in the space that leaves.
-#include "draw_d3d11.h"
+#include "draw_quad.h"
 
 typedef struct { Quad quad; float share; int both; uint64_t shown; } Split;
 
@@ -11,7 +11,7 @@ static void finish(void *context) {
   free(context);
 }
 static void *start(const M7OpenV1 *info) {
-  ID3D11Device *device = lent_device(info);
+  DrawDevice *device = lent_device(info);
   Split *p = device ? (Split *)calloc(1, sizeof(*p)) : NULL;
   if (!p) return NULL;
   p->share = setting(info, "share", 50) / 100.f;
@@ -28,7 +28,7 @@ static int32_t layer(void *context, const M7DrawFrameV1 *frame, M7LayerV1 *out) 
   out->area[2] = p->both ? 1 - p->share : 0;
   out->area[3] = 1;
   if (!p->both || (!frame->fresh && p->shown == second->id)) return 0;
-  quad_draw(&p->quad, (ID3D11DeviceContext *)frame->context, second->view, second->content, out->area, 0);
+  quad_draw(&p->quad, frame->context, second->view, second->content, out->area, 0);
   p->shown = second->id;
   return 1;
 }
