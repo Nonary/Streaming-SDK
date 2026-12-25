@@ -9,8 +9,12 @@ mod player_one;
 pub mod snapshot;
 #[cfg(target_os = "linux")]
 pub use player_one::{PlayerOne, PlayerOneRoute};
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 #[cfg(target_os = "linux")]
 pub mod uinput;
+#[cfg(target_os = "macos")]
+pub use macos::{DesktopInput, MacInput, desktop_input_available, position_on_display};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -67,6 +71,8 @@ pub fn decode(kind: u32, data: &[u8]) -> Packet {
                 pressed: kind == 3,
             }
         }
+        #[cfg(target_os = "macos")]
+        (0x17, bytes) => return macos::decode_text(bytes),
         (7, [xh, xl, yh, yl]) => PointerMove {
             dx: axis(*xh, *xl),
             dy: axis(*yh, *yl),

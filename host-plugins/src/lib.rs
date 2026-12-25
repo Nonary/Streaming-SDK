@@ -4,12 +4,14 @@ mod database;
 pub mod extensions;
 #[cfg(target_os = "linux")]
 pub mod interfaces;
+#[cfg(all(target_os = "macos", feature = "macos-keychain"))]
+pub mod keychain;
 pub mod logging;
 mod module;
 #[cfg(target_os = "linux")]
 pub mod observers;
 pub mod operation;
-/// Optional Amaterasu privileged storage service with distribution-specific paths.
+/// Amaterasu's built-in host credentials and platform provisioning.
 #[cfg(feature = "amaterasu-protected-state")]
 pub mod protected;
 pub mod queue;

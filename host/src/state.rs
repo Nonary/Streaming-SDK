@@ -120,9 +120,9 @@ pub trait StateStore: Send + Sync {
     }
 }
 
-/// An independently granted store for credentials. The host binds its namespace
-/// and enforces administrator-only access to the backing storage. Modules never
-/// choose a storage path or owner. Missing grants return [`StateError::Unavailable`].
+/// An independently granted store for credentials. The host selects its namespace
+/// and OS-protected storage. Modules never choose a storage path or owner.
+/// Missing grants return [`StateError::Unavailable`].
 /// On a native worker the host mediates this capability on the same private
 /// channel as [`StateStore`]. Identical keys in the two stores are independent.
 pub trait ProtectedStateStore: Send + Sync {

@@ -47,6 +47,23 @@ to `verify_h264.py`. No display, paired device or player is required.
 For an existing C or C++ encoder, see [owner_operation.c](../../host-plugins/capi/tests/owner_operation.c).
 For signed Linux workers see the [service example](../../host-plugins/owner-interfaces.md).
 
+## Adopt the SDK desktop session
+
+[The desktop example](examples/desktop.rs) opens three capture workers in
+one session. It verifies the decorator runs on both sources, a replacement
+skips the original factory, and reopening keeps the timeline increasing.
+It uses generated CPU frames and needs no screen permission.
+
+```sh
+cargo run --locked --manifest-path examples/host-plugins/Cargo.toml --example desktop
+```
+
+In a local Terminal on an unlocked Mac, append `--features macos-keychain`
+to also create, reopen and retire a disposable record in the example's
+Keychain namespace. The example continues to have one direct dependency.
+See [host credentials](../../host-plugins/README.md#macos-host-credentials)
+for the distinction between an application ID and Keychain access.
+
 ## Pair it with the standalone viewer
 
 On Linux, use the [standalone C viewer](../plugin-only/README.md)

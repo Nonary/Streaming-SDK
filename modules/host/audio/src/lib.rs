@@ -3,14 +3,18 @@
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{LinuxDesktopAudio, LinuxDesktopAudioProvider};
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod opus;
+#[cfg(target_os = "macos")]
+pub use macos::MacDesktopAudioProvider;
 #[cfg(windows)]
 mod wasapi;
 #[cfg(windows)]
 pub use wasapi::WindowsDesktopAudioProvider;
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const CHANNELS: usize = 2;
 
 use std::{io, time::Duration};

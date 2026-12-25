@@ -491,7 +491,11 @@ Use `state::StateStore` to get, put, delete or list records under a module’s o
 
 A one-shot signed worker calls `WorkerState::stdio()` to obtain the store that the host assigned to its process. All handles share the same request channel. The host binds ownership to the pinned publisher key and signed module ID, so an update under the same identity can read previous records. Enable the `worker` feature to build the [launch counter example](examples/state_worker.rs).
 
-Use `state::ProtectedStateStore` for credentials. The operator grants it separately to a module. A native worker uses the same `WorkerState::stdio()` handle. Call `get_secret(key)` to read a value and `compare_exchange_secret(key, expected, replacement)` to create, rotate, or delete it. Use `None` for an absent value. A missing grant returns `StateError::Unavailable`. The host selects the module namespace and enforces administrator-only data-file access.
+Use `state::ProtectedStateStore` for credentials. The operator grants it separately to a module. A native worker uses the same `WorkerState::stdio()` handle. Call `get_secret(key)` to read a value and `compare_exchange_secret(key, expected, replacement)` to create, rotate, or delete it. Use `None` for an absent value. A missing grant returns `StateError::Unavailable`. The host selects the module namespace.
+
+Amaterasu stores its built-in host credentials in administrator-only storage on Linux and Windows. On macOS, run the desktop host from the signed-in user's unlocked desktop session. `protected::core_store()` uses that user's default local Keychain. Keep the same macOS account, Keychain and application signing identity across launches. A denied Keychain request fails the operation. This backend grants no worker access.
+
+Other macOS applications can enable the SDK's [`macos-keychain` feature](../host-plugins/README.md#macos-host-credentials) to open their own namespace. The guide includes a native check for an unlocked desktop session.
 
 ## Application frame limiting
 

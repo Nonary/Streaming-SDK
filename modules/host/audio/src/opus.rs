@@ -78,6 +78,32 @@ unsafe fn load_library() -> Result<Library, libloading::Error> {
     unsafe { Library::new("libopus.so.0") }
 }
 
+#[cfg(target_os = "macos")]
+unsafe fn load_library() -> Result<Library, libloading::Error> {
+    // A signed app can carry its own codec. Development builds can use
+    // Homebrew on Apple Silicon or Intel without searching the current directory.
+    let bundled = std::env::current_exe().ok().and_then(|exe| {
+        let contents = exe.parent()?.parent()?;
+        exe.parent()?
+            .ends_with("Contents/MacOS")
+            .then(|| contents.join("Frameworks/libopus.0.dylib"))
+    });
+    let mut paths = bundled.into_iter().chain([
+        "/opt/homebrew/opt/opus/lib/libopus.0.dylib".into(),
+        "/opt/homebrew/lib/libopus.0.dylib".into(),
+        "/usr/local/opt/opus/lib/libopus.0.dylib".into(),
+        "/usr/local/lib/libopus.0.dylib".into(),
+    ]);
+    let mut result = unsafe { Library::new(paths.next().unwrap()) };
+    for path in paths {
+        if result.is_ok() {
+            break;
+        }
+        result = unsafe { Library::new(path) };
+    }
+    result
+}
+
 #[cfg(windows)]
 pub(super) unsafe fn load_library() -> Result<Library, libloading::Error> {
     use libloading::os::windows::{LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, Library as WinLibrary};

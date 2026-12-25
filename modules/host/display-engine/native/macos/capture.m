@@ -60,6 +60,12 @@ static int waitForStartup(dispatch_semaphore_t ready, VSStartup startup) {
     }
 }
 
+uint64_t vs_mac_capture_clock_ns(void) {
+    CMTime now = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()),
+                                    NSEC_PER_SEC, kCMTimeRoundingMethod_Default);
+    return CMTIME_IS_NUMERIC(now) && now.value > 0 ? (uint64_t)now.value : 0;
+}
+
 int vs_mac_preflight(void) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {

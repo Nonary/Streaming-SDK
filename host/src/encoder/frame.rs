@@ -330,6 +330,28 @@ pub enum EncoderFrame {
 }
 
 impl EncoderFrame {
+    /// Retain an independent read of an immutable Core Video image. The
+    /// capture owner keeps the original buffer out of its recycle pool until
+    /// all readers retire. Never duplicate handles that need ownership
+    /// transfer or a new synchronization operation (such as a keyed mutex).
+    pub fn retain_cv_pixel_buffer(&self) -> Option<Self> {
+        let Self::Native(frame) = self else {
+            return None;
+        };
+        if !frame.resource.cv_pixel_buffer || self.validate().is_err() {
+            return None;
+        }
+        Some(Self::Native(NativeFrame {
+            resource: NativeResource {
+                handle: frame.resource.handle,
+                synchronization: NativeSync::Ready,
+                cv_pixel_buffer: true,
+                owner: frame.resource.retain(),
+            },
+            ..*frame
+        }))
+    }
+
     pub fn kind(&self) -> FrameKind {
         match self {
             Self::Cpu(frame) => FrameKind::Cpu(frame.format),

@@ -62,6 +62,7 @@
 //! ```
 
 mod audit;
+pub mod desktop_session;
 pub mod drivers;
 pub mod encoder;
 mod network;

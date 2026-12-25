@@ -15,6 +15,42 @@ pub use blank::BlackFrames;
 pub type ProviderError = Box<dyn std::error::Error + Send + Sync>;
 pub type ProviderResult<T> = Result<T, ProviderError>;
 
+/// One complete Moonlight text packet. Its contents are never included in
+/// debug output. Longer strings must be split on UTF-8 character boundaries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct KeyboardText {
+    bytes: [u8; Self::MAX_BYTES],
+    len: u8,
+}
+
+impl KeyboardText {
+    pub const MAX_BYTES: usize = 32;
+
+    /// Reject empty or oversized packets without truncating text.
+    pub fn new(text: &str) -> Option<Self> {
+        if text.is_empty() || text.len() > Self::MAX_BYTES {
+            return None;
+        }
+        let mut bytes = [0; Self::MAX_BYTES];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Some(Self {
+            bytes,
+            len: text.len() as u8,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)])
+            .expect("KeyboardText contains only complete UTF-8 strings")
+    }
+}
+
+impl std::fmt::Debug for KeyboardText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyboardText([redacted])")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InputEvent {
@@ -23,6 +59,8 @@ pub enum InputEvent {
         usage: u16,
         pressed: bool,
     },
+    /// Committed Unicode text. Requires the same permission as a key event.
+    Text(KeyboardText),
     PointerMove {
         dx: i32,
         dy: i32,

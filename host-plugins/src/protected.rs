@@ -1,5 +1,5 @@
-//! Privileged backing storage. Namespaces are assigned by the host before
-//! serving a request. Only this module constructs the on-disk secret store.
+//! Protected backing storage. The host assigns namespaces before serving
+//! requests. Only this module selects the platform credential store.
 use crate::Error;
 use std::sync::Arc;
 use vibeshine_sdk::state::ProtectedStateStore;
@@ -10,7 +10,7 @@ use {
     vibeshine_sdk::state::{StateResult, StateStore},
 };
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) const CORE: &str = "builtin:vibeshine-core";
 
 #[cfg(any(target_os = "linux", windows))]
@@ -46,7 +46,11 @@ pub fn core_store() -> Result<Arc<dyn ProtectedStateStore>, Error> {
     {
         windows::open(CORE)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::keychain::core_store()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         Err("no administrator-protected state backend on this operating system".into())
     }

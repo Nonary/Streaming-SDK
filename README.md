@@ -27,7 +27,7 @@ runs independent implementations at both ends of a TCP stream.
 | --- | --- | --- |
 | Linux | SDL OpenGL, VA-API, optional Vulkan and PyroWave | DMA-BUF capture hooks, desktop providers, FFmpeg |
 | Windows | DXGI, D3D11 and optional PyroWave DLL | CPU or native frames, desktop providers, FFmpeg |
-| macOS | SDL, OpenGL drawing and VideoToolbox | CPU frames, Core Video buffers and VideoToolbox |
+| macOS | SDL, OpenGL drawing and VideoToolbox | [ScreenCaptureKit, VideoToolbox, system audio and Quartz](modules/host/README.md#macos-desktop-capture), [Keychain](host-plugins/README.md#macos-host-credentials) |
 | Android ARM64 | [SDLActivity example](examples/client/android/README.md), OpenGL ES, MediaCodec | [App-authorized frame handoff](host/android.md) and MediaCodec |
 
 Each role has a small consumer with one direct Rust dependency. The [host example](host/examples/standalone) runs a capture loop with synthetic frames and a hook. The [player](examples/client) runs offline or connects to a paired host. Both work without an application checkout. Hardware acceleration depends on the device and codec. The [client guide](runtime/README.md#presentation-and-providers) lists display and decoder limits. See the [host provider matrix](modules/host/README.md) for features the embedding host must supply, including platform permissions and display capture.

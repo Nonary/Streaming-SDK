@@ -14,6 +14,14 @@ unsafe extern "C" {
 
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
+#[test]
+fn capture_clock_advances_without_opening_a_display() {
+    let start = capture_clock_ns();
+    assert!(start > 0);
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    assert!(capture_clock_ns() > start);
+}
+
 // SCFrameStatus in SCStream.h.
 enum Sample {
     Complete,

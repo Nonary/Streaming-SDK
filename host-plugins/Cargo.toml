@@ -21,8 +21,15 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibesh
 disallowed_methods = "deny"
 
 [features]
-# Only for the host that provisions the system service and protected store.
-amaterasu-protected-state = []
+# Amaterasu's platform stores include the same desktop Keychain backend.
+amaterasu-protected-state = ["macos-keychain"]
+macos-keychain = [
+    "dep:core-foundation",
+    "dep:libc",
+    "dep:security-framework",
+    "dep:security-framework-sys",
+    "dep:zeroize",
+]
 
 [dependencies]
 vibeshine = { package = "streaming-host-services", path = "services" }
@@ -40,6 +47,11 @@ rustix = { version = "1.1", features = ["event", "fs", "process", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 getrandom = { version = "0.3", features = ["std"] }
+core-foundation = { version = "0.10.1", optional = true }
+libc = { version = "0.2", optional = true }
+security-framework = { version = "3.7", default-features = false, optional = true }
+security-framework-sys = { version = "2.17", default-features = false, optional = true }
+zeroize = { version = "1", optional = true }
 
 [dev-dependencies]
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }

@@ -10,8 +10,8 @@ providers to register, which services to grant and how to recover from failure.
 | [FFmpeg encoder](encode) | NVENC, VA-API, Vulkan | Quick Sync, AMD, Media Foundation | VideoToolbox | MediaCodec |
 | [PyroWave](encode-pyrowave) and [TrueHDR](encode-truehdr) | Native providers | Native providers, Auto HDR | App provider | App provider |
 | [Display management](display-engine) and [capture](virtual-screen) | Virtual Screen and DRM | Display management, app capture | [ScreenCaptureKit](#macos-desktop-capture) or app capture | [App projection and SDK frame import](../../host/android.md) |
-| [Desktop audio](audio) | Pulse monitor | WASAPI loopback | App provider | App provider |
-| [Input packets](input-devices) | Decode and uinput | Decode and SendInput | Decode, app delivery | Decode, app delivery |
+| [Desktop audio](audio) | Pulse monitor | WASAPI loopback | ScreenCaptureKit, macOS 13+ | App provider |
+| [Input packets](input-devices) | Decode and uinput | Decode and SendInput | [Quartz keyboard and mouse](input-devices/README.md) | Decode, app delivery |
 | [Clipboard text](desktop-clipboard) | Wayland, X11 or Plasma | Native x64 | pbcopy and pbpaste | App provider |
 | [Steam library](steam-library) | Desktop | Desktop | Desktop | Explicit library roots only |
 
@@ -67,7 +67,8 @@ SDK headers for ScreenCaptureKit. Its runtime requirements are macOS 12.3
 or later and the app’s Screen Recording grant. `has_screen_capture_access()`
 checks the existing grant without prompting. The app controls consent.
 
-1. Pin `macos::CaptureOutput::select(Some(display_id))` or select the main
+1. Use `macos::active_outputs()` for a display picker.
+   Pin `macos::CaptureOutput::select(Some(display_id))` or select the main
    display with `None`. An unavailable explicit ID fails without switching
    displays.
 2. On the capture worker, call `MacCapture::open_pinned(&output, width,
@@ -83,6 +84,17 @@ an existing source, call `open_capture_for` with the pinned request and open
 the built-in or application provider inside the owner closure. Permission
 checks for that provider belong inside the closure too. An alternate source
 can run without ever starting ScreenCaptureKit.
+
+For continuous delivery, the [desktop session helpers](../../host-plugins/README.md#desktop-sessions)
+can handle idle capture, delayed encoder output and source reopens. Use
+`macos::capture_clock_ns` when comparing capture timestamps with host time.
+
+The [audio provider](audio/src/macos.rs) needs macOS 13+, Screen Recording
+permission and `libopus.0.dylib` in `Contents/Frameworks` or Homebrew.
+It delivers the stereo system mix and does not access the microphone.
+The [input provider](input-devices/README.md) requires separate Accessibility
+permission. Hosts can use the [Keychain store](../../host-plugins/README.md#macos-host-credentials)
+without linking any capture, audio or input implementation.
 
 For macOS tests, the optional `test-capture` feature supplies
 `MacCapture::test_pattern`. It sends one generated NV12 IOSurface through

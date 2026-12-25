@@ -37,6 +37,7 @@ def check(root, args):
         raise RuntimeError(f"unexpected host dependency graph {local}")
     print("Standalone host source packages", sorted(local), flush=True)
     run("cargo", "run", "--locked", "--manifest-path", manifest)
+    run("cargo", "run", "--locked", "--manifest-path", manifest, "--example", "desktop")
     debug = Path(metadata["target_directory"]) / "debug"
     if args.ffmpeg:
         host = debug / (binary["name"] + (".exe" if os.name == "nt" else ""))

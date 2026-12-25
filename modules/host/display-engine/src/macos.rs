@@ -48,6 +48,8 @@ impl fmt::Debug for CaptureOutput {
 }
 
 unsafe extern "C" {
+    fn CGGetActiveDisplayList(max: u32, ids: *mut u32, count: *mut u32) -> i32;
+    fn vs_mac_capture_clock_ns() -> u64;
     fn vs_mac_preflight() -> i32;
     fn vs_mac_display(requested: u32, output: *mut CaptureOutput) -> i32;
     fn vs_mac_open(
@@ -62,6 +64,13 @@ unsafe extern "C" {
     fn vs_mac_take(session: *mut c_void, pixel: *mut usize, timestamp_ns: *mut u64) -> i32;
     fn vs_mac_close(session: *mut c_void) -> i32;
     fn vs_mac_release_pixel(pixel: usize);
+}
+
+/// Host time in the same monotonic clock domain as the capture presentation
+/// timestamps. Zero means the clock is unavailable.
+pub fn capture_clock_ns() -> u64 {
+    // SAFETY: Core Media reads its process-independent host clock by value.
+    unsafe { vs_mac_capture_clock_ns() }
 }
 
 // Keep these codes in step with native/macos/capture.m. Never forward
@@ -114,6 +123,24 @@ fn reason(status: i32) -> &'static str {
 pub fn has_screen_capture_access() -> bool {
     // SAFETY: The preflight takes no arguments and transfers no resources.
     unsafe { vs_mac_preflight() != 0 }
+}
+
+/// Discover active display IDs and pixel dimensions for an output picker.
+/// This queries Core Graphics metadata only. Select the chosen ID again at
+/// admission so unplugging a display cannot silently select another one.
+pub fn active_outputs() -> ProviderResult<Vec<CaptureOutput>> {
+    let mut ids = [0u32; 128];
+    let mut count = 0;
+    // SAFETY: The arrays have space for exactly the requested number of
+    // CGDirectDisplayIDs and one count. Neither pointer escapes this call.
+    let status = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    if status != 0 || count as usize > ids.len() {
+        return Err("Core Graphics display inventory unavailable".into());
+    }
+    ids[..count as usize]
+        .iter()
+        .map(|id| CaptureOutput::select(Some(*id)))
+        .collect()
 }
 
 impl CaptureOutput {

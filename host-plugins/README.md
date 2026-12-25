@@ -224,8 +224,76 @@ Settings, linked operations, stages, session hooks and signed bundle management 
 on Linux, Windows, macOS and Android. Android apps supply private writable
 paths. The isolated native worker launcher requires Linux, Python 3,
 Bubblewrap and usable namespaces. Other platforms never silently launch
-these workers in process. The `amaterasu-protected-state` feature is reserved
-for deployments that provision Amaterasu's protected storage service.
+these workers in process.
+
+## Desktop sessions
+
+Applications that already supply capture, encoding and transport can
+keep using the operation builder alone. To use the SDK video workers,
+import `streaming_host_plugins::services::desktop_session`. The
+[implementation](services/src/desktop_session.rs) and
+[executable tests](services/src/desktop_session/tests.rs) are independent of
+the application and wire protocol.
+
+1. Start one `DesktopSession` per stream. Open the selected capture layer
+   on `session.input()`. A capture reopen can reuse this input, retaining
+   the timeline without retaining the previous desktop image.
+2. Use `DesktopSession::first_frame` to validate a source. On event-driven
+   desktops a host can put `CadencedCapture` inside the owner factory.
+   Give it the source clock and a safe retain function, such as
+   `EncoderFrame::retain_cv_pixel_buffer`. Only a successful idle poll permits
+   repetition. A replacement can supply a different cadence.
+3. Start the encoder for that input and call `qualify` with a deadline and a
+   cancellation callback. For host-specific frame types use `qualify_with`.
+   Send the returned access units, including the initial keyframe, through
+   your transport. Keep polling while the stream is active.
+4. Stop capture before calling `drain` at shutdown. Draining a running
+   encoder to obtain its first frame can end the stream prematurely.
+
+## macOS host credentials
+
+Enable `macos-keychain` to keep your own host's credentials in the signed-in
+user's local Keychain. Your application retains its identity format and
+streaming code. Amaterasu selects the same backend with its own built-in
+namespace through `amaterasu-protected-state`. Other applications can leave
+that feature disabled.
+
+```toml
+[dependencies]
+streaming-host-plugins = { path = "sdk/host-plugins", features = ["macos-keychain"] }
+```
+
+```rust,no_run
+# #[cfg(all(target_os = "macos", feature = "macos-keychain"))]
+fn provision(identity: &[u8]) -> Result<(), streaming_host_plugins::Error> {
+    let credentials = streaming_host_plugins::keychain::open("com.example.host")?;
+    credentials.compare_exchange_secret("identity/v1", None, Some(identity))?;
+    Ok(())
+}
+```
+
+Choose a stable application ID in trusted host configuration. Use up to 128
+lowercase ASCII letters, digits, dots, hyphens or underscores, starting with a
+letter. Distinct IDs keep the same literal key separate. The ID names a scope.
+macOS enforces Keychain access for the host application. Share a handle only
+with code authorized to read every credential in its scope.
+
+Call `get_secret("identity/v1")` to reopen a record. Creating an existing record
+returns `StateError::Conflict`. To rotate or delete it, supply the previous bytes
+as the expected value and pass the new bytes or `None` as the replacement.
+A denied request returns an error. Keep the same macOS account, default local
+Keychain and application signing identity across launches.
+
+To run the native check, open Terminal on the unlocked Mac and run this from
+the SDK root. An SSH session may lack access to the desktop user's Keychain.
+The test provisions two randomly scoped fixtures, reopens a store, checks
+concurrent rotation and retires both records.
+
+```sh
+cargo test --locked --manifest-path host-plugins/Cargo.toml -p streaming-host-plugins \
+  --features macos-keychain --lib keychain_provisions_reopens_scopes_and_retires \
+  -- --ignored --test-threads=1
+```
 
 ## C and C++ hosts
 
