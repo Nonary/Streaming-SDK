@@ -1,6 +1,6 @@
 # VRR controller and provider tests
 
-From the Moonlight 7 root, run `scripts/test-vrr-buffer.sh -j3`. The script
+From the Streaming SDK root, run `scripts/test-vrr-buffer.sh -j3`. The script
 builds in a temporary directory. Set `VRR_TEST_BUILD` to an absolute build
 directory to reuse it. The last arguments go to CTest. To rerun only the
 provider test, use `scripts/test-vrr-buffer.sh -R '^scheduled_vrr$'`.

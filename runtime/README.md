@@ -90,6 +90,8 @@ python3 -B runtime/tests/test-media-providers.py
 xvfb-run -a python3 -B runtime/tests/test-sdk-cases.py
 ```
 
+The [native checks and replay tools](../scripts/README.md) cover the public C interface, SDL HUD, input, Wayland and VRR scheduling without an application checkout.
+
 The [paired playback check](tests/check-live-video.sh) runs a separate local Vibeshine host over loopback, two private X11 displays and a disposable profile. It requires the tools listed in the script. Use `bash runtime/tests/check-live-video.sh --embedded` for the public `watch` API. Run separately with `--audio` for channel checks, `--resume-status` for retained sessions or `--vaapi-recovery` for the specified Intel render node.
 
 ## Verify on macOS

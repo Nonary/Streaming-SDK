@@ -1,4 +1,4 @@
-// Compiled once per slot by scripts/test-media-providers.py. The only shared
+// Compiled once per slot by runtime/tests/test-media-providers.py. The only shared
 // state is a fixture log. Any call on another thread fails the test.
 #include "repair_provider.h"
 #include <stdio.h>

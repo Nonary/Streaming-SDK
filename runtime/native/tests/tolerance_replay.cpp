@@ -2,6 +2,7 @@
 // Compare each provider's own accepted deadlines and modeled independent flips;
 // the original RTP, arrivals and service costs are common, the schedules are not.
 #include "../pacing_provider.h"
+#include "../../../modules/client/tests/score_reference.h"
 #include "../../../modules/client/qt-vrr/app/streaming/video/ffmpeg-renderers/pacer/vrr/scheduledlead.h"
 #include <dlfcn.h>
 
@@ -141,19 +142,29 @@ bool replay(const M7PacingV1& api, bool candidate, const std::string& name, cons
         Us id, at;
     };
     std::deque<Flip> pending;
+    M7PolicyStats stats{}, report{};
     M7PacingScore counts{};
+    HandoffReference measured;
+    const bool hasSchedule = m7_pacing_has_intended_interval(&api);
     bool counted = false;
     auto feedback = [&](Us now) {
         while (!pending.empty() && pending.front().at <= now) {
             const auto flip = pending.front();
             api.displayed(p, flip.id, flip.at, now);
-            if (flip.id == end) counted = m7_pacing_score(&api, p, now, &counts);
+            if (flip.id == end) {
+                counted = m7_pacing_score(&api, p, now, &counts);
+                // Sample severity at the same boundary as the counts, before
+                // the clean recovery tail starts changing the measured score.
+                if (counted && counts.display && hasSchedule) {
+                    measured.expire(now, second * profile.history);
+                    api.snapshot(p, now, &report, nullptr, 0);
+                }
+            }
             pending.pop_front();
         }
     };
     Us available = 0, shown = 0, sum = 0, peak = 0, pressurePeak = 0;
     Score accepted, display, recovery;
-    M7PolicyStats stats{}, report{};
     std::vector<Us> latency;
     size_t stableFrom = end, drops = 0;
     bool continuous = false;
@@ -188,6 +199,7 @@ bool replay(const M7PacingV1& api, bool candidate, const std::string& name, cons
         // Serial decode, guarded enqueue, 1 ms upload, one panel refresh floor.
         const Us submitted = std::max(ready + 10, target - lead);
         api.commit(p, i + 1, submitted, 1, latch, target);
+        const Us intended = hasSchedule ? api.intended_interval(p) : 0;
         available = submitted + 200;
         const Us handoff = std::max(target, submitted);
         shown = std::max({handoff, submitted + 1000, shown + refresh});
@@ -201,6 +213,11 @@ bool replay(const M7PacingV1& api, bool candidate, const std::string& name, cons
         if (i < end) {
             accepted.observe(handoff, profile.tolerance, adjacent);
             display.observe(shown, profile.tolerance, adjacent);
+            // Keep raw adjacent-interval variation in the CSV. The provider
+            // scores each measured flip interval against its own committed
+            // source interval, including zero on a cadence discontinuity.
+            if (hasSchedule && load != Load::Recorded)
+                measured.record(shown, intended, profile.tolerance, second * profile.history);
             latency.push_back(shown - frame.receive_us);
             sum += stats.applied_us;
             peak = std::max(peak, stats.applied_us);
@@ -237,9 +254,28 @@ bool replay(const M7PacingV1& api, bool candidate, const std::string& name, cons
     const char* failure = nullptr;
     if (drops || accepted.pairs != end - 2 || report.evaluated_us < 45 * second)
         failure = "missing synthetic frames or coverage";
-    if (!counted || !counts.display || counts.matched != end || counts.eligible + counts.unavoidable != display.pairs ||
-        counts.failed + counts.unavoidable != display.failed)
-        failure = "jitter counts disagree with independent synthetic flips";
+    if (!counted || !counts.display || counts.matched != end)
+        failure = "missing synthetic display feedback";
+    else if (hasSchedule) {
+        // History includes startup and unscored gaps. Only eligible intervals
+        // contribute to severity. A miss must never round up to perfection.
+        if (measured.elapsed < 45 * second || counts.unavoidable ||
+            counts.eligible != measured.pairs.size() || counts.failed != measured.misses ||
+            report.evaluated_us != counts.history_us || counts.window_us != second * profile.history) {
+            failure = "scheduled coverage disagrees with independent synthetic flips";
+        } else {
+            const Us goal = Us(profile.goal) * 100;
+            Us expected = measured.ppm();
+            if (measured.misses && expected == 1000000) --expected;
+            if (expected >= goal && measured.penalty * 1000000 > double(1000000 - goal) * measured.elapsed)
+                expected = goal - 1;
+            if (report.quality_ppm != expected)
+                failure = "scheduled severity disagrees with independent synthetic flips";
+        }
+    } else if (counts.eligible + counts.unavoidable != display.pairs ||
+               counts.failed + counts.unavoidable != display.failed) {
+        failure = "legacy jitter counts disagree with independent synthetic flips";
+    }
     if (load == Load::Clean && (accepted.percent() < 99 || display.percent() < 99 || report.quality_ppm < 990000 ||
                                 stats.applied_us > 250))
         failure = "clean cadence did not settle";

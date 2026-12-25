@@ -201,7 +201,8 @@ static void ordinary_vrr(struct fixture *f, struct wl_surface *surface)
                       .displayed=displayed, .snapshot=snapshot, .score=score, .timed_ready=timed_ready};
     t->api = &api;
     t->policy = &policy;
-    t->scheduled = t->adaptive = t->quiet = 1;
+    assert(!t->log_frames);
+    t->scheduled = t->adaptive = 1;
     t->flip_tolerance = 500;
     t->refresh_us = 8333;
     t->module = dlopen(NULL, RTLD_NOW);
@@ -1055,7 +1056,8 @@ static void timed_fifo(struct fixture *f, struct wl_surface *surface)
     assert(t);
     pump(f, t);
     pump(f, t);
-    t->scheduled = t->adaptive = t->quiet = t->swap_mode = 1;
+    assert(!t->log_frames);
+    t->scheduled = t->adaptive = t->swap_mode = 1;
     t->flip_tolerance = 500;
     // Start at 60 Hz, then learn the 120 Hz output from feedback. Put
     // the first release inside the watchdog while allowing four timestamps
@@ -1430,7 +1432,11 @@ int main(int argc, char **argv)
     assert(fixture.surface);
     assert(wl_global_create(fixture.server, &wp_presentation_interface, 1, &fixture, bind_presentation));
     struct tracker *tracker = open_tracker(NULL, fixture.client, (struct wl_surface *)surface);
-    assert(tracker);
+    assert(tracker && !tracker->log_frames);
+    // Enable before the compositor announces its clock. Reusing the tracker
+    // must preserve the original listener and the accounting for pending IDs.
+    assert(!ml_feedback_enable_logging(NULL));
+    assert(ml_feedback_enable_logging(tracker) && tracker->log_frames);
     ml_feedback_request(tracker, 1);
     assert(tracker->unavailable == 1);
     pump(&fixture, tracker);
@@ -1439,6 +1445,7 @@ int main(int argc, char **argv)
     for (unsigned i = 2; i <= 10; ++i) {
         ml_feedback_request(tracker, i);
     }
+    assert(ml_feedback_enable_logging(tracker));
     assert(tracker->requested == 8 && tracker->capacity == 1);
     assert(wl_display_flush(fixture.client) >= 0);
     assert(wl_event_loop_dispatch(wl_display_get_event_loop(fixture.server), 0) == 0);
@@ -1458,6 +1465,7 @@ int main(int argc, char **argv)
         assert(tracker->pending[i].proxy);
     }
     ml_feedback_suspend(tracker);
+    assert(!ml_feedback_enable_logging(tracker));
     assert(tracker->disposed == 6);
     for (unsigned i = 0; i < 8; ++i) {
         assert(!tracker->pending[i].proxy);
@@ -1472,7 +1480,8 @@ int main(int argc, char **argv)
     assert(tracker);
     pump(&fixture, tracker);
     pump(&fixture, tracker);
-    tracker->scheduled = tracker->quiet = 1;
+    assert(!tracker->log_frames);
+    tracker->scheduled = 1;
     for (unsigned id=1; id<=3; ++id) {
         ml_feedback_request(tracker,id);
         ml_feedback_request(tracker,id+1);

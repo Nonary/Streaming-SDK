@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libavcodec-dev libswscale-dev libavutil-dev libssl-dev \
+          sudo apt-get install -y libavcodec-dev libavformat-dev libswscale-dev libavutil-dev libssl-dev \
             libsdl2-dev libgl-dev libopus-dev libfreetype-dev libasound2-dev libwayland-dev \
             ffmpeg openssl libgles-dev libvulkan-dev libgl1-mesa-dri mesa-vulkan-drivers qt6-base-dev glslang-tools glslc xvfb xauth patchelf
       - name: Test the Qt client adapter without a launcher
@@ -76,6 +76,26 @@ jobs:
           python3 -B runtime/tests/test-module-updates.py "$player"
           xvfb-run -a python3 -B runtime/tests/test-sdk-cases.py
           xvfb-run -a python3 -B runtime/tests/test-planar-providers.py "$player" --vulkan
+      - name: Exercise native adapters and pacing from the SDK alone
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          SDL_AUDIODRIVER: dummy
+          SDL_VIDEODRIVER: dummy
+        run: |
+          bash scripts/test-stream-compat.sh
+          bash scripts/check-stream-mode.sh
+          bash scripts/check-sdl-hud.sh
+          bash scripts/check-wayland-feedback-lifecycle.sh
+          bash scripts/test-dualsense-feedback.sh
+          bash scripts/test-qt-pacer.sh
+          bash scripts/test-pacing-adapter.sh
+          bash scripts/test-vrr-buffer.sh -j2
+          bash scripts/replay-whole-frame.sh --self-test
+          module="$RUNNER_TEMP/core-vrr"
+          cmake -S modules/client/core-vrr -B "$module" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$module"
+          # Same input provider in both columns checks the reference scoring.
+          bash scripts/replay-vrr-tolerance.sh "$module/core.vrr.so" "$module/core.vrr.so"
       - name: Package an independent player and roll back each shared module
         run: |
           cargo fetch --manifest-path modules/Cargo.toml --locked
