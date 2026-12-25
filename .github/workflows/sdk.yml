@@ -222,6 +222,8 @@ jobs:
         shell: msys2 {0}
         env:
           CMAKE_GENERATOR: Ninja
+          # Use the same UCRT64 OpenSSL DLLs as the native transport.
+          OPENSSL_STATIC: "0"
           SDL_AUDIODRIVER: dummy
           SDL_VIDEODRIVER: dummy
           PYTHONUTF8: '1'

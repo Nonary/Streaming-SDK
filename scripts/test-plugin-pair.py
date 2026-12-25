@@ -1,6 +1,7 @@
 """Check independent host and viewer hooks on opposite ends of a real H.264 stream."""
 import argparse
 from contextlib import ExitStack
+from itertools import zip_longest
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,7 +31,9 @@ def verify(args, work, cleanup):
     # Start with the unchanged viewer. Then run the owner's filter on its
     # own, decorate it, select a replacement and finally restore it.
     modes = ["plain", "levels", "owner", "decorated", "replacement", "decorated"]
-    for mode, (source, gain, rgb) in zip(modes, streams, strict=True):
+    for mode, stream in zip_longest(modes, streams):
+        client.check(mode is not None and stream is not None, "unexpected host stream count")
+        source, gain, rgb = stream
         # The example decoder produces RGB. The example viewer expects 720p I420.
         frames = subprocess.check_output(
             [*client.FFMPEG, "-f", "rawvideo", "-video_size", "160x90", "-pix_fmt", "rgb24",

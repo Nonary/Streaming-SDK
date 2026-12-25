@@ -49,10 +49,11 @@ For signed Linux workers see the [service example](../../host-plugins/owner-inte
 
 ## Pair it with the standalone viewer
 
-In a full SDK checkout on Linux, use the [standalone C viewer](../plugin-only/README.md)
+On Linux, use the [standalone C viewer](../plugin-only/README.md)
 at the receiving end. It has its own client manager and settings. These
 commands use Cargo's default target directories and need the viewer's
-build dependencies and Python 3.10 or later.
+build dependencies and Python 3.9 or later. Only the two plugin managers and
+the example sources are needed. Both applications keep their own stream loops.
 
 ```sh
 cargo build --locked --manifest-path examples/host-plugins/Cargo.toml

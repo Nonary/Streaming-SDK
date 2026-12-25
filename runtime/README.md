@@ -4,7 +4,7 @@ The `streaming-client` crate owns pairing, session negotiation, transport, audio
 
 If your app already handles playback, use the [standalone plugin manager](../plugins/README.md) for discovery, configuration and provider loading. The full runtime exposes this same manager through `Client::plugins()` and registers its built-in providers with it.
 
-To keep an application provider when adopting the player, call `Application::initialize_with_plugins(paths, |manager| { ... })`. Use the [same registration API](../plugins/README.md#let-plugins-call-or-replace-an-existing-implementation) in the callback and return `Ok(())`. Repeat the registration in each worker or launcher process. The player supplies ordinary open requests. Use the standalone manager when an adapter needs a borrowed stream pointer. The [Linux integration test](tests/linked_filter.rs) plays the complete sample through an application filter.
+To keep an application provider when adopting the player, call `Application::initialize_with_plugins(paths, |manager| { ... })`. Use the [same registration API](../plugins/README.md#let-plugins-call-or-replace-an-existing-implementation) in the callback and return `Ok(())`. Repeat the registration in each worker or launcher process. The player supplies ordinary open requests. Use the standalone manager when an adapter needs a borrowed stream pointer. The [desktop integration test](tests/linked_filter.rs) plays the sample through an application filter and checks the changed pixels in an application renderer.
 
 ## Run without an application checkout
 
@@ -135,6 +135,8 @@ Run the graphical checks in a signed-in desktop session. The draw test builds it
 
 ```sh
 export CMAKE_GENERATOR=Ninja
+# Link Rust and the native transport to the same UCRT64 OpenSSL DLLs.
+export OPENSSL_STATIC=0
 cargo test --manifest-path runtime/Cargo.toml --workspace --locked
 cargo build --manifest-path examples/client/Cargo.toml --locked --release
 examples/client/target/release/standalone-client.exe play runtime/assets/sweep-720p.h264au
