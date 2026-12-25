@@ -3,7 +3,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #endif
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 #include "stream_stats.h"
 #include "dualsense/feedback.h"
 #endif
@@ -84,7 +84,7 @@ static int submit(PDECODE_UNIT unit) {
   uint64_t before = ml_frame_clock(), from = LiGetMicroseconds(), after = ml_frame_clock();
   uint64_t to = after-before <= 100 ? before+(after-before)/2 : 0;
   uint32_t modeled_lead_us = 0;
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
   // Poll common-c RTT only from inside a live video callback.
   static uint64_t polled;
   static uint32_t rtt, variance;
@@ -158,7 +158,7 @@ int ml_copy_unit(const void *opaque, uint8_t *out, size_t len,
   return offset == len && !count ? 0 : -1;
 }
 
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 extern int m7_pad_effect(uint32_t, uint16_t, uint16_t, uint32_t, const uint8_t*, uint16_t);
 void ml_motors(uint16_t pad, uint16_t low, uint16_t high) {
   if (!pad && !m7_pad_effect(1, low, high, 0, NULL, 0)) ml_pad_rumble(pad, low, high);
@@ -225,7 +225,7 @@ int ml_stock_connect(const char *address, const char *version,
   listener.stageFailed = fail_stage;
   listener.connectionTerminated = ml_terminated;
   video.setup = setup;
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
   listener.rumble = ml_motors;
   listener.rumbleTriggers = ml_triggers;
   listener.setControllerLED = ml_pad_light;
@@ -242,7 +242,7 @@ int ml_stock_connect(const char *address, const char *version,
   return LiStartConnection(&server, &config, &listener, &video, &audio, NULL, 0,
                            NULL, 0);
 }
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 typedef struct {
   uint32_t buttons;
   uint8_t lt, rt;

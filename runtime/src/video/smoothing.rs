@@ -1,4 +1,4 @@
-//! Linux video-repair/1 host. The plugin draws into SDL's current framebuffer
+//! SDL and Vulkan video-repair/1 host. The plugin draws into SDL's current framebuffer
 //! or supplies a motion phase for the Vulkan presenter.
 //! Only this presenter waits and swaps. Targets are monotonic, never scanout data.
 use super::*;
@@ -97,8 +97,8 @@ impl Smoothing {
         profile: Profile,
         tolerance: u32,
     ) -> Result<Self> {
-        if canvas.info().name != "opengl" || profile.ten() || profile.full() {
-            return Err("SDL Frame Smoothing requires OpenGL and 8-bit 4:2:0 video".into());
+        if !matches!(canvas.info().name, "opengl" | "opengles2") || profile.ten() || profile.full() {
+            return Err("SDL Frame Smoothing requires OpenGL or OpenGL ES and 8-bit 4:2:0 video".into());
         }
         let renderer = NonNull::new(canvas.raw().cast()).ok_or("missing SDL renderer")?;
         Ok(Self::new(

@@ -1,6 +1,7 @@
 //! Protocol-independent host selection, viewer requirements and session I/O.
 //! The linked GameStream plugin and the public C adapter implement these roles.
 use super::*;
+use crate::{Catalog, Discovery, HostStatus};
 use crate::{
     desktop::{Link, Live},
     local_audio::{Format, Output},
@@ -10,6 +11,12 @@ use crate::{
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
 pub(crate) trait HostProvider {
+    fn discover(&self) -> Result<Discovery>;
+    fn status(&self, address: &str) -> Result<HostStatus>;
+    fn pair_host(&self, address: &str, show_pin: &dyn Fn(&str)) -> Result<()>;
+    fn catalog(&self, address: &str) -> Result<Catalog>;
+    fn cover(&self, address: &str, id: &str, identity_hex: &str) -> Result<Vec<u8>>;
+    fn quit(&self, address: &str, id: &str, identity_hex: &str) -> Result<()>;
     fn command(&mut self, args: &[&str]) -> Result<()>;
     fn authorize(
         self: Box<Self>,
@@ -38,13 +45,13 @@ pub(crate) trait Outputs {
 pub(crate) struct Plan {
     pub video: Option<Mode>,
     pub resume: bool,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     pub attributes: Option<crate::input::AttributeSize>,
     pub interrupt: Option<fn()>,
     pub stage: Option<fn(&mut i32)>,
 }
 
-pub(super) fn select(prefs: &mut Preferences) -> Result<Box<dyn HostProvider>> {
+pub(crate) fn select(prefs: &mut Preferences) -> Result<Box<dyn HostProvider>> {
     Ok(protocol::select(prefs)?.unwrap_or_else(|| Box::new(gamestream::Host)))
 }
 
@@ -121,7 +128,7 @@ pub(crate) struct StreamIo<'a> {
     pub desktop: &'a Link,
     pub pad: crate::input::Intent,
     pub pads: crate::input::LaunchPads,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     pub pad_feed: crate::input::PadFeed,
     pub launcher_plugins: Option<&'a [crate::plugins::ActivePlugin]>,
     pub sound: Sound,
@@ -208,7 +215,7 @@ pub(super) fn without_video(
         sound,
         pad: Default::default(),
         pads: Default::default(),
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         pad_feed: Default::default(),
         launcher_plugins: options.launcher_handoff.then_some(&options.managed_plugins),
     };

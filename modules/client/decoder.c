@@ -1,7 +1,14 @@
-// FFmpeg owns codec layouts and VA-API surfaces. Only canonical planar pixels
+// FFmpeg owns codec layouts and hardware surfaces. Only canonical planar pixels
 // and scoped output-frame lease counts cross the ABI.
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <VideoToolbox/VideoToolbox.h>
+#elif defined(__ANDROID__)
+#include <SDL_system.h>
+#include <jni.h>
+#include <libavcodec/jni.h>
+#include <libavutil/opt.h>
 #endif
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
@@ -38,6 +45,16 @@ typedef struct {
   AVPacket *packet;
   AVFrame *frame;
   AVFrame *download;
+#ifdef __ANDROID__
+  // MediaCodec can produce an older picture after a later packet was sent.
+  // Its byte-buffer API reports the input timestamp, not an opaque pointer.
+  struct {
+    int64_t pts;
+    M7FrameMeta meta;
+  } media_tags[MAX_SURFACES];
+  int pending_count, draining;
+  int64_t last_pts;
+#endif
   uint64_t acquired;
   uint64_t released;
 } Decoder;
@@ -70,34 +87,107 @@ void ml_decoder_close(Decoder *decoder) {
   }
 }
 
-static enum AVPixelFormat select_vaapi(AVCodecContext *context,
-                                       const enum AVPixelFormat *formats) {
+static int supported_pool_format(const Decoder *decoder, enum AVPixelFormat format) {
+  if (decoder->hw != AV_PIX_FMT_VAAPI ||
+      (decoder->pixels != AV_PIX_FMT_YUV444P && decoder->pixels != AV_PIX_FMT_YUV444P10LE))
+    return format == AV_PIX_FMT_NV12 || format == AV_PIX_FMT_P010LE;
+
+  // VA-API drivers expose 4:4:4 as planar or packed YUV. Do not accept
+  // a lower precision surface, even when the driver opened successfully.
+  const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(format);
+  const int depth = decoder->pixels == AV_PIX_FMT_YUV444P10LE ? 10 : 8;
+  return desc && desc->nb_components >= 3 &&
+         !(desc->flags & (AV_PIX_FMT_FLAG_HWACCEL | AV_PIX_FMT_FLAG_RGB)) &&
+         !desc->log2_chroma_w && !desc->log2_chroma_h &&
+         desc->comp[0].depth == depth && desc->comp[1].depth == depth &&
+         desc->comp[2].depth == depth &&
+         (format == decoder->pixels || sws_isSupportedInput(format));
+}
+
+#ifdef __ANDROID__
+static const AVCodec *mediacodec_decoder(int fmt) {
+  // FFmpeg's MediaCodec byte-buffer path exports 8-bit 4:2:0. A Java
+  // Surface would bypass the SDK's planar filters and presentation hooks.
+  const char *name;
+  switch (fmt) {
+  case 1: name = "h264_mediacodec"; break;
+  case 0x100: name = "hevc_mediacodec"; break;
+  case 0x1000: name = "av1_mediacodec"; break;
+  default: return NULL;
+  }
+  const AVCodec *codec = avcodec_find_decoder_by_name(name);
+  if (!codec || !(codec->capabilities & AV_CODEC_CAP_HARDWARE))
+    return NULL;
+  // SDLActivity owns the process VM. Standalone native binaries can still
+  // use the software decoders when a JVM or MediaCodec is unavailable.
+  if (!av_jni_get_java_vm(NULL)) {
+    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    JavaVM *vm = NULL;
+    if (!env || (*env)->GetJavaVM(env, &vm) != JNI_OK || !vm ||
+        av_jni_set_java_vm(vm, NULL) < 0)
+      return NULL;
+  }
+  return codec;
+}
+#endif
+
+#ifdef __APPLE__
+static int videotoolbox_available(const AVCodec *codec, int fmt) {
+  CMVideoCodecType type;
+  // Only the negotiated 4:2:0 profiles have a matching NV12 or P010 path.
+  switch (fmt) {
+  case 1: type = kCMVideoCodecType_H264; break;
+  case 0x100:
+  case 0x200: type = kCMVideoCodecType_HEVC; break;
+  case 0x1000:
+  case 0x2000: type = kCMVideoCodecType_AV1; break;
+  default: return 0;
+  }
+  if (!codec) return 0;
+  // An FFmpeg build may have a VideoToolbox device but no accelerator for
+  // this particular codec, or the Mac may only support software decoding.
+  for (int i = 0;; ++i) {
+    const AVCodecHWConfig *config = avcodec_get_hw_config(codec, i);
+    if (!config) return 0;
+    if (config->device_type == AV_HWDEVICE_TYPE_VIDEOTOOLBOX &&
+        config->pix_fmt == AV_PIX_FMT_VIDEOTOOLBOX &&
+        (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) {
+      if (__builtin_available(macOS 10.13, *))
+        return VTIsHardwareDecodeSupported(type);
+      return 0;
+    }
+  }
+}
+#endif
+
+static enum AVPixelFormat select_hardware(AVCodecContext *context,
+                                          const enum AVPixelFormat *formats) {
+  const Decoder *decoder = context->opaque;
   for (const enum AVPixelFormat *format = formats; *format != AV_PIX_FMT_NONE;
        ++format) {
-    if (*format != ((Decoder *)context->opaque)->hw) {
+    if (*format != decoder->hw) {
       continue;
     }
+    // VideoToolbox manages its own CVPixelBuffer pool. FFmpeg attaches
+    // the actual format and color range to each frame's hardware context.
+    if (*format == AV_PIX_FMT_VIDEOTOOLBOX)
+      return *format;
     AVBufferRef *pool = NULL;
     int status = avcodec_get_hw_frames_parameters(
         context, context->hw_device_ctx, *format, &pool);
     if (status < 0) {
       av_log(context, AV_LOG_WARNING,
-             "VA-API frame pool parameters rejected (%d)\n", status);
+             "Hardware frame pool parameters rejected (%d)\n", status);
       return AV_PIX_FMT_NONE;
     }
     AVHWFramesContext *frames = (AVHWFramesContext *)pool->data;
-    if ((frames->sw_format != AV_PIX_FMT_NV12 &&
-         frames->sw_format != AV_PIX_FMT_P010LE) ||
+    if (!supported_pool_format(decoder, frames->sw_format) ||
         frames->initial_pool_size < 0 ||
         frames->initial_pool_size > MAX_SURFACES ||
-        frames->width > ((Decoder *)context->opaque)->width + 127 ||
-        frames->height >
-            ((Decoder *)context->opaque)->height + (context->opaque && ((Decoder *)context->opaque)->hw ==
-                                             AV_PIX_FMT_D3D11
-                          ? 127
-                          : 32)) {
+        frames->width > decoder->width + 127 ||
+        frames->height > decoder->height + (decoder->hw == AV_PIX_FMT_D3D11 ? 127 : 32)) {
       av_log(context, AV_LOG_WARNING,
-             "Unsupported VA-API pool: format %d size %d extent %dx%d\n",
+             "Unsupported hardware pool: format %d size %d extent %dx%d\n",
              frames->sw_format, frames->initial_pool_size, frames->width,
              frames->height);
       av_buffer_unref(&pool);
@@ -111,7 +201,7 @@ static enum AVPixelFormat select_vaapi(AVCodecContext *context,
     status = av_hwframe_ctx_init(pool);
     if (status < 0) {
       av_log(context, AV_LOG_WARNING,
-             "Initializing bounded VA-API frame pool failed (%d)\n", status);
+             "Initializing bounded hardware frame pool failed (%d)\n", status);
       av_buffer_unref(&pool);
       return AV_PIX_FMT_NONE;
     }
@@ -122,13 +212,27 @@ static enum AVPixelFormat select_vaapi(AVCodecContext *context,
   return AV_PIX_FMT_NONE;
 }
 
-Decoder *ml_decoder_open(const char *vaapi_path, int d3d, int fmt,unsigned width,unsigned height) {
+Decoder *ml_decoder_open(const char *vaapi_path, int system_hardware, int fmt,
+                         unsigned width, unsigned height) {
   const AVCodec *codec =
       avcodec_find_decoder((fmt & 15)      ? AV_CODEC_ID_H264
                            : (fmt & 0xf00) ? AV_CODEC_ID_HEVC
                                            : AV_CODEC_ID_AV1);
-  if (d3d && (fmt & 0xf000))
+  // The default AV1 decoder may be software-only (e.g. dav1d).
+  if ((system_hardware || vaapi_path) && (fmt & 0xf000))
     codec = avcodec_find_decoder_by_name("av1");
+#ifdef __APPLE__
+  if (vaapi_path || (system_hardware && !videotoolbox_available(codec, fmt)))
+    return NULL;
+#elif defined(__ANDROID__)
+  if (vaapi_path) return NULL;
+  if (system_hardware) {
+    codec = mediacodec_decoder(fmt);
+    if (!codec) return NULL;
+  } else if (codec && (codec->capabilities & AV_CODEC_CAP_HARDWARE)) {
+    return NULL;
+  }
+#endif
   Decoder *decoder = calloc(1, sizeof(*decoder));
   if (!decoder) {
     return NULL;
@@ -184,22 +288,45 @@ Decoder *ml_decoder_open(const char *vaapi_path, int d3d, int fmt,unsigned width
       (fmt & 0xaa00)
           ? ((fmt & 0xcc04) ? AV_PIX_FMT_YUV444P10LE : AV_PIX_FMT_YUV420P10LE)
           : ((fmt & 0xcc04) ? AV_PIX_FMT_YUV444P : AV_PIX_FMT_YUV420P);
-  decoder->hw = d3d ? AV_PIX_FMT_D3D11 : AV_PIX_FMT_VAAPI;
+  enum AVHWDeviceType device = AV_HWDEVICE_TYPE_NONE;
+  decoder->hw = AV_PIX_FMT_NONE;
+  if (vaapi_path) {
+    device = AV_HWDEVICE_TYPE_VAAPI;
+    decoder->hw = AV_PIX_FMT_VAAPI;
+  } else if (system_hardware) {
+#ifdef __APPLE__
+    device = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+    decoder->hw = AV_PIX_FMT_VIDEOTOOLBOX;
+#elif defined(__ANDROID__)
+    // The Java wrapper selects by MediaCodecList and filters software
+    // codecs. The NDK wrapper can silently fall back to any decoder by MIME.
+    if (!decoder->codec->priv_data ||
+        av_opt_set_int(decoder->codec->priv_data, "ndk_codec", 0, 0) < 0) {
+      ml_decoder_close(decoder);
+      return NULL;
+    }
+    decoder->hw = AV_PIX_FMT_MEDIACODEC;
+    decoder->codec->width = width;
+    decoder->codec->height = height;
+    decoder->codec->pkt_timebase = AV_TIME_BASE_Q;
+#else
+    device = AV_HWDEVICE_TYPE_D3D11VA;
+    decoder->hw = AV_PIX_FMT_D3D11;
+#endif
+  }
   decoder->codec->opaque = decoder;
   decoder->codec->max_pixels = ((width+31)&~31u)*((height+31)&~31u);
   decoder->codec->thread_count = 1;
   decoder->codec->flags |= AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_COPY_OPAQUE;
-  if (vaapi_path || d3d) {
+  if (device != AV_HWDEVICE_TYPE_NONE) {
     decoder->download = av_frame_alloc();
     if (!decoder->download ||
-        av_hwdevice_ctx_create(&decoder->codec->hw_device_ctx,
-                               d3d ? AV_HWDEVICE_TYPE_D3D11VA
-                                   : AV_HWDEVICE_TYPE_VAAPI,
+        av_hwdevice_ctx_create(&decoder->codec->hw_device_ctx, device,
                                vaapi_path, NULL, 0) < 0) {
       ml_decoder_close(decoder);
       return NULL;
     }
-    decoder->codec->get_format = select_vaapi;
+    decoder->codec->get_format = select_hardware;
   }
   if (avcodec_open2(decoder->codec, codec, NULL) < 0) {
     ml_decoder_close(decoder);
@@ -216,8 +343,20 @@ void ml_decoder_reset(Decoder *decoder) {
     return;
   }
 #endif
+#ifdef __ANDROID__
+  decoder->pending_count = decoder->draining = 0;
+#endif
   avcodec_flush_buffers(decoder->codec);
 }
+
+#ifdef __ANDROID__
+int ml_decoder_drain(void *handle) {
+  Decoder *decoder = handle;
+  if (decoder->hw != AV_PIX_FMT_MEDIACODEC) return AVERROR(EINVAL);
+  decoder->draining = 1;
+  return avcodec_send_packet(decoder->codec, NULL);
+}
+#endif
 
 int ml_decoder_send(Decoder *decoder, const uint8_t *data, int len,
                     const M7FrameMeta *input) {
@@ -232,6 +371,27 @@ int ml_decoder_send(Decoder *decoder, const uint8_t *data, int len,
     decoder->metadata = metadata;
     decoder->pending = 1;
     return 0;
+  }
+#endif
+#ifdef __ANDROID__
+  if (decoder->hw == AV_PIX_FMT_MEDIACODEC) {
+    if (decoder->pending_count >= MAX_SURFACES) {
+      av_packet_unref(decoder->packet);
+      return AVERROR(ENOBUFS);
+    }
+    metadata.decode_submit_us = ml_frame_clock();
+    int64_t pts = (int64_t)metadata.decode_submit_us;
+    if (pts <= decoder->last_pts) pts = decoder->last_pts + 1;
+    decoder->packet->pts = decoder->packet->dts = pts;
+    result = avcodec_send_packet(decoder->codec, decoder->packet);
+    av_packet_unref(decoder->packet);
+    if (result >= 0) {
+      int slot = decoder->pending_count++;
+      decoder->last_pts = pts;
+      decoder->media_tags[slot].pts = pts;
+      decoder->media_tags[slot].meta = metadata;
+    }
+    return result;
   }
 #endif
   decoder->packet->opaque_ref = av_buffer_alloc(sizeof metadata);
@@ -304,6 +464,26 @@ int ml_decoder_receive_pyro(void *handle, uint8_t *out, int out_len,
 }
 #endif
 
+static int frame_metadata(Decoder *decoder, M7FrameMeta *meta) {
+  const AVFrame *frame = decoder->frame;
+#ifdef __ANDROID__
+  if (decoder->hw == AV_PIX_FMT_MEDIACODEC) {
+    for (int i = 0; i < decoder->pending_count; ++i) {
+      if (decoder->media_tags[i].pts == frame->pts) {
+        *meta = decoder->media_tags[i].meta;
+        decoder->media_tags[i] = decoder->media_tags[--decoder->pending_count];
+        return 0;
+      }
+    }
+    return AVERROR_INVALIDDATA;
+  }
+#endif
+  if (!frame->opaque_ref || frame->opaque_ref->size != sizeof(*meta))
+    return AVERROR_INVALIDDATA;
+  memcpy(meta, frame->opaque_ref->data, sizeof(*meta));
+  return 0;
+}
+
 int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
                        M7FrameMeta *meta, const M7PyroPacket *packets,
                        size_t packet_count, uint32_t critical_packets) {
@@ -317,6 +497,17 @@ int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
   (void)critical_packets;
 #endif
   int result = avcodec_receive_frame(decoder->codec, decoder->frame);
+#ifdef __ANDROID__
+  if (decoder->draining) {
+    // Output format and buffer changes can precede the final pictures.
+    // MediaCodec itself bounds the wait for each end-of-stream dequeue.
+    for (int i = 0; i < 4 && result == AVERROR(EAGAIN); ++i)
+      result = avcodec_receive_frame(decoder->codec, decoder->frame);
+    if (result == AVERROR(EAGAIN)) return AVERROR(ETIMEDOUT);
+    if (result == AVERROR_EOF && decoder->pending_count)
+      return AVERROR_INVALIDDATA;
+  }
+#endif
   if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) {
     return 0;
   }
@@ -324,19 +515,21 @@ int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
     return result;
   }
   AVFrame *frame = decoder->frame;
-  if (!frame->opaque_ref || frame->opaque_ref->size != sizeof(*meta)) {
+  if (frame_metadata(decoder, meta) < 0) {
     av_frame_unref(frame);
     return AVERROR_INVALIDDATA;
   }
-  memcpy(meta, frame->opaque_ref->data, sizeof(*meta));
-  const int hardware = frame->format == decoder->hw;
+  const int hardware = decoder->hw != AV_PIX_FMT_NONE;
   if (hardware) {
     ++decoder->acquired;
   }
+  // MediaCodec exports a copied CPU buffer. The other accelerators must
+  // deliver their requested native surface for explicit download.
+  const int surface = frame->format == decoder->hw;
   if (frame->width != decoder->width || frame->height != decoder->height ||
-      hardware != (decoder->download != NULL)) {
+      surface != (decoder->download != NULL)) {
     result = AVERROR_INVALIDDATA;
-  } else if (hardware) {
+  } else if (decoder->download) {
     result = av_hwframe_transfer_data(decoder->download, frame, 0);
     if (result >= 0) {
       result = export_frame(decoder, decoder->download, out, out_len);

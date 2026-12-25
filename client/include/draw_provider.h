@@ -28,9 +28,16 @@
 
 // Graphics API of every object in this header. A plugin that does not know the
 // value must return NULL from open. Check before using ANY graphics handle.
-enum { M7_DRAW_D3D11 = 1, M7_DRAW_OPENGL = 2, M7_DRAW_VULKAN = 3 };
+enum {
+  M7_DRAW_D3D11 = 1,
+  M7_DRAW_OPENGL = 2, // desktop OpenGL 3.3+
+  M7_DRAW_VULKAN = 3,
+  M7_DRAW_GLES = 4,   // OpenGL ES 3.0+
+  M7_DRAW_GL21 = 5,   // desktop OpenGL 2.1 with EXT_framebuffer_object
+};
 
-// OpenGL (desktop 3.3+): device and context are the current SDL_GLContext.
+// In all GL backends, device and context are the current SDL_GLContext.
+// Check the backend for the expected shader version and vertex API.
 // The target framebuffer is already bound. target is its GLuint name encoded
 // as (void *)(uintptr_t)name. texture, view and source view encode a GLuint
 // GL_TEXTURE_2D the same way. The bottom row is at v=0, including uploaded

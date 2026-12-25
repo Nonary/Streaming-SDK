@@ -51,20 +51,6 @@ unsafe extern "C" {
         frame_size: c_int,
         decode_fec: c_int,
     ) -> c_int;
-    fn opus_encoder_create(
-        rate: c_int,
-        channels: c_int,
-        application: c_int,
-        error: *mut c_int,
-    ) -> *mut c_void;
-    fn opus_encoder_destroy(encoder: *mut c_void);
-    fn opus_encode(
-        encoder: *mut c_void,
-        pcm: *const i16,
-        frame_size: c_int,
-        packet: *mut u8,
-        max_bytes: c_int,
-    ) -> c_int;
 }
 
 struct Packet {
@@ -622,44 +608,7 @@ pub fn sink_process() -> Result<()> {
     Ok(())
 }
 
-struct ToneEncoder(NonNull<c_void>);
-
-impl ToneEncoder {
-    fn new() -> Result<Self> {
-        let mut error = 0;
-        // SAFETY: known valid OPUS_APPLICATION_AUDIO, rate and channels.
-        NonNull::new(unsafe { opus_encoder_create(RATE, CHANNELS, 2049, &mut error) })
-            .map(Self)
-            .ok_or_else(|| format!("cannot open fixture Opus encoder ({error})").into())
-    }
-
-    fn encode(&mut self, pcm: &[i16; 480], data: &mut [u8; MAX_PACKET]) -> Result<usize> {
-        // SAFETY: pcm has exactly 240 stereo frames and the packet buffer is writable.
-        let bytes = unsafe {
-            opus_encode(
-                self.0.as_ptr(),
-                pcm.as_ptr(),
-                240,
-                data.as_mut_ptr(),
-                MAX_PACKET as c_int,
-            )
-        };
-        if bytes <= 0 {
-            return Err(format!("fixture Opus encode failed ({bytes})").into());
-        }
-        Ok(bytes as usize)
-    }
-}
-
-impl Drop for ToneEncoder {
-    fn drop(&mut self) {
-        // SAFETY: the fixture is the unique owner and encoder is valid.
-        unsafe { opus_encoder_destroy(self.0.as_ptr()) };
-    }
-}
-
 pub fn fixture(signal: &AtomicBool) -> Result<()> {
-    let mut encoder = ToneEncoder::new()?;
     let mut worker = Worker::start()?;
     println!("Audio fixture: 440 Hz left / 880 Hz right, then reversed");
     ml_audio_format(240);
@@ -675,34 +624,10 @@ pub fn fixture(signal: &AtomicBool) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let epoch = Instant::now();
-    let mut pcm = [0; 480];
-    let mut packet = [0; MAX_PACKET];
-    for index in 0..800 {
-        if signal.load(Ordering::Acquire) {
-            return Err("audio fixture interrupted".into());
-        }
-        for (offset, stereo) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let time = (index * 240 + offset) as f32 / RATE as f32;
-            let tones = if index < 400 {
-                [440.0, 880.0]
-            } else {
-                [880.0, 440.0]
-            };
-            for (sample, hz) in stereo.iter_mut().zip(tones) {
-                *sample = ((std::f32::consts::TAU * hz * time).sin() * 9000.0) as i16;
-            }
-        }
-        let size = encoder.encode(&pcm, &mut packet)?;
-        if index == 200 || index == 600 {
-            ml_audio_packet(ptr::null(), 0);
-        } else {
-            ml_audio_packet(packet.as_ptr(), size as c_int);
-        }
-        let deadline = epoch + Duration::from_millis((index as u64 + 1) * 5);
-        thread::sleep(deadline.saturating_duration_since(Instant::now()));
-    }
-    thread::sleep(Duration::from_millis(70));
+    crate::audio_fixture::generate(signal, |packet| {
+        let data = if packet.is_empty() { ptr::null() } else { packet.as_ptr() };
+        ml_audio_packet(data, packet.len() as c_int);
+    })?;
     let totals = worker
         .stop()
         .ok_or("audio fixture could not use the local sink")?;
@@ -744,7 +669,7 @@ mod tests {
 
     #[test]
     fn isolated_opus_decoder_conceals_native_missing_packet() {
-        let mut encoder = ToneEncoder::new().unwrap();
+        let mut encoder = crate::audio_fixture::ToneEncoder::new().unwrap();
         let mut decoder = Decoder::new().unwrap();
         let mut input = [0; MAX_PACKET];
         let len = encoder.encode(&[0; 480], &mut input).unwrap();

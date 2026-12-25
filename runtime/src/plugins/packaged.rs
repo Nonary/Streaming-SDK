@@ -21,7 +21,7 @@ use std::{
 pub(crate) enum Slot {
     LauncherUi,
     ClientProtocol,
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(streaming_media, test))]
     Pacing,
     Host,
     Session,
@@ -32,7 +32,7 @@ pub(crate) enum Slot {
     VideoRepair,
     VideoSource,
     VideoDraw,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     Controllers,
     Desktop,
     Audio,
@@ -204,7 +204,10 @@ pub(crate) fn module_command(action: &str, id: &str) -> Result<()> {
     // Resolve only distribution bindings here. A damaged selection must never
     // prevent status/rollback or become the base version of the next update.
     for &slot in Slot::HOST.iter().chain(Slot::MEDIA) {
-        let sources = slot.resolve_all(&slot.directory()?)?;
+        let sources = match slot.directory()? {
+            Some(root) => slot.resolve_all(&root)?,
+            None => Vec::new(),
+        };
         let linked = sources.is_empty();
         let candidates = sources.into_iter().flatten().chain(defaults(slot).filter(|_| linked));
         for p in candidates {
@@ -242,7 +245,7 @@ impl Slot {
     const HOST: &[Self] = &[
         Self::LauncherUi,
         Self::ClientProtocol,
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(streaming_media)]
         Self::Pacing,
     ];
     pub const MEDIA: &[Self] = &[
@@ -255,7 +258,7 @@ impl Slot {
         Self::VideoRepair,
         Self::VideoSource,
         Self::VideoDraw,
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         Self::Controllers,
         Self::Desktop,
         Self::Audio,
@@ -267,7 +270,7 @@ impl Slot {
         match self {
             Self::LauncherUi => ("launcher-ui", "core.launcher-ui", "rcc"),
             Self::ClientProtocol => ("client-protocol", "core.client-protocol", "json"),
-            #[cfg(any(windows, target_os = "linux", test))]
+            #[cfg(any(streaming_media, test))]
             Self::Pacing => ("video-pacing", "core.vrr", lib),
             Self::Host => ("host-provider", "core.host-provider", lib),
             Self::Session => ("session-provider", "core.session-provider", lib),
@@ -278,7 +281,7 @@ impl Slot {
             Self::VideoRepair => ("video-repair", "core.video-repair", lib),
             Self::VideoSource => ("video-source", "core.video-source", lib),
             Self::VideoDraw => ("video-draw", "core.video-draw", lib),
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             Self::Controllers => ("controller-source", "core.controller-source", lib),
             Self::Desktop => ("desktop-input", "core.desktop-input", lib),
             Self::Audio => ("audio-output", "core.audio-output", lib),
@@ -297,7 +300,7 @@ impl Slot {
 
     /// Contracts where running one plugin behind another makes sense.
     pub fn can_support(self) -> bool {
-        #[cfg(any(windows, target_os = "linux", test))]
+        #[cfg(any(streaming_media, test))]
         if self == Self::Pacing { return true; }
         matches!(self, Self::VideoFilter | Self::VideoDraw | Self::Desktop | Self::ClientProtocol)
     }
@@ -305,7 +308,7 @@ impl Slot {
     /// One that fails here is dropped with a warning and the rest carry on.
     /// Elsewhere going on without it could send wrong input or skip a check.
     pub fn is_extra(self) -> bool {
-        #[cfg(any(windows, target_os = "linux", test))]
+        #[cfg(any(streaming_media, test))]
         if self == Self::Pacing { return true; }
         matches!(self, Self::VideoFilter | Self::VideoDraw | Self::VideoSource)
     }
@@ -332,18 +335,24 @@ impl Slot {
         }
     }
 
-    fn directory(self) -> Result<PathBuf> {
+    fn directory(self) -> Result<Option<PathBuf>> {
+        if let Some(root) = crate::storage::bundled_plugins()? {
+            return Ok(Some(root));
+        }
         let exe = std::env::current_exe()?;
+        if crate::storage::system_launcher(&exe) {
+            return Ok(None);
+        }
         let dir = exe.parent().ok_or("cannot locate application package")?;
-        Ok(if cfg!(windows) && matches!(self, Self::LauncherUi) {
+        Ok(Some(if cfg!(windows) && matches!(self, Self::LauncherUi) {
             dir.join("UI/core-plugins")
         } else {
             dir.join("core-plugins")
-        })
+        }))
     }
 
     pub fn beside_backend(self) -> Result<Option<Provider>> {
-        let root = self.directory()?;
+        let Some(root) = self.directory()? else { return Ok(None) };
         if std::env::var_os("STREAMING_MODULES").is_none() { return self.resolve(&root); }
         let primary = self.resolve(&root)?;
         if primary.is_none() && self.sharing() != Sharing::Single {
@@ -355,7 +364,7 @@ impl Slot {
     /// Only a compiled identity or a trusted package binding can opt in. A
     /// secondary contract follows its library owner's selection atomically.
     fn all_beside_backend(self) -> Result<Vec<Result<Provider>>> {
-        let root = self.directory()?;
+        let Some(root) = self.directory()? else { return Ok(Vec::new()) };
         let mut entries = self.resolve_all(&root)?;
         if std::env::var_os("STREAMING_MODULES").is_none() { return Ok(entries); }
         let linked = entries.is_empty();
@@ -496,7 +505,7 @@ impl Slot {
         }
         let limit = match self {
             Self::LauncherUi => 4096,
-            #[cfg(any(windows, target_os = "linux", test))]
+            #[cfg(any(streaming_media, test))]
             Self::Pacing => 4096,
             _ => 64 * 1024,
         };

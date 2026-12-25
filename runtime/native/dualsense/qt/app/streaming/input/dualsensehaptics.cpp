@@ -22,7 +22,9 @@
 #include <ControllerHaptics.h>
 #include <ControllerSpeakerPcm.h>
 
-#if (defined(__linux__) || defined(_WIN32) || defined(MOONLIGHT_HAPTICS_TEST)) && SDL_VERSION_ATLEAST(2, 24, 0)
+// Android defines __linux__ but cannot use the desktop hidraw PCM backend.
+// SDL controller input, rumble and trigger output are independent of PCM.
+#if ((defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(MOONLIGHT_HAPTICS_TEST)) && SDL_VERSION_ATLEAST(2, 24, 0)
 #include "dualsensehid.h"
 #if defined(__linux__) || defined(_WIN32)
 #include "dualsensebtaudio.h"

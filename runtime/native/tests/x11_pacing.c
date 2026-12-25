@@ -82,6 +82,7 @@ int main(void)
         assert(!ml_x11_pacing_open(120, 60, 0, 0, settings, NULL));
         struct tracker *t = ml_x11_pacing_open(120, 60, !adaptive, !adaptive, settings, &api);
         assert(t);
+        assert(!ml_feedback_enable_logging(t));
         assert(ml_feedback_plan(t, &frame, 98000, 99000, 0, 0, 0, 0, 0) == 105000);
         ml_feedback_request(t, 7);
         ml_feedback_commit(t, 7, 104000, 0);

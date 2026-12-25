@@ -5,6 +5,7 @@ use crate::session::{
     Options,
     provider::{HostProvider, Plan, SessionProvider, StreamIo},
 };
+use crate::{Catalog, Discovery, HostStatus, hosts};
 use serde_json::json;
 use std::{
     io::Write,
@@ -149,6 +150,14 @@ fn collect(
 }
 
 impl Package {
+    // UI operations use the same arguments as the CLI. Keep their replies
+    // bounded and separate from the private session authorization handoff.
+    fn reply(&self, operation: &str, args: &[&str], limit: u64) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        self.call(operation, &serde_json::to_vec(args)?, &mut data, limit)?;
+        Ok(data)
+    }
+
     fn call(&self, operation: &str, request: &[u8], out: &mut dyn Write, limit: u64) -> Result<()> {
         let f = self.host.module.extensions.protocol.call.unwrap();
         let name = CString::new(operation)?;
@@ -165,6 +174,33 @@ impl Package {
     }
 }
 impl HostProvider for Package {
+    fn discover(&self) -> Result<Discovery> {
+        hosts::discovery(&self.reply("discover", &[], 65536)?)
+    }
+
+    fn status(&self, address: &str) -> Result<HostStatus> {
+        hosts::status(&self.reply("ui-status-v1", &[address], 2048)?)
+    }
+
+    fn pair_host(&self, address: &str, _: &dyn Fn(&str)) -> Result<()> {
+        self.reply("ui-pair-v1", &[address], 65536)?;
+        Ok(())
+    }
+
+    fn catalog(&self, address: &str) -> Result<Catalog> {
+        let reply = self.reply("ui-library-v3", &[address], 8 * 1024 * 1024)?;
+        hosts::catalog(address, &reply)
+    }
+
+    fn cover(&self, address: &str, id: &str, identity_hex: &str) -> Result<Vec<u8>> {
+        self.reply("ui-cover-v2", &[address, id, identity_hex], 8 * 1024 * 1024)
+    }
+
+    fn quit(&self, address: &str, id: &str, identity_hex: &str) -> Result<()> {
+        self.reply("ui-quit-session-v1", &[address, id, identity_hex], 65536)?;
+        Ok(())
+    }
+
     fn command(&mut self, args: &[&str]) -> Result<()> {
         let request = serde_json::to_vec(&args[1..])?;
         self.call(args[0], &request, &mut std::io::stdout().lock(), u64::MAX)
@@ -327,11 +363,11 @@ impl SessionProvider for Native {
         };
         let result = (|| -> Result<()> {
             let capture = io.connected()?;
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             let mut pads =
                 crate::input::protocol_route(io.pad, io.pad_feed.clone(), self.events.clone());
             let mut presented = 0;
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             let mut next_poll = std::time::Instant::now();
             let outcome = loop {
                 if io.cancellation.stopped() {
@@ -345,7 +381,7 @@ impl SessionProvider for Native {
                     presented = n;
                     self.events.send(json!({"kind":"presented","count":n}));
                 }
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 if io.video.is_some() && std::time::Instant::now() >= next_poll {
                     if pads.poll() {
                         break Ok(());
@@ -367,7 +403,7 @@ impl SessionProvider for Native {
                     code => break Err(format!("session pump failed ({code})").into()),
                 }
             };
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             if io.video.is_some() {
                 pads.stop();
             }

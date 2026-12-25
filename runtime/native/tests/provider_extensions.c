@@ -49,8 +49,13 @@ static int32_t map(void *p, const M7FocusedEventV1 *e, M7InputReportV1 *out, uin
 }
 static int32_t audio(void *p, const int16_t *data, uint32_t n) {
     (void)data;
+    if (getenv("M7_TEST_PULSE") && *(int*)p) return 1; // drop the second CHUNK
     *(int*)p += n;
     return 0;
+}
+static int32_t audio_view(void *p, const M7DataViewV1 *v) {
+    if (v->event != M7_DATA_CHUNK) return 0;
+    return audio(p, NULL, (uint32_t)(v->bytes / v->frame_bytes));
 }
 static int32_t position(void *p, uint64_t now, M7AudioClockV1 *out) {
     *out = (M7AudioClockV1){*(int*)p,now,48000,7};
@@ -60,11 +65,15 @@ static int32_t position(void *p, uint64_t now, M7AudioClockV1 *out) {
 M7_MEDIA_EXPORT int32_t m7_poll_local_feedback_v1(void *p, uint64_t now, M7LocalFeedbackV1 *out) {
     (void)now;
     if (!strcmp(SLOT,"desktop-input")) {
+        if (getenv("M7_TEST_HELD_KEY") && *(int*)p != 1) return 0;
+        if (getenv("M7_TEST_HELD_KEY")) *(int*)p = 2; // one pulse per press
         *out = (M7LocalFeedbackV1){3,4,15};
     } else {
+        if (getenv("M7_TEST_PULSE")) record("poll");
         if (!*(int*)p) return 0;
         *out = (M7LocalFeedbackV1){8,9,25};
     }
+    if (getenv("M7_TEST_PULSE")) out->duration_ms = 250;
     return 1;
 }
 #endif
@@ -126,7 +135,11 @@ static void feedback(void *p, const M7FeedbackV1 *e) {
     if (e->kind == M7_FEEDBACK_RESET) record("reset");
     if (e->kind == M7_MOTORS && e->low == 7) record("motors");
     if (e->kind == M7_WAVEFORM && e->bytes == 960 && e->data[959] == 3) record("wave");
-    if (e->kind == M7_LOCAL_MOTORS && e->duration_ms) record("local");
+    if (e->kind == M7_LOCAL_MOTORS && e->duration_ms) {
+        if (getenv("M7_TEST_HELD_KEY") && e->low == 3) record("desktop");
+        else if (getenv("M7_TEST_PULSE") && e->low == 8) record("audio");
+        else record("local");
+    }
     if (e->kind == M7_DEVICE_REPORT && e->bytes == 1 && e->data[0] == 3) record("device");
 }
 static int32_t filter(void *p, uint8_t *b, size_t n, const M7FrameMeta *meta) {
@@ -285,6 +298,14 @@ M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
         if (!getenv("M7_TEST_CLOCK_ONLY")) base.capabilities |= M7_LOCAL_FEEDBACK_SOURCE;
         if (getenv("M7_TEST_PULSE_ONLY")) {
             base.size=sizeof(base); base.capabilities=M7_LOCAL_FEEDBACK_SOURCE;
+        }
+        if (getenv("M7_TEST_VIEW_PULSE")) {
+            static M7AudioOutputExV2 ext;
+            base.size=sizeof(ext);
+            base.capabilities |= M7_DATA_VIEW;
+            base.audio=NULL;
+            ext=(M7AudioOutputExV2){{base,position},audio_view};
+            return &ext.output.base;
         }
         sink=(M7AudioOutputV2){base,position};
         return &sink.base;

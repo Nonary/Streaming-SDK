@@ -1,8 +1,8 @@
 //! Launcher-only PyroWave measurements. The child never writes a video profile
 //! or launches a stream. Qt owns the operation lifetime and the final commit.
+#[allow(unsafe_code)]
+mod native;
 mod udp;
-#[cfg(windows)]
-mod windows;
 
 use crate::control::{Cancellation, Endpoint, Paired, Result, document, field};
 use crate::video::Profile;
@@ -77,7 +77,7 @@ impl Host {
         wire.div_ceil(STEP) * STEP
     }
     fn image(self, wire: u32, fps: u32) -> u32 {
-        // The current playback DLL limits complete coded frames to 1 MiB.
+        // The benchmark packetizer limits complete coded frames to 1 MiB.
         // Reserve at least one packet for packetization/padding.
         let mut image = ((1024 * 1024 - udp::PACKET) * fps / 125).min(wire) / STEP * STEP;
         while image > 0 && self.wire(image, fps) > wire {
@@ -187,6 +187,9 @@ fn fps(s: &str) -> Result<u32> {
 }
 
 pub fn command(args: &[&str]) -> Result<()> {
+    // Reject builds without a calibration provider before opening a paired
+    // host, starting a bandwidth probe or accepting an earlier measurement.
+    let provider = native::Provider::open()?;
     let stop = Arc::new(Cancellation::default());
     let token = Arc::clone(&stop);
     // QProcess closes its input pipe to request cancellation. Shutdown wakes
@@ -202,8 +205,6 @@ pub fn command(args: &[&str]) -> Result<()> {
             let ep = Endpoint::parse(addr)?;
             let fps = fps(rate)?;
             let quality = Target::parse(quality)?;
-            #[cfg(windows)]
-            windows::available()?;
             let (host, caps, proof) = paired(ep, id, &stop)?;
             bandwidth(&host, ep, caps, &proof, fps, quality, &stop)
         }
@@ -218,7 +219,7 @@ pub fn command(args: &[&str]) -> Result<()> {
             if &proof != expected {
                 return Err("paired PC or probe capabilities changed; retest bandwidth".into());
             }
-            decoder(caps, fps, quality, budget, &stop)
+            decoder(&provider, caps, fps, quality, budget, &stop)
         }
         ["verify", addr, id, rate, expected, format] => {
             fps(rate)?;
@@ -226,12 +227,8 @@ pub fn command(args: &[&str]) -> Result<()> {
             if &proof != expected || !FORMATS.contains(format) || !caps.supports(format) {
                 return Err("paired PC or probe capabilities changed; retest bandwidth".into());
             }
-            #[cfg(windows)]
-            {
-                windows::available()?;
-                if format.ends_with("-hdr") && !windows::hdr() {
-                    return Err("HDR display is no longer active".into());
-                }
+            if format.ends_with("-hdr") && !provider.hdr() {
+                return Err("HDR display is no longer active".into());
             }
             check(&stop)?;
             println!("verified {proof}");
@@ -314,17 +311,15 @@ fn bandwidth(
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn decoder(_: Host, _: u32, _: Target, _: u32, _: &Cancellation) -> Result<()> {
-    // The receiving Linux client does not yet have a PyroWave playback provider.
-    let _ = (SIZES, Target::wanted);
-    Err("PyroWave decoder calibration is unsupported by this build".into())
-}
-
-#[cfg(windows)]
-fn decoder(caps: Host, fps: u32, quality: Target, budget: u32, stop: &Cancellation) -> Result<()> {
-    windows::available()?;
-    let hdr = windows::hdr();
+fn decoder(
+    provider: &native::Provider,
+    caps: Host,
+    fps: u32,
+    quality: Target,
+    budget: u32,
+    stop: &Cancellation,
+) -> Result<()> {
+    let hdr = provider.hdr();
     for (row, (w, h)) in SIZES.into_iter().enumerate() {
         for (col, fmt) in FORMATS.into_iter().enumerate() {
             check(stop)?;
@@ -345,7 +340,7 @@ fn decoder(caps: Host, fps: u32, quality: Target, budget: u32, stop: &Cancellati
                 continue;
             }
             let profile = Profile::parse(fmt).unwrap();
-            let measure = |image| windows::measure(profile, w, h, fps, image, stop);
+            let measure = |image| provider.measure(profile, w, h, fps, image, stop);
             let Ok(mut cost) = measure(image) else {
                 check(stop)?;
                 println!("cell {cell} unavailable decoder");
@@ -395,6 +390,43 @@ fn decoder(caps: Host, fps: u32, quality: Target, budget: u32, stop: &Cancellati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(windows, linux_pyrowave)))]
+    #[test]
+    fn unavailable_build_rejects_all_stages_before_host_lookup() {
+        for args in [
+            &["bandwidth", "", "", "60", "1"][..],
+            &["decoder", "", "", "60", "1", "", "5000"],
+            &["verify", "", "", "60", "", "pyrowave"],
+        ] {
+            let error = command(args).unwrap_err();
+            assert!(error.to_string().contains("unsupported by this build"));
+        }
+    }
+
+    #[cfg(linux_pyrowave)]
+    #[test]
+    fn linked_provider_requires_hdr_evidence_and_honors_cancellation() {
+        let provider = native::Provider::open().unwrap();
+        assert!(!provider.hdr());
+        let stop = Cancellation::default();
+        stop.stop();
+        let profile = Profile::parse("pyrowave").unwrap();
+        let result = provider.measure(profile, 1280, 720, 60, 100_000, &stop);
+        assert_eq!(result.unwrap_err().to_string(), "calibration stopped");
+    }
+
+    #[cfg(linux_pyrowave)]
+    #[test]
+    #[ignore = "requires a Vulkan device with PyroWave encode and decode support"]
+    fn measure_one_local_decode_workload() -> Result<()> {
+        let provider = native::Provider::open()?;
+        let profile = Profile::parse("pyrowave").unwrap();
+        let stop = Cancellation::default();
+        let seconds = provider.measure(profile, 1280, 720, 60, 100_000, &stop)?;
+        eprintln!("PyroWave 720p 4:2:0 decoder p99 {:.3} ms", seconds * 1000.0);
+        Ok(())
+    }
 
     #[test]
     fn image_budget_includes_fec_headers_and_reserve_and_never_exceeds_wire() {

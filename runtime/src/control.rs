@@ -872,8 +872,8 @@ pub(super) fn pair_with_prompt(endpoint: Endpoint, expected_id: &str, expected_f
 
 /// Obtain the candidate ID from serverinfo. Only the PIN challenge plus the
 /// signed server proof authenticate the candidate certificate, not the probe.
-pub fn pair_with_host_pin(endpoint: Endpoint) -> Result<()> {
-    pair_inner(endpoint, None, None)
+pub fn pair_with_host_pin(endpoint: Endpoint, display: Option<&dyn Fn(&str)>) -> Result<()> {
+    pair_inner(endpoint, None, display)
 }
 
 fn pair_inner(endpoint: Endpoint, verified: Option<(&str, &[u8])>, display: Option<&dyn Fn(&str)>) -> Result<()> {

@@ -1,4 +1,4 @@
-// Linux pacing. The request owns the plugin until all presenter callbacks retire.
+// SDL and Vulkan pacing. The request owns the plugin until all presenter callbacks retire.
 use super::{*, pacing_plugin::PacingPlugin};
 
 pub(super) struct Request {
@@ -58,21 +58,36 @@ impl Request {
             || self.presentation.is_some_and(|p| p.pacing && p.vsync)
     }
 
+    pub fn vsync_requested(&self, driver: &str) -> bool {
+        matches!(driver, "wayland" | "x11" | "cocoa" | "android")
+            && self.presentation.is_some_and(|p| p.vsync)
+    }
+
+    fn swap_interval(&self, driver: &str, gl: bool, feedback: bool) -> Option<i32> {
+        let configure_gl = gl && (self.presentation.is_some() || self.ullm || driver == "x11" && feedback);
+        let native = matches!(driver, "cocoa" | "android") && self.presentation.is_some();
+        if !configure_gl && !native && !self.vsync_requested(driver) {
+            return None;
+        }
+        // Wayland admission already synchronizes the frame. A second EGL
+        // frame callback inside RenderPresent would add another wait. Other
+        // drivers still need the requested swap interval alongside CPU deadlines.
+        Some(i32::from((driver != "wayland" || !feedback) && self.presentation.unwrap_or_default().vsync))
+    }
+
     pub fn open(
         &self,
         canvas: &mut Canvas<Window>,
         mode: Mode,
     ) -> Result<(Option<WaylandFeedback>, bool, bool)> {
-        let options = self.presentation.unwrap_or_default();
         let (feedback, scheduled, adaptive) = self.tracker(canvas.window(), mode)?;
-        let x11 = canvas.window().subsystem().current_video_driver() == "x11";
-        // With a Wayland gate the compositor supplies synchronization. Avoid a
-        // second implicit EGL frame callback wait inside SDL_RenderPresent.
-        // On X11 keep the requested swap interval even with a CPU deadline.
-        if canvas.info().name == "opengl" && (self.presentation.is_some() || self.ullm || x11 && feedback.is_some()) {
-            let interval = i32::from((x11 || feedback.is_none()) && options.vsync);
+        let driver = canvas.window().subsystem().current_video_driver();
+        let renderer = canvas.info().name;
+        if let Some(interval) = self.swap_interval(driver, renderer == "opengl", feedback.is_some()) {
             if unsafe { sdl2::sys::SDL_RenderSetVSync(canvas.raw(), interval) } != 0 {
-                eprintln!("[display] swap interval {interval}: {}", sdl2::get_error());
+                eprintln!("[display] {renderer} could not set swap interval {interval}: {}", sdl2::get_error());
+            } else {
+                println!("[display] {renderer} accepted SDL swap interval {interval}");
             }
         }
         Ok((feedback, scheduled, adaptive))
@@ -82,7 +97,7 @@ impl Request {
     /// mode, which requires a compositor feedback queue for admission.
     pub fn tracker(&self, window: &Window, mode: Mode) -> Result<(Option<WaylandFeedback>, bool, bool)> {
         let driver = window.subsystem().current_video_driver();
-        if !self.requested() || !matches!(driver, "wayland" | "x11") {
+        if !self.requested() || !matches!(driver, "wayland" | "x11" | "cocoa" | "android") {
             return Ok((None, false, false));
         }
         let options = self.presentation.unwrap_or_default();
@@ -99,16 +114,19 @@ impl Request {
                     "Continuing without adaptive frame pacing")
             }).ok();
         }
-        if driver == "x11" {
+        // The X11 planner uses the frame clock and CPU submission timestamps
+        // only. It has no Xlib dependency and never synthesizes display events.
+        if driver != "wayland" {
+            let label = if driver == "x11" { "X11" } else { driver };
             let Some(policy) = plugin.as_mut() else {
                 return Ok((None, false, false));
             };
-            // Some virtual X servers advertise a refresh of zero. Use the
+            // Some window systems advertise a refresh of zero. Use the
             // stream cadence as a fixed planning reference in that case.
             let reference = if (20..=1000).contains(&hz) {
                 hz
             } else {
-                eprintln!("[pacing] X11 refresh unavailable, using stream cadence for fixed deadlines");
+                eprintln!("[pacing] {label} refresh unavailable, using stream cadence for fixed deadlines");
                 mode.fps
             };
             let ptr = unsafe {
@@ -119,12 +137,12 @@ impl Request {
             };
             policy.check("");
             let Some(tracker) = NonNull::new(ptr).map(WaylandFeedback) else {
-                crate::incident::warn("pacing.open", "X11 pacing plugin refused this mode",
+                crate::incident::warn("pacing.open", &format!("{label} pacing plugin refused this mode"),
                     "Could not open a submission policy", "Continuing with standard presentation");
                 return Ok((None, false, false));
             };
             let adaptive = settings[0] != 0 && mode.fps < reference;
-            eprintln!("[pacing] X11 submission deadlines, {} FPS, adaptive={adaptive}, no display feedback", mode.fps);
+            eprintln!("[pacing] {label} submission deadlines, {} FPS, adaptive={adaptive}, no display feedback", mode.fps);
             return Ok((Some(tracker), false, adaptive));
         }
         let Some(ptr) = NonNull::new(unsafe { ml_feedback_open(window.raw().cast(), 1) }) else {
@@ -234,6 +252,37 @@ pub(super) fn wait_for_slot(
 
 #[cfg(test)]
 #[test]
+fn explicit_vsync_is_independent_of_plugin_pacing() {
+    let mut request = Request {
+        presentation: None, vrr: None, ullm: false, plugin: None, loaded: Default::default(),
+    };
+    assert!(!request.vsync_requested("x11"));
+    assert_eq!(request.swap_interval("x11", false, false), None);
+    for pacing in [true, false] {
+        request.presentation = Some(Presentation { vsync: true, pacing, ..Default::default() });
+        assert_eq!(request.requested(), pacing);
+        for driver in ["x11", "wayland", "cocoa", "android"] {
+            assert!(request.vsync_requested(driver));
+            assert_eq!(request.swap_interval(driver, true, false), Some(1));
+            assert_eq!(request.swap_interval(driver, false, false), Some(1));
+        }
+        for driver in ["x11", "cocoa", "android"] {
+            assert_eq!(request.swap_interval(driver, true, true), Some(1));
+        }
+        assert_eq!(request.swap_interval("wayland", true, true), Some(0));
+        assert!(!request.vsync_requested("dummy"));
+        assert_eq!(request.swap_interval("dummy", false, false), None);
+        request.presentation = Some(Presentation { vsync: false, pacing, ..Default::default() });
+        assert!(!request.vsync_requested("x11"));
+        assert_eq!(request.swap_interval("x11", true, false), Some(0));
+        for driver in ["cocoa", "android"] {
+            assert_eq!(request.swap_interval(driver, false, true), Some(0));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn fine_wait_stops_at_deadline_and_on_bad_clocks() {
     let mut now = 900;
     finish_hold(1000, || {
@@ -252,7 +301,7 @@ fn fine_wait_stops_at_deadline_and_on_bad_clocks() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[test]
 fn x11_plans_submissions_without_wayland_or_synthetic_flips() -> Result<()> {
     // Also exercise the native branch built on minimal X11-only systems.

@@ -39,7 +39,13 @@ impl GlDrawing {
         mode: Mode,
         profile: Profile,
     ) -> Result<Option<Self>> {
-        if draws.is_empty() || canvas.info().name != "opengl" {
+        #[cfg(target_os = "android")]
+        let (renderer, backend) = ("opengles2", crate::plugins::native::draw::GLES);
+        #[cfg(target_os = "macos")]
+        let (renderer, backend) = ("opengl", crate::plugins::native::draw::GL21);
+        #[cfg(target_os = "linux")]
+        let (renderer, backend) = ("opengl", crate::plugins::native::draw::OPENGL);
+        if draws.is_empty() || canvas.info().name != renderer {
             return Ok(None);
         }
         // SAFETY: called on the SDL thread after the first swap. Output
@@ -50,14 +56,7 @@ impl GlDrawing {
         );
         let device = NonNull::new(unsafe { m7_gl_device(stage.0.as_ptr()) })
             .ok_or("No current OpenGL context")?;
-        let plugins = Drawing::open_backend(
-            draws,
-            sources,
-            mode,
-            profile,
-            device,
-            crate::plugins::native::draw::OPENGL,
-        )?;
+        let plugins = Drawing::open_backend(draws, sources, mode, profile, device, backend)?;
         if plugins.is_empty() {
             return Ok(None);
         }
@@ -84,7 +83,7 @@ impl GlDrawing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::plugins::packaged::Slot;

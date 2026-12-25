@@ -4,7 +4,7 @@ use super::{Contact, Family, Pad, Sample, TOUCHPAD_CLICK, Touchpad};
 use sdl2::sys::{self, SDL_GameControllerAxis as Axis, SDL_GameControllerButton as Button, SDL_GameControllerType as Type};
 use std::{ffi::CStr, ptr::NonNull};
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 unsafe extern "C" {
     fn ml_pad_feedback_select(
         handle: *mut sys::SDL_GameController,
@@ -22,11 +22,11 @@ struct Controller {
     handle: NonNull<sys::SDL_GameController>,
     family: Family,
     label: &'static str,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     sensors: [Sensor; 2],
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 #[derive(Default)]
 struct Sensor {
     rate: u16,
@@ -34,7 +34,7 @@ struct Sensor {
     value: Option<[f32; 3]>,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 impl Sensor {
     fn read(&mut self, handle: *mut sys::SDL_GameController, i: usize) -> Option<[f32; 3]> {
         use sys::{SDL_SensorType::*, SDL_bool::*};
@@ -74,7 +74,7 @@ impl Sensor {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 fn battery(level: sys::SDL_JoystickPowerLevel) -> Option<(u8, u8)> {
     use sys::SDL_JoystickPowerLevel::*;
     // M6's SDL2 mapping: there is no exact percentage, particularly on USB.
@@ -181,7 +181,7 @@ impl Drop for Controller {
     fn drop(&mut self) {
         // SAFETY: close exactly the reference obtained in SDL_GameControllerOpen.
         unsafe {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             ml_pad_feedback_remove(self.handle.as_ptr());
             sys::SDL_GameControllerClose(self.handle.as_ptr());
         }
@@ -203,11 +203,17 @@ impl Drop for JoystickLock {
 
 pub struct Pads {
     controllers: Vec<Controller>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     selected: Option<sys::SDL_JoystickID>,
 }
 impl Pads {
     pub fn open() -> Result<Self, String> {
+        // SDL's Android joystick driver calls Java during initialization.
+        // SDL_SetMainReady alone does not provide a JVM in a native process.
+        #[cfg(target_os = "android")]
+        if !crate::android::has_jvm() {
+            return Err("Android gamepad capture requires SDL initialized by a JVM".into());
+        }
         // The viewer opens, polls and drops these handles on its SDL event
         // thread; the transport worker receives only plain sampled state.
         // Still read physical state in the background for the local chord.
@@ -232,7 +238,7 @@ impl Pads {
             // maps that to SDL3's flags, including device add/remove events.
             // The viewer drains events; polling below still reads the state.
         }
-        Ok(Self { controllers: Vec::new(), #[cfg(any(windows, target_os = "linux"))] selected: None })
+        Ok(Self { controllers: Vec::new(), #[cfg(sdl_controllers)] selected: None })
     }
 
     pub fn read(&mut self) -> (Sample, Option<&'static str>) {
@@ -270,7 +276,7 @@ impl Pads {
                 };
                 self.controllers.push(Controller {
                     id, handle, family, label,
-                    #[cfg(any(windows, target_os = "linux"))]
+                    #[cfg(sdl_controllers)]
                     sensors: Default::default(),
                 });
             }
@@ -279,7 +285,7 @@ impl Pads {
         // Prefer identifiable PlayStation/Nintendo pads over an idle
         // built-in Xbox-style pad. Keep the first pad within each tier.
         let mut selected = None;
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         { self.selected = None; }
         let mut priority = 0;
         for pad in &self.controllers {
@@ -293,7 +299,7 @@ impl Pads {
             if selected.is_none() || prefer {
                 sample.touchpad = pad.touchpad();
                 selected = Some(pad.label);
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 { self.selected = Some(pad.id); }
                 priority = rank;
             }
@@ -303,7 +309,7 @@ impl Pads {
         (sample, selected)
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     pub fn feedback(&mut self) -> super::Feedback {
         let selected = self.controllers.iter_mut().find(|pad| Some(pad.id) == self.selected);
         let (handle, dualsense) = selected.as_ref().map_or((std::ptr::null_mut(), false), |pad| {
@@ -327,7 +333,7 @@ impl Pads {
 
 impl Drop for Pads {
     fn drop(&mut self) {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         unsafe { ml_pad_feedback_reset() };
         self.controllers.clear();
         unsafe { sys::SDL_QuitSubSystem(sys::SDL_INIT_GAMECONTROLLER) };
@@ -401,7 +407,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     #[test]
     fn battery_states_match_m6() {
         use sys::SDL_JoystickPowerLevel::*;
@@ -434,7 +440,25 @@ mod tests {
         assert_eq!(identity(SDL_CONTROLLER_TYPE_UNKNOWN, 0x054c, 0x0ce6), (Family::PlayStation, DUALSENSE));
     }
 
+    #[cfg(target_os = "android")]
     #[test]
+    fn android_controller_capture_respects_jvm_availability() {
+        use crate::input::{Capture, Source};
+        if crate::android::has_jvm() {
+            return maps_dualsense_and_switches_player_one_on_hotplug();
+        }
+        assert!(matches!(Pads::open(), Err(reason) if reason.contains("JVM")));
+        // Desktop mappings can still supply virtual buttons without a local pad.
+        let (mut capture, mut feed, _, launch) =
+            Capture::open(Default::default(), true, None, None).unwrap();
+        assert_eq!(launch.connected, 0);
+        capture.refresh(true, 0x1000).unwrap();
+        assert_eq!(feed.sample().primary.unwrap().buttons, 0x1000);
+        capture.refresh(true, 0).unwrap();
+        assert!(feed.sample().primary.is_none());
+    }
+
+    #[cfg_attr(not(target_os = "android"), test)]
     fn maps_dualsense_and_switches_player_one_on_hotplug() {
         let mut capture = Pads::open().unwrap();
         let handheld = VirtualPad::attach(false);

@@ -1,7 +1,7 @@
 //! Select code and preferences once, then open device-dependent modules on
 //! the viewer thread with the negotiated format. No file access per frame.
 use super::*;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 use crate::plugins::packaged::Slot;
 use crate::plugins::{
     Filter,
@@ -9,7 +9,7 @@ use crate::plugins::{
     packaged::Preferences,
 };
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 use crate::plugins::native::VideoSource;
 
 #[derive(Default)]
@@ -17,14 +17,14 @@ pub(crate) struct Providers {
     pub(super) decoder: Option<Factory<VideoDecoder>>,
     pub(super) renderer: Option<Factory<VideoRenderer>>,
     pub(super) filters: Factories<VideoFilter>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     pub(super) draws: Factories<VideoDraw>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     pub(super) sources: Factories<VideoSource>,
     pub(super) post: Vec<Box<dyn PostProcess>>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     pub(super) pacing: Option<crate::plugins::packaged::Arranged>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     pub(super) repair: Option<Factory<crate::plugins::native::VideoRepair>>,
 }
 
@@ -40,7 +40,7 @@ impl Providers {
             None => (),
         }
         let renderer = Factory::<VideoRenderer>::select(prefs)?;
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(streaming_media)]
         let pacing = if renderer.is_none() && cfg!(windows) {
             prefs
                 .arrange(Slot::Pacing)
@@ -63,25 +63,27 @@ impl Providers {
         } else {
             None
         };
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(streaming_media)]
         let repair = Factory::<crate::plugins::native::VideoRepair>::select(prefs)?;
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(streaming_media)]
         if renderer.is_some() && repair.is_some() {
             return Err(if cfg!(windows) {
                 "FSR Frame Smoothing requires the linked Windows DXGI renderer"
-            } else {
+            } else if cfg!(target_os = "linux") {
                 "FSR Frame Smoothing requires the built-in Vulkan or SDL OpenGL renderer"
+            } else {
+                "Frame smoothing requires the built-in SDL OpenGL or OpenGL ES renderer"
             }.into());
         }
         let draws = Factories::<VideoDraw>::select(prefs)?;
-        let can_draw = renderer.is_none() && cfg!(any(windows, target_os = "linux"));
+        let can_draw = renderer.is_none() && cfg!(streaming_media);
         if !draws.is_empty() && !can_draw {
             crate::incident::warn("video.draw.load", "Draw plugins unavailable",
                 "video-draw/1 requires a built-in DXGI, OpenGL or Vulkan presenter",
                 "Continuing with the plain picture");
         }
         // Nobody else looks at a source.
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(streaming_media)]
         let (draws, sources) = if can_draw && !draws.is_empty() {
             (draws, Factories::<VideoSource>::select(prefs)?)
         } else {
@@ -91,14 +93,14 @@ impl Providers {
             decoder: Factory::<VideoDecoder>::select(prefs)?,
             renderer,
             filters: Factories::<VideoFilter>::select(prefs)?,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(streaming_media)]
             draws,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(streaming_media)]
             sources,
             post,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(streaming_media)]
             pacing,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(streaming_media)]
             repair,
         })
     }
@@ -152,12 +154,19 @@ impl PostProcess for Plugins<VideoFilter> {
 
 pub(super) struct PackageRenderer {
     session: Instance<VideoRenderer>,
+    trace_sample: Option<crate::diagnostics::Sample>,
     overlay: bool,
 }
 
 impl Renderer for PackageRenderer {
+    fn start_trace(&mut self, _: &crate::diagnostics::Trace) {
+        self.trace_sample = Some(Default::default());
+    }
+    fn observation(&self) -> Option<crate::diagnostics::Sample> {
+        self.trace_sample
+    }
     fn decoder_output(&mut self, _: &FrameMeta) -> u64 {
-        if self.session.wants_decoder_output() {
+        if self.trace_sample.is_some() || self.session.wants_decoder_output() {
             unsafe { ml_frame_clock() }
         } else {
             0
@@ -170,6 +179,12 @@ impl Renderer for PackageRenderer {
         id: u64,
         _: Option<&mut Oracle>,
     ) -> Result<Submission> {
+        // video-render/1 only exposes handoff. Never infer display timing
+        // or renderer preparation time from a successful callback.
+        if let Some(sample) = &mut self.trace_sample {
+            *sample = frame.trace_sample(id);
+            sample.submitted_us = unsafe { ml_frame_clock() };
+        }
         self.session.submit(&frame.0, &frame.1, frame.4, id, self.overlay)
     }
     fn toggle_overlay(&mut self) {
@@ -200,21 +215,24 @@ pub(super) fn with_renderer<T>(
     dxgi::prepare_window();
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
-    if !fixture && !matches!(video.current_video_driver(), "wayland" | "x11" | "windows") {
-        return Err("live stream requires a native desktop window".into());
-    }
+    require_display(fixture, video.current_video_driver())?;
     let mut builder = video.window(crate::application().name, mode.width, mode.height);
     builder.allow_highdpi().position_centered();
     if config.hide_until_connected {
         builder.hidden();
     }
     if factory.opengl() {
-        builder.opengl();
+        prepare_opengl(&video, &mut builder);
     }
     if factory.vulkan() {
         builder.vulkan();
     }
-    match presentation.effective_window(false) {
+    let window_mode = if video.current_video_driver() == "android" {
+        mode::WindowMode::Borderless
+    } else {
+        presentation.effective_window(false)
+    };
+    match window_mode {
         mode::WindowMode::Windowed => builder.resizable(),
         mode::WindowMode::Borderless => builder.fullscreen_desktop(),
         mode::WindowMode::Fullscreen => builder.fullscreen(),
@@ -224,6 +242,7 @@ pub(super) fn with_renderer<T>(
     let mut events = sdl.event_pump()?;
     let mut decoder = Decoder::selected(decoder, preference, mode, config.decoder)?;
     let renderer = PackageRenderer {
+        trace_sample: None,
         session: factory.renderer(mode, preference.profile(), &window, presentation)?,
         overlay: false,
     };

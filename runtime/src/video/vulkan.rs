@@ -198,6 +198,13 @@ impl Drop for Display {
     }
 }
 
+// The presenter's internal ABI uses four plane-layout tags originally
+// defined for PyroWave. Only the upload layout crosses this boundary.
+// The decoder, filters, drawing plugins and HUD keep the real codec ID.
+fn plane_layout(profile: Profile) -> i32 {
+    0x10000 << (2 * i32::from(profile.ten()) + i32::from(profile.full()))
+}
+
 impl Display {
     pub fn direct(&self) -> bool { self.input == Input::Direct }
 
@@ -228,7 +235,8 @@ impl Display {
         if !matches!(video.current_video_driver(), "wayland" | "x11") {
             return Err("Vulkan playback requires a native desktop window".into());
         }
-        let mut builder = video.window(&format!("{} · PyroWave", crate::application().name), mode.width, mode.height);
+        let title = if profile.0 >= 0x10000 { "PyroWave" } else { "Vulkan" };
+        let mut builder = video.window(&format!("{} · {title}", crate::application().name), mode.width, mode.height);
         builder
             .vulkan()
             .allow_highdpi()
@@ -241,7 +249,7 @@ impl Display {
         let ptr = NonNull::new(unsafe {
             m7_display_open_input(
                 window.raw().cast(),
-                profile.0,
+                plane_layout(profile),
                 mode.width as i32,
                 mode.height as i32,
                 profile.1.into(),
@@ -257,7 +265,7 @@ impl Display {
                 filters.input,
             )
         })
-        .ok_or_else(|| format!("PyroWave Vulkan presentation failed: {}", sdl2::get_error()))?;
+        .ok_or_else(|| format!("Vulkan presentation failed: {}", sdl2::get_error()))?;
         Ok(Rc::new(Self { input: filters.input, ptr, window, sdl }))
     }
 
@@ -324,6 +332,7 @@ impl Display {
         }
         let mut decoder = decoder.unwrap_or_else(|| Decoder {
             handle: DecoderHandle::Vulkan(self.clone(), None),
+            remaining_vaapi: Default::default(),
             hardware: true,
             profile,
             mode,
@@ -863,8 +872,8 @@ impl Renderer for Presenter {
     fn redraw(&mut self, now: u64) -> Result<bool> {
         Ok(self.drawing.as_mut().is_some_and(|d| d.redraw(now)))
     }
-    fn start_trace(&mut self, directory: &std::path::Path) {
-        match fsr_trace::Session::open(directory) {
+    fn start_trace(&mut self, trace: &crate::diagnostics::Trace) {
+        match fsr_trace::Session::open(&trace.directory) {
             Ok(session) => self.trace_session = Some(session),
             Err(e) => {
                 eprintln!("[fsr] cannot start GPU trace: {e}");
@@ -1246,10 +1255,7 @@ impl Renderer for Presenter {
         }
     }
     fn enable_feedback(&mut self) {
-        if self.feedback.is_none() {
-            let ptr = unsafe { ml_feedback_open(self.display.window.raw().cast(), 0) };
-            self.feedback = NonNull::new(ptr).map(WaylandFeedback);
-        }
+        WaylandFeedback::enable_logging(&self.display.window, &mut self.feedback);
     }
     fn suspend_feedback(&mut self) {
         self.reset_timing();
@@ -1344,11 +1350,9 @@ impl Renderer for Presenter {
         if self.trace {
             let m = &frame.1;
             self.trace_sample = Some(crate::diagnostics::Sample {
-                decoded_us: frame.4, target_us: target, submitted_us: submit,
-                receive_us: m.receive_us, reassembled_us: m.reassembled_us,
-                decode_submit_us: m.decode_submit_us, lost_packets: m.lost_packets,
-                prepared_us: drawn, present_id: id, adaptive_eligible: self.adaptive.into(),
-                interpolated: (fraction != 0.).into(), ..Default::default()
+                target_us: target, submitted_us: submit, prepared_us: drawn,
+                adaptive_eligible: self.adaptive.into(), interpolated: (fraction != 0.).into(),
+                ..frame.trace_sample(id)
             });
             trace_line!("[fsr-v1] id={} kind=original advance_ticks={} pair_next_rtp={} frame={id} seq={} rtp={} receive={} assembled={} decode_call={} decoded={} drawn={drawn} minimum={minimum} target={target} submit={submit} lost={} decision_result={}",
                       self.serial, pair.advance_ticks, pair.next_rtp, m.tags[0], m.tags[1], m.receive_us, m.reassembled_us,
@@ -1543,7 +1547,23 @@ mod tests {
                 ..Default::default()
             };
             let error = with_output(false, &signal, &preference, config, |_| Ok(())).unwrap_err();
-            assert!(error.to_string().contains("direct PyroWave Vulkan"));
+            assert!(error.to_string().contains("Vulkan output"));
+        }
+    }
+
+    #[test]
+    fn planar_upload_preserves_depth_and_chroma_for_all_codecs() {
+        for (names, layout) in [
+            (&["h264", "hevc", "av1", "pyrowave"][..], 0x10000),
+            (&["h264-444", "hevc-444", "av1-444", "pyrowave-444"][..], 0x20000),
+            (&["hevc10", "av110-hdr", "pyrowave10"][..], 0x40000),
+            (&["hevc10-444-hdr", "av110-444", "pyrowave10-444"][..], 0x80000),
+        ] {
+            for name in names {
+                let profile = Profile::parse(name).unwrap();
+                assert_eq!(plane_layout(profile), layout, "{name}");
+                assert_eq!(profile.size(Mode::default()), Profile(layout, profile.1).size(Mode::default()));
+            }
         }
     }
 
@@ -1661,6 +1681,9 @@ mod tests {
         with_output(false, &signal, &preference, config, |player| {
             if let Some(dir) = std::env::var_os("SOOKI_TEST_TRACE_DIR") {
                 player.start_trace(std::path::Path::new(&dir), "Wayland replay".into());
+            }
+            if std::env::var_os("SOOKI_TEST_WAYLAND_FEEDBACK").is_some() {
+                player.enable_wayland_feedback();
             }
             assert_eq!(player.composition_active(), ullm);
             assert!(player.frames[0].0.is_empty());

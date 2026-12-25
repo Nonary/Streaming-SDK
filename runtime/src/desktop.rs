@@ -2,6 +2,7 @@
 //! the connection owner releases its held state before stopping the provider.
 pub(crate) mod provider;
 use crate::plugins::{native::{Desktop, Plugins}, packaged::{KEYS, MOUSE, TOUCH, key_claim}};
+use crate::plugins::native::extra::LocalFeedback;
 use sdl2::{
     event::{Event, WindowEvent},
     keyboard::{Keycode, Mod, Scancode},
@@ -11,6 +12,7 @@ use sdl2::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 #[derive(Clone, Copy, Default)]
 pub struct Intent {
@@ -129,6 +131,7 @@ impl Held {
 }
 struct State {
     active: bool,
+    feedback: Option<(Instant, LocalFeedback)>,
     held: Held,
 }
 #[derive(Clone)]
@@ -139,6 +142,7 @@ impl Drop for Live {
         if let Ok(mut s) = self.0.0.lock() {
             s.held.release();
             s.active = false;
+            s.feedback = None;
         }
     }
 }
@@ -149,6 +153,7 @@ impl Link {
     ) -> Self {
         Self(Arc::new(Mutex::new(State {
             active: false,
+            feedback: None,
             held: Held {
                 output: Output {
                     send: Box::new(send),
@@ -166,6 +171,23 @@ impl Link {
     }
     pub(crate) fn live(&self) -> bool {
         self.0.lock().is_ok_and(|s| s.active)
+    }
+    // One request per session, shared by desktop mappers, native audio sinks
+    // and stream-io. The viewer rechecks input focus and pulse age on delivery.
+    pub(crate) fn offer_feedback(&self, pulse: LocalFeedback) -> bool {
+        if (1..=250).contains(&pulse.duration_ms)
+            && let Ok(mut state) = self.0.lock()
+            && state.active
+        {
+            state.feedback = Some((Instant::now(), pulse));
+            true
+        } else {
+            false
+        }
+    }
+    #[cfg(any(sdl_controllers, test))]
+    pub(crate) fn take_feedback(&self) -> Option<(Instant, LocalFeedback)> {
+        self.0.lock().ok()?.feedback.take()
     }
     fn use_active(&self, f: impl FnOnce(&mut Held)) {
         if let Ok(mut s) = self.0.lock()
@@ -218,6 +240,7 @@ pub struct Capture {
     pub(crate) pad_buttons: u32,
     enabled: bool,
     acquired: bool,
+    suspended: bool,
     region: bool,
     cursor: bool,
     ignore: BTreeSet<i32>,
@@ -242,6 +265,7 @@ impl Capture {
             p,
             enabled: true,
             acquired: false,
+            suspended: false,
             region: false,
             cursor: false,
             ignore: Default::default(),
@@ -268,6 +292,12 @@ impl Capture {
     fn grab(&mut self) {
         let mouse = self.w.subsystem().sdl().mouse();
         mouse.set_relative_mouse_mode(!self.p.absolute);
+        // Some mobile SDL drivers cannot capture a relative pointer. Keep
+        // mapper coordinates and position reports in the actual pointer mode.
+        #[cfg(any(target_os = "android", target_os = "macos"))]
+        if !self.p.absolute && !mouse.relative_mouse_mode() {
+            self.p.absolute = true;
+        }
         mouse.show_cursor(self.p.absolute && self.cursor);
         self.w.set_mouse_grab(self.region || !self.p.absolute);
         self.w.set_keyboard_grab(
@@ -276,9 +306,12 @@ impl Capture {
         );
         self.acquired = true;
     }
+    pub(crate) fn input_focused(&self) -> bool {
+        !self.suspended && self.w.has_input_focus()
+    }
     pub fn sync(&mut self) {
         let acquire =
-            self.enabled && !self.mapping_failed && self.link.live() && self.w.has_input_focus();
+            self.enabled && !self.mapping_failed && self.link.live() && self.input_focused();
         if acquire && !self.acquired {
             self.grab()
         } else if !acquire && self.acquired {
@@ -290,7 +323,7 @@ impl Capture {
                 self.map_extended(i, None, 0);
             }
             if self.acquired && let Some(pulse) = self.mappers[i].local_feedback() {
-                crate::session::wire::offer_feedback(pulse);
+                self.link.offer_feedback(pulse);
             }
         }
     }
@@ -299,7 +332,7 @@ impl Capture {
         if self.mappers[i].extended() {
             return self.map_extended(i, Some(e), why);
         }
-        if !self.acquired || !self.link.live() || !self.w.has_input_focus() {
+        if !self.acquired || !self.link.live() || !self.input_focused() {
             return true;
         }
         let mapper = &mut self.mappers[i];
@@ -506,6 +539,18 @@ impl Capture {
     pub fn event(&mut self, e: &Event) -> bool {
         use Event::*;
         match *e {
+            // SDL can leave the window focused across an activity pause.
+            AppWillEnterBackground { .. } | AppDidEnterBackground { .. } => {
+                self.suspended = true;
+                self.release();
+                self.ignore.clear();
+                return false;
+            }
+            AppDidEnterForeground { .. } => {
+                self.suspended = false;
+                self.sync();
+                return false;
+            }
             Window {
                 win_event: WindowEvent::FocusLost,
                 ..
@@ -523,7 +568,7 @@ impl Capture {
                 keymod,
                 repeat,
                 ..
-            } if self.link.live() && self.w.has_input_focus() && mods(keymod) & 7 == 7 => {
+            } if self.link.live() && self.input_focused() && mods(keymod) & 7 == 7 => {
                 if !matches!(
                     k,
                     Keycode::Q
@@ -810,6 +855,17 @@ mod tests {
         check(&mut c, button(200, false), "watch? mouse", 1);
         assert!(c.clicked.is_none());
 
+        // Mobile lifecycle events can arrive with no window focus change.
+        check(&mut c, button(200, true), "watch? mouse", 1);
+        c.event(&Event::AppWillEnterBackground { timestamp: 1 });
+        c.event(&Event::AppDidEnterBackground { timestamp: 2 });
+        c.sync();
+        assert!(!c.acquired && !c.input_focused());
+        assert!(!c.event(&button(200, true)));
+        assert_eq!(sent.lock().unwrap().len(), 2); // press and one release
+        c.event(&Event::AppDidEnterForeground { timestamp: 3 });
+        assert!(c.acquired && c.input_focused());
+
         // An open menu takes the keys, and the clicks inside it.
         check(&mut c, key(Scancode::D, true), "watch? macro layout", 1);
         let open = [Panel { name: ".menu".into(), area: [0.25, 0.25, 0.5, 0.5], pointer: true, focus: true }];
@@ -842,6 +898,22 @@ mod tests {
         c.sync();
         assert!(c.mapping_failed && !c.acquired && !c.event(&key(Scancode::A, true)));
         drop(live);
+    }
+    #[test]
+    fn local_feedback_is_bounded_and_owned_by_the_active_link() {
+        let link = Link::new(|_| true, || false);
+        let pulse = LocalFeedback { low: 7, high: 9, duration_ms: 50 };
+        assert!(!link.offer_feedback(pulse));
+        let guard = link.open();
+        assert!(!link.offer_feedback(LocalFeedback { duration_ms: 251, ..pulse }));
+        assert!(link.offer_feedback(pulse));
+        assert!(link.offer_feedback(LocalFeedback { low: 11, ..pulse }));
+        assert_eq!(link.take_feedback().unwrap().1.low, 11);
+        assert!(link.take_feedback().is_none());
+        assert!(link.offer_feedback(pulse));
+        drop(guard);
+        let _guard = link.open();
+        assert!(link.take_feedback().is_none());
     }
     #[test]
     fn stopped_link_never_accepts_reports() {

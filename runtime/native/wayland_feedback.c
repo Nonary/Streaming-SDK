@@ -67,7 +67,9 @@ struct tracker {
     uint32_t global;
     uint32_t clock;
     int clock_known;
-    int quiet;
+    // Diagnostics can share a pacing or timing tracker without changing
+    // whether surface transitions reset or permanently stop correlation.
+    int reset_on_suspend, log_frames;
     int scheduled, adaptive, latch;
     M7FixedHistory flips;
     uint64_t hud_receive, hud_last, hud_last_id, hud_committed;
@@ -623,7 +625,7 @@ static void presented(void *data, struct wp_presentation_feedback *proxy,
         t->whole.flip = 0;
         whole_feedback(t, 0, 0);
     }
-    if (t->quiet) { finish(sample); return; }
+    if (!t->log_frames) { finish(sample); return; }
     printf("[wayland] presented frame=%" PRIu64 " feedback=%u clock=%u seconds=%" PRIu64
            " nanoseconds=%u refresh_ns=%u sequence=%" PRIu64 " flags=0x%x\n",
            sample->frame, wl_proxy_get_id((struct wl_proxy *)proxy), sample->owner->clock,
@@ -648,7 +650,7 @@ static void discarded(void *data, struct wp_presentation_feedback *proxy)
     sample->owner->visible_id = 0;
     drop_deferred(sample->owner, "discard_overlap");
     sample->owner->sync = (M7FlipSync){0};
-    if (sample->owner->quiet) { finish(sample); return; }
+    if (!sample->owner->log_frames) { finish(sample); return; }
     printf("[wayland] discarded frame=%" PRIu64 " feedback=%u\n",
            sample->frame, wl_proxy_get_id((struct wl_proxy *)proxy));
     fflush(stdout);
@@ -837,7 +839,7 @@ static struct tracker *open_tracker(SDL_Window *window, struct wl_display *displ
     return tracker;
 }
 
-struct tracker *ml_feedback_open(void *window, int quiet)
+struct tracker *ml_feedback_open(void *window, int reset_on_suspend)
 {
     SDL_SysWMinfo info = {0};
     SDL_VERSION(&info.version);
@@ -846,8 +848,17 @@ struct tracker *ml_feedback_open(void *window, int quiet)
         return NULL;
     }
     struct tracker *t = open_tracker(window, info.info.wl.display, info.info.wl.surface);
-    if (t) t->quiet = quiet;
+    if (t) t->reset_on_suspend = reset_on_suspend;
     return t;
+}
+
+int ml_feedback_enable_logging(struct tracker *t)
+{
+    // Registry discovery is asynchronous. A new Wayland tracker can still
+    // be waiting for wp_presentation and its clock when logging is enabled.
+    if (!t || t->x11.policy || t->suspended) return 0;
+    t->log_frames = 1;
+    return 1;
 }
 
 void ml_feedback_suspend(struct tracker *tracker)
@@ -857,7 +868,7 @@ void ml_feedback_suspend(struct tracker *tracker)
         return;
     }
     tracker->previous_ns = 0;
-    if (tracker->quiet || tracker->scheduled) {
+    if (tracker->reset_on_suspend || tracker->scheduled) {
         dispose_pending(tracker);
         reset_policy(tracker);
         tracker->flips = (M7FixedHistory){0};
@@ -1808,7 +1819,7 @@ static void request_frame(struct tracker *tracker, uint64_t frame, int inactive,
                 if (tracker->outstanding > tracker->high_water)
                     tracker->high_water = tracker->outstanding;
             }
-            if (tracker->quiet) return;
+            if (!tracker->log_frames) return;
             printf("[wayland] requested frame=%" PRIu64 " surface=%u feedback=%u\n",
                    frame, wl_proxy_get_id((struct wl_proxy *)tracker->surface),
                    wl_proxy_get_id((struct wl_proxy *)sample->proxy));
@@ -1884,12 +1895,13 @@ void ml_feedback_request_swap(struct tracker *t, uint64_t target)
 #else
 // A build without libwayland can still run X11 pacing.
 struct tracker { struct x11_pacing x11; };
-void *ml_feedback_open(void *window, int quiet)
+void *ml_feedback_open(void *window, int reset_on_suspend)
 {
-    (void)quiet;
+    (void)reset_on_suspend;
     (void)window;
     return NULL;
 }
+int ml_feedback_enable_logging(void *t) { (void)t; return 0; }
 int ml_feedback_schedule(void *t,int hz,int fps,int ullm,int pacing,const int32_t *vrr,const char *path,const void *table) {
     (void)t; (void)hz; (void)fps; (void)ullm; (void)pacing; (void)vrr; (void)path; (void)table; return 0;
 }

@@ -165,7 +165,7 @@ enum Slot {
 }
 
 pub(super) fn supports_face_maps(os: &str) -> bool {
-    matches!(os, "linux" | "windows")
+    matches!(os, "android" | "linux" | "macos" | "windows")
 }
 
 fn slot(contract: &str) -> Option<Slot> {
@@ -284,7 +284,7 @@ impl Manifest {
         if operation == Slot::FaceMap && !supports_face_maps(os) {
             return Some(Issue::new(
                 "platform",
-                "Controller maps require a Linux or Windows stream.",
+                "Controller maps require a stream with controller input.",
             ));
         }
         if !self.platforms.is_empty() && !self.platforms.iter().any(|p| p == os) {
@@ -578,11 +578,14 @@ mod tests {
         let mut m = lut("platform-test");
         assert!(m.compatibility("linux", "7.0.0-dev.3").is_none());
         m.contract = PAD_CONTRACT.into();
-        assert!(m.compatibility("linux", "7.0.0").is_none());
-        assert!(m.compatibility("windows", "7.0.0").is_none());
-        assert_eq!(m.compatibility("macos", "7.0.0").unwrap().code, "platform");
+        for os in ["android", "linux", "macos", "windows"] {
+            assert!(m.compatibility(os, "7.0.0").is_none());
+        }
+        assert_eq!(m.compatibility("freebsd", "7.0.0").unwrap().code, "platform");
         m.platforms = vec!["windows".into()];
-        assert_eq!(m.compatibility("linux", "7.0.0").unwrap().code, "platform");
+        for os in ["android", "linux", "macos"] {
+            assert_eq!(m.compatibility(os, "7.0.0").unwrap().code, "platform");
+        }
         m.contract = LUT_CONTRACT.into();
         m.platforms = vec!["linux".into(), "windows".into()];
         assert_eq!(m.compatibility("macos", "7.0.0").unwrap().code, "platform");

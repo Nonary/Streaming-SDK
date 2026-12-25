@@ -67,10 +67,9 @@ pub(crate) fn wait_video_header(limit: Duration, unchanged: impl Fn() -> bool) {
 
 #[derive(Default)]
 pub(crate) struct ConnectionProgress {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     pub(crate) stats_toggle: AtomicBool,
     pub(crate) muted: AtomicBool,
-    pub(crate) feedback: Mutex<Option<(Instant, crate::plugins::native::extra::LocalFeedback)>>,
     pub(crate) presented: std::sync::atomic::AtomicU64,
     started: Mutex<Option<Instant>>,
     pub(crate) request_idr: AtomicBool,
@@ -106,7 +105,7 @@ pub struct Options {
     pub overlay: bool,
     pub wayland_feedback: bool,
     pub decoder: DecodePreference,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub repair_tolerance_us: Option<u32>,
     pub vrr: Option<crate::video::VrrSettings>,
     pub ultra_low_latency: Ullm,
@@ -127,12 +126,11 @@ impl Options {
             // A launcher pipe also manages child lifetime on Linux. Only the
             // Windows handoff defers showing the viewer until connection.
             hide_until_connected: cfg!(windows) && self.launcher_handoff,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             repair_tolerance_us: self.repair_tolerance_us,
             vrr: self.vrr,
             ultra_low_latency: self.ultra_low_latency,
             layout: self.layout,
-            #[cfg(target_os = "linux")]
             timing_feed: self.timing_file.is_some(),
             mode,
             presentation: self.presentation,
@@ -168,7 +166,7 @@ pub fn stream(
     signal: &Arc<AtomicBool>,
     mut options: Options,
 ) -> Result<()> {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     use crate::plugins::native::Controllers;
     use crate::plugins::{
         native::{Desktop, Factories, Factory},
@@ -192,7 +190,7 @@ pub fn stream(
     };
     let providers = crate::video::Providers::select(&mut preferences, options.filter.take())?;
     providers.check_display(options.wayland_feedback, options.verify_rgb)?;
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     let controllers = Factory::<Controllers>::select(&mut preferences)?;
     let desktop_mappers = Factories::<Desktop>::select(&mut preferences)?;
     let output = options.video_output(mode, providers);
@@ -305,14 +303,14 @@ pub fn stream(
                 }
             }
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         let (mut pad_capture, pad_feed, pad_intent, pads) = crate::input::Capture::open(
             options.pad,
             playback.input_focused(),
             controllers,
             plan.attributes,
         )?;
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(sdl_controllers))]
         let (pad_intent, pads) = (options.pad, crate::input::LaunchPads::default());
         let cancellation = Cancellation::default();
         let progress = ConnectionProgress::default();
@@ -331,7 +329,7 @@ pub fn stream(
                 pads,
                 sound,
                 video: Some(profile),
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 pad_feed,
                 launcher_plugins: options.launcher_handoff.then_some(&options.managed_plugins),
             };
@@ -357,7 +355,7 @@ pub fn stream(
                 if worker.is_finished() {
                     break Ok(());
                 }
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 if progress.stats_toggle.swap(false, Ordering::AcqRel) {
                     playback.show_stats = !playback.show_stats;
                 }
@@ -365,20 +363,15 @@ pub fn stream(
                     stopped_by_user = true;
                     break Ok(());
                 }
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 if let Err(e) =
                     pad_capture.refresh(playback.input_focused(), playback.pad_buttons())
                 {
                     // Follow the same teardown path as a failed video frame.
                     break Err(e);
                 }
-                #[cfg(any(windows, target_os = "linux"))]
-                if let Some((at, report)) = progress
-                    .feedback
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .or_else(wire::take_feedback)
+                #[cfg(sdl_controllers)]
+                if let Some((at, report)) = desktop.take_feedback().or(wire::take_feedback())
                     && desktop.live()
                     && playback.input_focused()
                 {
@@ -695,6 +688,11 @@ mod tests {
     #[ignore = "requires the paired loopback VA-API integration sandbox"]
     fn live_vaapi_decoder_fallback() {
         let _transport = TRANSPORT.lock().unwrap();
+        // Reopen the profile the selected client paired inside this sandbox.
+        static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            std::env::var("STREAMING_TEST_CLIENT_ID").expect("test application ID")
+        });
+        let _client = crate::Application::new("VA-API test", &ID).initialize().unwrap();
         let endpoint = Endpoint::parse(
             &std::env::var("MOONLIGHT_TEST_LIVE_ENDPOINT").expect("isolated sandbox endpoint"),
         )
@@ -707,7 +705,7 @@ mod tests {
         let node =
             std::env::var_os("MOONLIGHT_TEST_RENDER_NODE").expect("scoped Intel render node");
         let options = Options {
-            decoder: DecodePreference::Vaapi(node.into()),
+            decoder: DecodePreference::vaapi(crate::VaapiDevice::Path(node.into()), None).unwrap(),
             inject_vaapi_failure: true,
             ..Options::default()
         };

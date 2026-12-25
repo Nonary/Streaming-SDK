@@ -67,6 +67,14 @@ static inline void quad_release(QuadTexture view) {
 }
 static inline void quad_clear(const M7DrawFrameV1 *frame, const float color[4]) {
     (void)frame;
+#ifdef M7_GL21
+    GLfloat saved[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, saved);
+    glClearColor(color[0], color[1], color[2], color[3]);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(saved[0], saved[1], saved[2], saved[3]);
+#else
     glClearBufferfv(GL_COLOR, 0, color);
+#endif
 }
 #endif

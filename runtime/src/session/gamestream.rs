@@ -2,10 +2,10 @@
 //! launch, wire negotiation, recovery and shutdown belong here.
 use super::provider::{HostProvider, Plan, SessionProvider};
 use super::*;
-use crate::{
-    audio,
-    control::{Endpoint, Paired, Server, SessionAction},
-};
+use crate::{Catalog, CatalogApp, Discovery, HostStatus};
+use crate::control::{Endpoint, Paired, Server, SessionAction};
+#[cfg(legacy_stereo)]
+use crate::audio;
 use crate::{
     cli, control,
     plugins::packaged::{Preferences, Selection},
@@ -47,37 +47,70 @@ pub(crate) const HOST_MODULE: crate::plugins::Descriptor = Host::MODULE;
 pub(crate) const SESSION_MODULE: crate::plugins::Descriptor = Session::MODULE;
 
 impl HostProvider for Host {
+    fn discover(&self) -> Result<Discovery> {
+        Ok(Discovery::Service("_nvstream._tcp.local.".into()))
+    }
+
+    fn status(&self, address: &str) -> Result<HostStatus> {
+        let ep = Endpoint::parse(address)?;
+        if !Paired::configured(ep)? {
+            ep.probe()?;
+            return Ok(HostStatus::Candidate);
+        }
+        match Paired::open(ep).and_then(|host| host.server()) {
+            Ok(server) if server.codecs == 0 => Ok(HostStatus::Unsupported(server.id)),
+            Ok(server) => Ok(HostStatus::Paired(server.id)),
+            Err(_) if ep.probe().is_ok() => Ok(HostStatus::Unverified),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn pair_host(&self, address: &str, show_pin: &dyn Fn(&str)) -> Result<()> {
+        control::pair_with_host_pin(Endpoint::parse(address)?, Some(show_pin))
+    }
+
+    fn catalog(&self, address: &str) -> Result<Catalog> {
+        let (server, apps) = Paired::open(Endpoint::parse(address)?)?.library(false)?;
+        let idle = server.require_idle().is_ok();
+        Ok(Catalog {
+            address: address.into(),
+            identity: server.id,
+            name: server.name,
+            idle,
+            apps: apps
+                .into_iter()
+                .map(|app| CatalogApp {
+                    id: app.id.to_string(),
+                    title: app.title,
+                    running: server.app == app.id,
+                })
+                .collect(),
+        })
+    }
+
+    fn cover(&self, address: &str, id: &str, identity_hex: &str) -> Result<Vec<u8>> {
+        let host = Paired::open(Endpoint::parse(address)?)?;
+        if hex::encode(host.server()?.id) != identity_hex {
+            return Err("cover no longer belongs to the selected library".into());
+        }
+        host.artwork(id.parse()?)
+    }
+
+    fn quit(&self, address: &str, id: &str, identity_hex: &str) -> Result<()> {
+        Paired::open(Endpoint::parse(address)?)?.quit_session(Some(identity_hex), Some(id.parse()?))
+    }
+
     fn command(&mut self, args: &[&str]) -> Result<()> {
         match args {
             ["ui-calibration-v1", rest @ ..] => crate::calibration::command(rest)?,
             ["ui-operation-v1", addr, expected] => control::routes::command(addr, expected, false)?,
             ["ui-transfer-v1", addr, expected] => control::routes::command(addr, expected, true)?,
-            ["ui-status-v1", addr] => {
-                let ep = control::Endpoint::parse(addr)?;
-                if control::Paired::configured(ep)? {
-                    match control::Paired::open(ep).and_then(|host| host.server()) {
-                        Ok(server) => println!(
-                            "{} {}",
-                            if server.codecs == 0 {
-                                "unsupported"
-                            } else {
-                                "paired"
-                            },
-                            hex::encode(server.id)
-                        ),
-                        Err(e) => {
-                            if ep.probe().is_ok() {
-                                println!("unverified -")
-                            } else {
-                                return Err(e);
-                            }
-                        }
-                    }
-                } else {
-                    ep.probe()?;
-                    println!("candidate -")
-                }
-            }
+            ["ui-status-v1", addr] => match self.status(addr)? {
+                HostStatus::Candidate => println!("candidate -"),
+                HostStatus::Unverified => println!("unverified -"),
+                HostStatus::Unsupported(id) => println!("unsupported {}", hex::encode(id)),
+                HostStatus::Paired(id) => println!("paired {}", hex::encode(id)),
+            },
             ["test-network", _endpoint] => println!("{}", test_network()),
             ["sleep", addr, id] => {
                 let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
@@ -98,7 +131,7 @@ impl HostProvider for Host {
                 );
             }
             ["ui-pair-v1", addr] => {
-                control::pair_with_host_pin(control::Endpoint::parse(addr)?)?;
+                control::pair_with_host_pin(Endpoint::parse(addr)?, None)?;
                 println!("paired host verified and profile saved");
             }
             ["pair", addr, id, fingerprint] => {
@@ -106,7 +139,7 @@ impl HostProvider for Host {
                 println!("paired host verified and profile saved");
             }
             ["pair", addr] if *addr != "--search" => {
-                control::pair_with_host_pin(control::Endpoint::parse(addr)?)?;
+                control::pair_with_host_pin(Endpoint::parse(addr)?, None)?;
                 println!("paired host verified and profile saved");
             }
             ["quit", addr] => {
@@ -114,20 +147,15 @@ impl HostProvider for Host {
                 println!("Host confirmed quit.");
             }
             ["ui-quit-session-v1", addr, app, expected] => {
-                control::Paired::open(control::Endpoint::parse(addr)?)?
-                    .quit_session(Some(expected), Some(app.parse()?))?;
+                self.quit(addr, app, expected)?;
                 println!("Host confirmed quit.");
             }
             ["list-apps", addr] => cli::list_apps(control::Endpoint::parse(addr)?)?,
             ["ui-cover-v2", addr, id, expected] => {
                 use std::io::Write;
-                let host = control::Paired::open(control::Endpoint::parse(addr)?)?;
-                if hex::encode(host.server()?.id) != *expected {
-                    return Err("cover no longer belongs to the selected library".into());
-                }
                 std::io::stdout()
                     .lock()
-                    .write_all(&host.artwork(id.parse()?)?)?;
+                    .write_all(&self.cover(addr, id, expected)?)?;
             }
             ["ui-cover-v1", addr, id] => {
                 use std::io::Write;
@@ -237,16 +265,14 @@ impl HostProvider for Host {
         preferences: &mut Preferences,
     ) -> Result<Box<dyn SessionProvider>> {
         let endpoint = Endpoint::parse(address)?;
-        if let Some(name) = &options.profile_name {
+        // VA-API has already resolved the profile alongside the chosen
+        // device. Replacing it here would silently discard that selection.
+        if let Some(name) = &options.profile_name
+            && options.decoder.vaapi_device().is_none()
+        {
             options.decoder = DecodePreference::explicit(name)?;
         }
-        let mut speaker_mask = 0;
-        if let Some(channels) = options.channels {
-            speaker_mask = crate::local_audio::preset(channels.try_into()?)?;
-        }
-        if let Some(mask) = &options.channel_layout {
-            speaker_mask = crate::local_audio::layout(mask)?;
-        }
+        let speaker_mask = AudioRoute::portable_mask(options)?;
         let app_id = app.parse::<u32>()?;
         if app_id == 0 {
             return Err("app ID must be nonzero".into());
@@ -279,7 +305,9 @@ impl HostProvider for Host {
             return Err("app ID is ambiguous in the authenticated host app list".into());
         }
         protocol.select_app(app.identity.clone())?;
-        let hooks = preferences.arrange(crate::plugins::packaged::Slot::SessionHooks)?.plugins;
+        let hooks = preferences
+            .arrange(crate::plugins::packaged::Slot::SessionHooks)?
+            .plugins;
         let protocol = Arc::new(protocol);
         let host = Arc::new(host);
         println!("selected authenticated app {}: {:?}", app.id, app.title);
@@ -374,7 +402,7 @@ impl SessionProvider for Session {
         Ok(Plan {
             video: Some(mode),
             resume: action.is_resume(),
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             attributes: Some(crate::input::gamestream_attributes),
             stage: Some(stage),
             interrupt: Some(interrupt_transport),
@@ -398,6 +426,7 @@ impl SessionProvider for Session {
         } else {
             None
         };
+        #[cfg(legacy_stereo)]
         let stereo = if options.stereo && self.audio_route.speaker_mask == 0 {
             match audio::Worker::start() {
                 Ok(worker) => Some(worker),
@@ -416,11 +445,11 @@ impl SessionProvider for Session {
         };
         let speaker_mask = if local.is_some() {
             self.audio_route.speaker_mask
-        } else if stereo.is_some() {
-            3
         } else {
             0
         };
+        #[cfg(legacy_stereo)]
+        let speaker_mask = if stereo.is_some() { 3 } else { speaker_mask };
         self.audio_route = AudioRoute {
             pad: options.pad,
             speaker_mask,
@@ -431,6 +460,7 @@ impl SessionProvider for Session {
 
         Some(Box::new(Workers {
             local,
+            #[cfg(legacy_stereo)]
             stereo,
             requested,
         }))
@@ -463,7 +493,7 @@ impl SessionProvider for Session {
         let (host, protocol) = (&host, &protocol);
         audio_route.pad = io.pad;
         let (cancellation, progress, pads) = (io.cancellation, io.progress, io.pads);
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         let pad_feed = io.pad_feed.clone();
         NATIVE_STAGE.store(0, Ordering::Relaxed);
         NATIVE_STAGE_STATUS.store(0, Ordering::Relaxed);
@@ -508,7 +538,7 @@ impl SessionProvider for Session {
             "requesting {}x{} at {} fps, {bitrate_kbps} kbps for app {app_id}",
             mode.width, mode.height, mode.fps
         );
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         let mut input = crate::input::route(audio_route.pad, pad_feed);
         let request = host.launch(
             protocol,
@@ -598,7 +628,7 @@ impl SessionProvider for Session {
         while !cancellation.stopped() {
             let reason = NATIVE_TERMINATION.load(Ordering::Acquire);
             if reason != NO_TERMINATION {
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 input.stop();
                 return Err(format!("native connection terminated ({reason})").into());
             }
@@ -613,19 +643,19 @@ impl SessionProvider for Session {
                 }
                 println!("[decode] active transport requested a fresh IDR");
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             if input.poll() {
                 println!("[input] local disconnect chord");
                 break;
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             if input.take_stats_toggle() {
                 progress.stats_toggle.fetch_xor(true, Ordering::AcqRel);
                 println!("[input] local stats chord");
             }
             thread::park_timeout(POLL);
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         input.stop();
         Ok(())
     }
@@ -792,7 +822,7 @@ impl ConnectRequest<'_> {
 }
 
 fn ports(flags: u32) -> String {
-    let mut buffer = [0i8; 256];
+    let mut buffer = [0 as c_char; 256];
     // common-c writes a terminated list into the provided bounded buffer.
     unsafe {
         LiStringifyPortFlags(flags, c", ".as_ptr(), buffer.as_mut_ptr(), 256);
@@ -1008,6 +1038,22 @@ pub struct AudioRoute {
     pub optimize: bool,
 }
 impl AudioRoute {
+    // The portable worker can mute on focus changes and is the only local
+    // output on Windows and Android. A zero mask leaves the route undecided
+    // until the desktop stereo worker (if requested) has started.
+    fn portable_mask(options: &Options) -> Result<u16> {
+        if let Some(mask) = &options.channel_layout {
+            return crate::local_audio::layout(mask);
+        }
+        if let Some(channels) = options.channels {
+            return crate::local_audio::preset(channels.try_into()?);
+        }
+        if options.stereo && (!cfg!(legacy_stereo) || options.mute_inactive) {
+            return crate::local_audio::preset(2);
+        }
+        Ok(0)
+    }
+
     // Both GameStream requests must describe the exact same speaker layout.
     pub fn surround_info(self) -> u32 {
         let mask = if self.speaker_mask == 0 {
@@ -1021,6 +1067,7 @@ impl AudioRoute {
 
 struct Workers {
     local: Option<crate::local_audio::Worker>,
+    #[cfg(legacy_stereo)]
     stereo: Option<audio::Worker>,
     requested: bool,
 }
@@ -1037,10 +1084,24 @@ impl provider::Outputs for Workers {
         }
     }
 }
+#[cfg(legacy_stereo)]
 impl Drop for Workers {
     fn drop(&mut self) {
         if let Some(worker) = self.stereo.as_mut() {
             worker.stop();
         }
     }
+}
+
+#[test]
+fn stereo_uses_a_capable_worker_before_transport_negotiation() {
+    let mut request = Options::default();
+    assert_eq!(AudioRoute::portable_mask(&request).unwrap(), 0);
+    request.stereo = true;
+    assert_eq!(AudioRoute::portable_mask(&request).unwrap(), if cfg!(legacy_stereo) { 0 } else { 3 });
+    request.mute_inactive = true;
+    assert_eq!(AudioRoute::portable_mask(&request).unwrap(), 3);
+    request.stereo = false;
+    request.channels = Some(6);
+    assert_eq!(AudioRoute::portable_mask(&request).unwrap(), 0x3f);
 }

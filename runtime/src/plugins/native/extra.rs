@@ -146,7 +146,7 @@ impl Extra {
             0 if !view && slot != Slot::Data => return Ok(out),
             EXTENDED_ROLE if slot == Slot::Desktop && !view => (),
             ROLE_V2 if slot == Slot::Audio || (slot == Slot::VideoFilter && !view) => (),
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             ROLE_V2 if slot == Slot::Controllers => (),
             _ => return Err("unsupported media role version".into()),
         }
@@ -184,7 +184,7 @@ impl Extra {
                     return Err("invalid layer schedule callbacks".into());
                 }
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             Slot::Controllers => {
                 out.pad = *tail!(ControllerTable, PadTail);
                 if view {
@@ -367,7 +367,7 @@ impl Instance<Audio> {
         .then_some(clock)
     }
 }
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 impl Instance<Controllers> {
     pub fn surface(&mut self) -> Result<Option<Surface>> {
         let Some(f) = self.module.extensions.extra.pad.surface else {

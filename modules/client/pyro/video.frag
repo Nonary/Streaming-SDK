@@ -8,15 +8,19 @@ layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
 #endif
 layout(binding=0) uniform sampler2D planes[3];
-#ifdef MEASURE
-layout(std430,binding=1) buffer Hud {
+layout(std430,binding=1)
+#ifndef MEASURE
+readonly
+#endif
+buffer Hud {
     uint luma[1024];
     uint pixels[1180*676+100];
+    float eotf[1024];
+    uint gammaCodes[4096];
+#ifdef MEASURE
     uint changed[256];
-};
-#else
-layout(std430,binding=1) readonly buffer Hud { uint luma[1024]; uint pixels[]; };
 #endif
+};
 layout(constant_id=0) const uint desaturate = 0;
 layout(constant_id=1) const uint useLut = 0;
 layout(push_constant) uniform Settings {
@@ -35,6 +39,21 @@ layout(push_constant) uniform Settings {
 
 #ifndef MOTION
 #include "hud.glsl"
+
+vec3 displayRgb(vec3 rgb) {
+    if ((pq & 1) == 0) return hdrOutput != 0 ? sdrToPq(rgb) : rgb;
+    if (hdrOutput != 0) return rgb;
+
+    // Same BT.2020 to BT.709 transform and 203 nit shoulder as dxgi_blit.h.
+    ivec3 code = ivec3(roundEven(clamp(rgb, 0., 1.) * 1023.));
+    vec3 linear = vec3(eotf[code.r], eotf[code.g], eotf[code.b]);
+    float k = 1. / (1. + dot(vec3(.2627, .678, .0593), linear));
+    vec3 mapped = k * vec3(dot(vec3(1.6605, -.5876, -.0729), linear),
+                           dot(vec3(-.1246, 1.1329, -.0083), linear),
+                           dot(vec3(-.0182, -.1006, 1.1188), linear));
+    ivec3 i = ivec3(clamp(mapped, 0., 1.) * 4095. + .5);
+    return vec3(gammaCodes[i.r], gammaCodes[i.g], gammaCodes[i.b]) / 1023.;
+}
 
 vec3 toRgb(vec3 v) {
     if (useLut != 0) {
@@ -118,15 +137,14 @@ void main() {
 #else
     vec3 rgb = original();
 #endif
-    if (hdrOutput != 0 && (pq & 1) == 0) rgb = sdrToPq(rgb);
+    rgb = displayRgb(rgb);
 #ifdef MEASURE
     // Count video differences at output precision, before either overlay.
     // Stall predictions reuse this slot and must not change its counters.
     if (intervalRatio >= 0.) {
         bool different = false;
         if (replaced) {
-            vec3 base = original();
-            if (hdrOutput != 0 && (pq & 1) == 0) base = sdrToPq(base);
+            vec3 base = displayRgb(original());
             float codes = hdrOutput != 0 ? 1023. : 255.;
             different = any(notEqual(roundEven(clamp(base,0.,1.)*codes),
                                      roundEven(clamp(rgb,0.,1.)*codes)));

@@ -138,7 +138,7 @@ impl Hud {
         self.layout = layout;
         self.feed = feed;
         if feed && !self.ensure_history() {
-            return Err("cannot allocate Linux presentation timing history".into());
+            return Err("cannot allocate SDL presentation timing history".into());
         }
         Ok(())
     }
@@ -183,7 +183,7 @@ impl Hud {
         tracker: &mut Option<WaylandFeedback>,
         automatic: &mut bool,
     ) {
-        if tracker.is_none() {
+        if tracker.is_none() && window.subsystem().current_video_driver() == "wayland" {
             let ptr = unsafe { ml_feedback_open(window.raw().cast(), 1) };
             *tracker = NonNull::new(ptr).map(WaylandFeedback);
             *automatic = tracker.is_some();

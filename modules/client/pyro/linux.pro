@@ -8,7 +8,7 @@ include($$MOONLIGHT_QT/pyrowave/pyrowave.pri)
 include($$MOONLIGHT_QT/pyrowave/compression/compression.pri)
 FRAMING = $$MOONLIGHT_QT/app/streaming/video/pyrowave
 INCLUDEPATH += $$FRAMING
-SOURCES += $$PWD/renderer.cpp $$FRAMING/pyrowaveframing.cpp
+SOURCES += $$PWD/renderer.cpp $$PWD/calibration.cpp $$FRAMING/pyrowaveframing.cpp
 !contains(PYRO_LEGACY_10BIT, 1): DEFINES += M7_PYRO_CPU_UNORM16
 
 # Build the Deck variant on cross-build hosts too. Toolchains without the

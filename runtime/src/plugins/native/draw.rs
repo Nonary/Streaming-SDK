@@ -8,7 +8,7 @@ pub(crate) type LayerFn = unsafe extern "C" fn(Context, *const c_void, *mut c_vo
 pub(crate) type EffectFn = unsafe extern "C" fn(Context, *const c_void) -> i32;
 pub(crate) type SourceFn = unsafe extern "C" fn(Context, u64, *mut c_void) -> i32;
 const PREVIOUS: u32 = 4096; // M7_DRAW_PREVIOUS
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 const IMAGES: u32 = 2048 | PREVIOUS;
 
 #[repr(C)]
@@ -66,10 +66,14 @@ pub(super) unsafe fn load(table: *const Table, slot: Slot) -> Result<Callbacks> 
 }
 
 /// M7_DRAW_* in draw_provider.h.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, target_os = "linux")))]
 pub(crate) const D3D11: u32 = 1;
 #[cfg(target_os = "linux")]
 pub(crate) const OPENGL: u32 = 2;
+#[cfg(target_os = "android")]
+pub(crate) const GLES: u32 = 4;
+#[cfg(target_os = "macos")]
+pub(crate) const GL21: u32 = 5;
 
 impl Module {
     /// Claims are how the launcher and other authors know what a plugin does,
@@ -93,13 +97,13 @@ impl Module {
 
 /// How long one plugin takes. GPU times are zero on most pictures, because the
 /// stage measures one plugin at a time.
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 #[derive(Default)]
 pub(crate) struct Load {
     over: u32,
     gpu: bool,
 }
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 impl Load {
     /// True the moment it has been over budget for 30 measurements in a row.
     pub fn add(&mut self, cpu: u64, gpu: u64, budget: u64) -> bool {
@@ -114,20 +118,20 @@ impl Load {
     }
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 impl Factories<VideoDraw> {
     pub fn draw(self, mode: Mode, profile: Profile, device: NonNull<c_void>, backend: u32) -> Result<Plugins<VideoDraw>> {
         self.open(Open::video(mode, profile), device.as_ptr(), backend)
     }
 }
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 impl Factories<VideoSource> {
     pub fn source(self, mode: Mode, profile: Profile, device: NonNull<c_void>, backend: u32) -> Result<Plugins<VideoSource>> {
         self.open(Open::video(mode, profile), device.as_ptr(), backend)
     }
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 impl Plugins<VideoDraw> {
     /// Whoever changes the picture, and the images it needs. Those include the
     /// ones for plugins behind it, which it may call.
@@ -153,7 +157,7 @@ impl Plugins<VideoDraw> {
         self.running().filter_map(|i| Some((i, self[i].table().layer?)))
     }
 }
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 impl Instance<VideoDraw> {
     fn table(&self) -> &Draw {
         self.module.extensions.draw.draw.as_ref().unwrap()
@@ -174,7 +178,7 @@ impl Instance<VideoDraw> {
         }
     }
 }
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 impl Instance<VideoSource> {
     pub fn callback(&mut self) -> (Context, SourceFn) {
         (self.context.as_ptr(), self.module.extensions.draw.source.unwrap())
@@ -187,7 +191,7 @@ impl Instance<VideoSource> {
 impl<Role> Instance<Role> {
     pub fn id(&self) -> &str { &self.module.id }
     /// The plugin's own copy, which lives as long as its library.
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(streaming_media, test))]
     pub fn native_id(&self) -> *const c_char { self.module.api.id }
 }
 

@@ -1,9 +1,14 @@
-// Standalone Linux SDK consumer. Only the test peer understands these frames.
+// Standalone POSIX SDK consumer. Only the test peer understands these frames.
 // The loopback test ticket is a correlation marker, not real authentication.
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "stream_provider.h"
 #include "stream_compat.h"
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -164,6 +169,24 @@ static int32_t pump(void *ctx, const M7StreamIoV1 *io, uint64_t wait_us) {
   case 'X':
     io->discontinuity(out);
     break;
+  case 'F': {
+    // A complete PCM record followed by a dropped one. Only the first chunk
+    // may poll the audio sink, including when the sink accepts BEGIN and END.
+    M7DataViewV1 v = {.size = sizeof(v), .encoding = "pcm_s16le",
+                      .channels = 1, .rate = 32000, .frame_bytes = 2,
+                      .event = M7_DATA_BEGIN};
+    if (io->submit(out, "audio-output", &v) != 0) { rc = -1; break; }
+    v.event = M7_DATA_CHUNK;
+    v.data = buf + 1;
+    v.record_bytes = v.bytes = len - 1;
+    if (io->submit(out, "audio-output", &v) != 0 ||
+        io->submit(out, "audio-output", &v) != 1) { rc = -1; break; }
+    v.event = M7_DATA_END;
+    v.data = NULL;
+    v.record_bytes = v.bytes = 0;
+    rc = io->submit(out, "audio-output", &v);
+    break;
+  }
   case 'B': {
     M7LocalFeedbackV1 rumble = {.low = 23, .high = 42, .duration_ms = 200};
     rc = io->feedback(out, &rumble);

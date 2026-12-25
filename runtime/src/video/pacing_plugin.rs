@@ -18,7 +18,7 @@ unsafe extern "C" {
     fn ml_pacing_free(stack: *mut c_void);
     fn ml_pacing_table(stack: *const c_void) -> *const c_void;
     fn ml_pacing_off(stack: *const c_void) -> u32;
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn ml_pacing_planner(stack: *const c_void) -> u32;
     fn ml_pacing_supports_proposals(stack: *const c_void) -> i32;
 }
@@ -32,7 +32,7 @@ type Text = CString;
 pub(super) struct PacingPlugin {
     stack: NonNull<c_void>,
     ids: Vec<String>,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     paths: Vec<Text>,
     off: u32,
 }
@@ -74,7 +74,7 @@ impl PacingPlugin {
         })?;
         let mut plugin = Self {
             stack, ids,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             paths,
             off: 0,
         };
@@ -106,7 +106,7 @@ impl PacingPlugin {
     }
 
     /// The library whose plan runs, for its separate playout exports.
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub fn planner(&self) -> *const c_char {
         self.paths[unsafe { ml_pacing_planner(self.stack.as_ptr()) } as usize].as_ptr()
     }
@@ -132,7 +132,7 @@ impl Drop for PacingPlugin {
     fn drop(&mut self) { unsafe { ml_pacing_free(self.stack.as_ptr()) } }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 pub(super) fn select() -> Result<PacingPlugin> {
     use crate::plugins::packaged::{Preferences, Slot};
     PacingPlugin::load(&Preferences::default().arrange(Slot::Pacing)?)

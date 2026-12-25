@@ -107,6 +107,11 @@ fn main() -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        // Keep the client name users invoked in command help. The executable
+        // path still points at the private runtime for package discovery.
+        if components.iter().any(|c| c.id == "client.decode") {
+            cmd.arg0(env::args_os().next().unwrap_or_default());
+        }
         Err(cmd.exec().into())
     }
     #[cfg(not(unix))]

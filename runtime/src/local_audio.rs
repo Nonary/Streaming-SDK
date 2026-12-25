@@ -1,4 +1,4 @@
-//! Local Opus multistream output. Only the disposable sink process opens SDL audio.
+//! Local Opus multistream output. A separate worker owns the audio device.
 //! The native callback never blocks on IPC or a device, including during teardown.
 use crate::{
     control::Result,
@@ -7,7 +7,6 @@ use crate::{
 use std::{
     ffi::{c_int, c_void},
     io::{Read, Write},
-    process::{Child, Command, Stdio},
     ptr::{self, NonNull},
     sync::{
         Arc, Mutex,
@@ -16,6 +15,17 @@ use std::{
     thread,
     time::Duration,
 };
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+use android::Sink;
+#[cfg(target_os = "android")]
+pub(crate) use android::sdl_output;
+#[cfg(not(target_os = "android"))]
+mod process;
+#[cfg(not(target_os = "android"))]
+use process::Sink;
+
 // Private IPC envelope. Either optional callback can be absent.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct WorkerReport {
@@ -211,8 +221,8 @@ extern "C" fn ml_local_packet(p: *const u8, len: c_int) {
     let _ = tx.try_send(Msg::Packet(format.clone(), bytes));
 }
 pub struct Worker {
-    child: Child,
-    done: mpsc::Receiver<()>,
+    _sink: Sink,
+    done: Option<mpsc::Receiver<Option<u64>>>,
     muted: bool,
     missing_reported: bool,
 }
@@ -225,20 +235,14 @@ impl Worker {
         if slot.is_some() {
             return Err("local audio already active".into());
         }
-        let mut child = Command::new(std::env::current_exe()?)
-            .args(["--local-audio-worker", &ch.to_string()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut input = child.stdin.take().ok_or("sink stdin unavailable")?;
-        let mut out = child.stdout.take().ok_or("sink stdout unavailable")?;
+        let (sink, mut input, mut out) = Sink::open(ch as u8)?;
         let (tx, rx) = mpsc::sync_channel(8);
         let (ready, ack) = mpsc::sync_channel(1);
         let (done, finished) = mpsc::sync_channel(1);
         let start = thread::Builder::new()
             .name("audio-pipe".into())
             .spawn(move || {
-                let r = (|| -> std::io::Result<()> {
+                let r = (|| -> std::io::Result<u64> {
                     let mut byte = [0];
                     out.read_exact(&mut byte)?;
                     if byte != [1] && byte != [2] {
@@ -273,9 +277,11 @@ impl Worker {
                         }
                     }
                     input.write_all(&DRAIN.to_le_bytes())?;
-                    Ok(())
+                    let mut submitted = [0; 8];
+                    out.read_exact(&mut submitted)?;
+                    Ok(u64::from_le_bytes(submitted))
                 })();
-                if let Err(e) = r {
+                if let Err(e) = &r {
                     crate::incident::warn(
                         "audio.pipe",
                         "Audio worker communication stopped",
@@ -284,19 +290,17 @@ impl Worker {
                     );
                     let _ = ready.try_send(false);
                 }
-                let _ = done.send(());
+                let _ = done.send(r.ok());
             });
         if start.is_err() || ack.recv_timeout(Duration::from_secs(2)) != Ok(true) {
             drop(tx);
-            let _ = child.kill();
-            let _ = child.wait();
             return Err("local output did not acknowledge startup".into());
         }
         PACKETS.store(0, std::sync::atomic::Ordering::Relaxed);
         *slot = Some(Ingress { tx, format: None });
         Ok(Self {
-            child,
-            done: finished,
+            _sink: sink,
+            done: Some(finished),
             muted: false,
             missing_reported: false,
         })
@@ -324,17 +328,18 @@ impl Worker {
             self.muted = on;
         }
     }
-}
-impl Drop for Worker {
-    fn drop(&mut self) {
+    fn finish(&mut self) -> Option<u64> {
+        let done = self.done.take()?;
         if let Ok(mut slot) = IN.lock() {
             slot.take();
         }
-        let _ = self.done.recv_timeout(Duration::from_millis(250));
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
+        done.recv_timeout(Duration::from_millis(250)).ok().flatten()
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.finish();
+        // Dropping the owner terminates a sink that did not acknowledge drain.
     }
 }
 unsafe extern "C" {
@@ -365,11 +370,11 @@ impl Drop for Decoder {
 /// The audio worker owns the output device. Both IPC adapters use this
 /// factory after admission and before acknowledging a successful startup.
 pub(crate) trait Output {
-    #[cfg(not(windows))]
+    #[cfg(legacy_stereo)]
     fn name(&self) -> &str {
         "SDL"
     }
-    #[cfg(not(windows))]
+    #[cfg(legacy_stereo)]
     fn check(&mut self) -> Result<()> {
         Ok(())
     }
@@ -390,7 +395,7 @@ struct PackageOutput {
 }
 
 impl Output for PackageOutput {
-    #[cfg(not(windows))]
+    #[cfg(legacy_stereo)]
     fn name(&self) -> &str {
         "package output"
     }
@@ -427,11 +432,13 @@ pub(crate) fn output(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct SdlOutput {
     queue: sdl2::audio::AudioQueue<i16>,
     running: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Output for SdlOutput {
     fn clear(&mut self) {
         self.queue.clear();
@@ -452,6 +459,7 @@ impl Output for SdlOutput {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub(crate) fn sdl_output(format: Format) -> Result<Box<dyn Output>> {
     let ch = u8::try_from(format.channels)?;
     let rate = i32::try_from(format.rate)?;
@@ -604,6 +612,10 @@ impl OpusConfig {
 }
 
 pub fn sink(ch: u8) -> Result<()> {
+    serve(ch, std::io::stdin().lock(), std::io::stdout().lock())
+}
+
+fn serve(ch: u8, mut input: impl Read, mut stdout: impl Write) -> Result<()> {
     if ch == 0 {
         return Err("missing initial channel count".into());
     }
@@ -615,8 +627,6 @@ pub fn sink(ch: u8) -> Result<()> {
         speaker_mask: 0,
     };
     let mut device = output(format, || sdl_output(format))?;
-    let mut input = std::io::stdin().lock();
-    let mut stdout = std::io::stdout().lock();
     let reports = device.reports();
     let mut reply = None;
     stdout.write_all(&[if reports { 2 } else { 1 }])?;
@@ -640,6 +650,7 @@ pub fn sink(ch: u8) -> Result<()> {
         match u16::from_le_bytes(tag) {
             DRAIN => {
                 stdout.write_all(&submitted.to_le_bytes())?;
+                stdout.flush()?;
                 return Ok(());
             }
             MUTE => {
@@ -739,6 +750,41 @@ pub fn sink(ch: u8) -> Result<()> {
             }
         }
     }
+}
+
+// Backward-compatible stereo callbacks for transports using the original ABI.
+// On Windows and Android the normal route already selects the portable worker.
+#[cfg(not(legacy_stereo))]
+#[unsafe(no_mangle)]
+extern "C" fn ml_audio_format(samples: c_int) {
+    stereo_format(samples);
+}
+
+#[cfg(not(legacy_stereo))]
+#[unsafe(no_mangle)]
+extern "C" fn ml_audio_packet(data: *const u8, len: c_int) {
+    ml_local_packet(data, len);
+}
+
+fn stereo_format(samples: c_int) {
+    let map = [0, 1];
+    ml_local_format(2, 1, 1, samples, 48_000, 3, map.as_ptr(), map.len());
+}
+
+pub fn fixture(signal: &std::sync::atomic::AtomicBool) -> Result<()> {
+    let mut worker = Worker::start(preset(2)?)?;
+    stereo_format(240);
+    crate::audio_fixture::generate(signal, |packet| {
+        ml_local_packet(packet.as_ptr(), packet.len() as c_int);
+    })?;
+    let count = worker
+        .finish()
+        .ok_or("portable audio sink did not acknowledge drain")?;
+    println!("[audio] portable stereo worker submitted {count} of 800 packets");
+    if !(700..=800).contains(&count) {
+        return Err("unexpected portable stereo submission count".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

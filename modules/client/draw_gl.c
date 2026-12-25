@@ -1,7 +1,6 @@
 // GPU-only compositor between the SDL/FSR picture and the HUD. SDL owns the
 // context, back buffer, presentation clock and swap. No readbacks or finishes.
-#define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
+#include "draw_gl_api.h"
 #include <math.h>
 #include <stdlib.h>
 #include "draw_gl.h"
@@ -38,7 +37,12 @@ typedef struct {
 
 static const GLenum switches[] = {
     GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_CULL_FACE,
-    GL_FRAMEBUFFER_SRGB, GL_RASTERIZER_DISCARD, GL_COLOR_LOGIC_OP
+#ifndef M7_GL21
+    GL_RASTERIZER_DISCARD,
+#if !M7_GL_ES
+    GL_FRAMEBUFFER_SRGB, GL_COLOR_LOGIC_OP,
+#endif
+#endif
 };
 enum { UNITS = 3, SWITCHES = sizeof(switches) / sizeof(switches[0]) };
 
@@ -52,10 +56,12 @@ typedef struct {
 } State;
 
 static void save(State *s) {
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &s->draw);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &s->read);
+    glGetIntegerv(M7_DRAW_BINDING, &s->draw);
+    glGetIntegerv(M7_READ_BINDING, &s->read);
     glGetIntegerv(GL_CURRENT_PROGRAM, &s->program);
+#ifndef M7_GL21
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &s->vao);
+#endif
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &s->array);
     glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &s->unpack);
     glGetIntegerv(GL_VIEWPORT, s->viewport);
@@ -64,7 +70,9 @@ static void save(State *s) {
     for (int i = 0; i < UNITS; i++) {
         glActiveTexture(GL_TEXTURE0 + i);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex[i]);
+#ifndef M7_GL21
         glGetIntegerv(GL_SAMPLER_BINDING, &s->sampler[i]);
+#endif
     }
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &s->alignment);
     glGetIntegerv(GL_UNPACK_ROW_LENGTH, &s->line);
@@ -82,10 +90,12 @@ static void save(State *s) {
 }
 
 static void restore(const State *s) {
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->draw);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, s->read);
+    glBindFramebuffer(M7_DRAW_FBO, s->draw);
+    glBindFramebuffer(M7_READ_FBO, s->read);
     glUseProgram(s->program);
+#ifndef M7_GL21
     glBindVertexArray(s->vao);
+#endif
     glBindBuffer(GL_ARRAY_BUFFER, s->array);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, s->unpack);
     glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
@@ -93,7 +103,9 @@ static void restore(const State *s) {
     for (int i = 0; i < UNITS; i++) {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, s->tex[i]);
+#ifndef M7_GL21
         glBindSampler(i, s->sampler[i]);
+#endif
     }
     glActiveTexture(s->active);
     glPixelStorei(GL_UNPACK_ALIGNMENT, s->alignment);
@@ -115,10 +127,14 @@ static void bind_target(const Stage *s, GLuint fbo) {
     for (int i = UNITS - 1; i >= 0; i--) {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, 0);
+#ifndef M7_GL21
         glBindSampler(i, 0);
+#endif
     }
     glUseProgram(0);
+#ifndef M7_GL21
     glBindVertexArray(0);
+#endif
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -129,7 +145,7 @@ static void bind_target(const Stage *s, GLuint fbo) {
     glClearColor(0, 0, 0, 0);
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_ONE, GL_ZERO);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glBindFramebuffer(M7_FBO, fbo);
     glViewport(0, 0, s->width, s->height);
     glScissor(0, 0, s->width, s->height);
 }
@@ -151,10 +167,10 @@ static int ensure(Image *image, int w, int h) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glGenFramebuffers(1, &image->fbo);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, image->fbo);
-    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->texture, 0);
+    glBindFramebuffer(M7_DRAW_FBO, image->fbo);
+    glFramebufferTexture2D(M7_DRAW_FBO, M7_COLOR, GL_TEXTURE_2D, image->texture, 0);
     if (!image->fbo || !image->texture ||
-        glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        glCheckFramebufferStatus(M7_DRAW_FBO) != M7_COMPLETE) {
         release(image);
         return 0;
     }
@@ -173,35 +189,54 @@ static void shader(GLuint program, GLenum kind, const char *body) {
 
 void *m7_gl_open(SDL_Renderer *renderer) {
     if (!renderer || SDL_RenderFlush(renderer) || !SDL_GL_GetCurrentContext()) return NULL;
+#ifdef M7_GL21
+    if (!SDL_GL_ExtensionSupported("GL_EXT_framebuffer_object")) return NULL;
+#else
     GLint major = 0, minor = 0;
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);
-    if (major < 3 || (major == 3 && minor < 3)) return NULL;
+    if (major < 3 || (!M7_GL_ES && major == 3 && minor < 3)) return NULL;
+#endif
     Stage *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->renderer = renderer;
     s->context = SDL_GL_GetCurrentContext();
     s->program = glCreateProgram();
+#ifdef M7_GL21
+    shader(s->program, GL_VERTEX_SHADER, M7_GL_SHADER
+        "varying vec2 uv; uniform vec4 crop;"
+        "void main(){ gl_Position = vec4(2.*gl_Vertex.xy-1.,0.,1.);"
+        "uv = crop.xy + gl_Vertex.xy * crop.zw; }");
+    shader(s->program, GL_FRAGMENT_SHADER, M7_GL_SHADER
+        "varying vec2 uv; uniform sampler2D picture;"
+        "void main(){ gl_FragColor = texture2D(picture,uv); }");
+#else
     shader(s->program, GL_VERTEX_SHADER,
-        "#version 330 core\n"
+        M7_GL_SHADER
         "out vec2 uv; uniform vec4 crop;"
         "void main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);"
         "gl_Position = vec4(2.*p-1.,0.,1.); uv = crop.xy + p * crop.zw; }");
     shader(s->program, GL_FRAGMENT_SHADER,
-        "#version 330 core\n"
+        M7_GL_SHADER
         "in vec2 uv; out vec4 color; uniform sampler2D picture;"
         "void main(){ color = texture(picture,uv); }");
+#endif
     glLinkProgram(s->program);
     GLint linked = 0;
     glGetProgramiv(s->program, GL_LINK_STATUS, &linked);
+#ifndef M7_GL21
     glGenVertexArrays(1, &s->vao);
-    if (!linked || !s->vao) {
+    if (!s->vao) linked = 0;
+#endif
+    if (!linked) {
         m7_gl_close(s);
         return NULL;
     }
+#if M7_GL_TIMERS
     GLint bits = 0;
     glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
     if (bits > 0) glGenQueries(2, s->timestamps);
+#endif
     s->crop = glGetUniformLocation(s->program, "crop");
     return s;
 }
@@ -222,22 +257,36 @@ void m7_gl_close(void *stage) {
     Stage *s = stage;
     if (!s) return;
     m7_gl_reset(s);
+#if M7_GL_TIMERS
     glDeleteQueries(2, s->timestamps);
+#endif
     release(&s->upload);
     release(&s->picture);
     release(&s->effect);
     release(&s->spare);
     glDeleteProgram(s->program);
+#ifndef M7_GL21
     glDeleteVertexArrays(1, &s->vao);
+#endif
     free(s);
 }
 
 static void blit(const Stage *s, GLuint texture, const float part[4]) {
     glBindTexture(GL_TEXTURE_2D, texture);
+#ifndef M7_GL21
     glBindVertexArray(s->vao);
+#endif
     glUseProgram(s->program);
     glUniform4f(s->crop, part[0], 1.f - part[1] - part[3], part[2], part[3]);
+#ifdef M7_GL21
+    glBegin(GL_TRIANGLES);
+    glVertex2f(0, 0);
+    glVertex2f(2, 0);
+    glVertex2f(0, 2);
+    glEnd();
+#else
     glDrawArrays(GL_TRIANGLES, 0, 3);
+#endif
 }
 
 static void *handle(GLuint name) { return (void *)(uintptr_t)name; }
@@ -269,7 +318,10 @@ static int source(Stage *s, Image *slot, SourceInput *in, uint64_t now, M7ImageV
     int w = image.width, h = image.height;
     if (strcmp(slot->owner, in->name) || slot->id != image.id || slot->w != w || slot->h != h) {
         if (!ensure(slot, w, h) || !ensure(&s->upload, w, h)) return 0;
-        GLenum format = image.format == M7_SOURCE_RGBA8 ? GL_RGBA : GL_BGRA;
+        GLenum format = GL_RGBA;
+#if !M7_GL_ES
+        if (image.format == M7_SOURCE_BGRA8) format = GL_BGRA;
+#endif
         glBindTexture(GL_TEXTURE_2D, s->upload.texture);
         if (image.stride % 4) {
             for (int i = 0; i < h; ++i)
@@ -281,9 +333,23 @@ static int source(Stage *s, Image *slot, SourceInput *in, uint64_t now, M7ImageV
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         }
         // CPU rows start at the top. Offer the same orientation as GL pictures.
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, s->upload.fbo);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, slot->fbo);
+#if M7_GL_ES
+        // ES 3.0 has no core BGRA upload. Swizzle the upload texture and use
+        // a shader copy to retain RGBA when a plugin reads the result as an FBO.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R,
+                        image.format == M7_SOURCE_BGRA8 ? GL_BLUE : GL_RED);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B,
+                        image.format == M7_SOURCE_BGRA8 ? GL_RED : GL_BLUE);
+#endif
+#if M7_GL_ES || defined(M7_GL21)
+        glBindFramebuffer(M7_DRAW_FBO, slot->fbo);
+        glViewport(0, 0, w, h);
+        blit(s, s->upload.texture, (float[4]){0, 1, 1, -1});
+#else
+        glBindFramebuffer(M7_READ_FBO, s->upload.fbo);
+        glBindFramebuffer(M7_DRAW_FBO, slot->fbo);
         glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#endif
         strcpy(slot->owner, in->name);
         slot->id = image.id;
     }
@@ -296,6 +362,7 @@ static uint64_t clock_us(void) {
     return ticks / hz * 1000000 + ticks % hz * 1000000 / hz;
 }
 
+#if M7_GL_TIMERS
 // Time one callback at a time. Never wait for a GPU measurement or keep a
 // borrowed name pointer after the plugin unloads.
 static void poll_gpu(Stage *s, DrawInputs *in) {
@@ -320,6 +387,18 @@ static int start_gpu(Stage *s, unsigned turn, const char *name) {
     glQueryCounter(s->timestamps[0], GL_TIMESTAMP);
     return 1;
 }
+
+static void stop_gpu(Stage *s, int measure) {
+    if (measure) glQueryCounter(s->timestamps[1], GL_TIMESTAMP);
+}
+#else
+static void poll_gpu(Stage *s, DrawInputs *in) { (void)s; (void)in; }
+static int start_gpu(Stage *s, unsigned turn, const char *name) {
+    (void)s; (void)turn; (void)name;
+    return 0;
+}
+static void stop_gpu(Stage *s, int measure) { (void)s; (void)measure; }
+#endif
 
 static int level(const Layer *l) {
     uint32_t f = l->state.flags;
@@ -348,7 +427,7 @@ static int layer(Stage *s, Layer *slot, LayerInput *in, M7DrawFrameV1 *frame, un
     uint64_t start = clock_us();
     in->result = in->run(in->context, frame, &slot->state);
     in->cpu_us = clock_us() - start;
-    if (measure) glQueryCounter(s->timestamps[1], GL_TIMESTAMP);
+    stop_gpu(s, measure);
     bind_target(s, 0);
     slot->state.size = sizeof(slot->state);
     float *area = slot->state.area;
@@ -376,9 +455,17 @@ static int layer(Stage *s, Layer *slot, LayerInput *in, M7DrawFrameV1 *frame, un
 static Image *capture(Stage *s, GLuint back, uint64_t id) {
     Image *image = &s->picture;
     if (!ensure(image, s->width, s->height)) return NULL;
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+    glBindFramebuffer(M7_READ_FBO, back);
+#if M7_GL_ES
+    // An RGB default framebuffer cannot be copied into an RGBA texture
+    // with CopyTexSubImage2D on ES. Blit to the texture's FBO instead.
+    glBindFramebuffer(M7_DRAW_FBO, image->fbo);
+    glBlitFramebuffer(0, 0, s->width, s->height, 0, 0, s->width, s->height,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#else
     glBindTexture(GL_TEXTURE_2D, image->texture);
     glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, s->width, s->height);
+#endif
     image->id = id;
     return image;
 }
@@ -456,7 +543,7 @@ int m7_gl_draw(void *stage, DrawInputs *in, const M7FrameMeta *meta,
         uint64_t start = clock_us();
         e->result = e->run(e->context, &frame);
         e->cpu_us = clock_us() - start;
-        if (measure) glQueryCounter(s->timestamps[1], GL_TIMESTAMP);
+        stop_gpu(s, measure);
         bind_target(s, saved.draw);
         if (previous && !m7_generated(meta)) {
             Image prior = s->history;

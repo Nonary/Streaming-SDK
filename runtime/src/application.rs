@@ -1,6 +1,6 @@
 //! Process identity and blocking client API. The native transport and SDL
 //! callback registry are process-wide. Each process owns one client.
-use crate::{control, plugins, session, timing_feed, video};
+use crate::{FixtureOptions, Stream, control, session, video};
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -10,8 +10,9 @@ use std::{
     },
 };
 
-pub use control::{App, Result, Server};
-pub use video::{Mode, Presentation, Ullm, WindowMode};
+pub use crate::{desktop::Intent as DesktopOptions, input::ControllerOptions};
+pub use control::{Activity, App, Result, Server, SessionAction};
+pub use video::{DecoderPolicy, Mode, Presentation, Ullm, WindowMode};
 
 #[derive(Clone, Copy)]
 pub struct Application {
@@ -22,15 +23,47 @@ pub struct Application {
     pub(crate) launcher: Option<&'static str>,
 }
 
-static APP: OnceLock<Application> = OnceLock::new();
+/// Optional, application-supplied directories for an embedded client.
+///
+/// Pass existing absolute directories owned by the application or system.
+/// Each omitted path keeps its platform default. No environment changes are
+/// needed. The application must supply the same paths to any worker process.
+#[derive(Clone, Debug, Default)]
+pub struct ApplicationPaths {
+    /// Private base for pairing and managed settings. The SDK creates a
+    /// private subdirectory named after the application ID. This takes
+    /// precedence over desktop profile paths and the portable marker.
+    pub private_data: Option<PathBuf>,
+    /// Trusted package directory containing the bindings and their libraries,
+    /// equivalent to the desktop package's `core-plugins` directory. Native
+    /// code runs with your app's privileges. Never use downloaded user data.
+    pub bundled_plugins: Option<PathBuf>,
+}
 
-pub(crate) fn application() -> Application {
+static APP: OnceLock<(Application, ApplicationPaths)> = OnceLock::new();
+
+fn registered() -> &'static (Application, ApplicationPaths) {
     // Internal unit tests exercise individual components without an executable.
     #[cfg(test)]
     if APP.get().is_none() {
-        return Application::new("Test client", "moonlight-7");
+        static TEST: std::sync::LazyLock<(Application, ApplicationPaths)> =
+            std::sync::LazyLock::new(|| {
+                (
+                    Application::new("Test client", "moonlight-7"),
+                    ApplicationPaths::default(),
+                )
+            });
+        return &TEST;
     }
-    *APP.get().expect("initialize the streaming client first")
+    APP.get().expect("initialize the streaming client first")
+}
+
+pub(crate) fn application() -> Application {
+    registered().0
+}
+
+pub(crate) fn paths() -> &'static ApplicationPaths {
+    &registered().1
 }
 
 impl Application {
@@ -86,9 +119,34 @@ impl Application {
     /// Call once on the main thread. Use Client::worker before starting
     /// an application's own UI if audio playback is enabled.
     pub fn initialize(self) -> Result<Client> {
+        self.initialize_with_paths(ApplicationPaths::default())
+    }
+
+    /// Initialize once on the main thread, using app-provided directories.
+    ///
+    /// ```no_run
+    /// use streaming_client::{Application, ApplicationPaths, Client, Result};
+    /// use std::path::PathBuf;
+    /// fn start(data: PathBuf, plugins: PathBuf) -> Result<Client> {
+    ///     Application::new("Viewer", "org.example.viewer").initialize_with_paths(ApplicationPaths {
+    ///         private_data: Some(data),
+    ///         bundled_plugins: Some(plugins),
+    ///     })
+    /// }
+    /// ```
+    pub fn initialize_with_paths(self, mut paths: ApplicationPaths) -> Result<Client> {
         self.validate()?;
-        APP.set(self)
+        crate::storage::prepare_paths(&mut paths, self.id)?;
+        APP.set((self, paths))
             .map_err(|_| "a streaming client already owns this process")?;
+        #[cfg(target_os = "android")]
+        #[allow(unsafe_code)]
+        // SAFETY: registration succeeded exactly once on the application main
+        // thread, before SDK calls into SDL. Native Android entry points may
+        // bypass SDL_main. SDLActivity can already have marked it ready.
+        unsafe {
+            sdl2::sys::SDL_SetMainReady();
+        }
         Ok(Client(std::marker::PhantomData))
     }
 
@@ -107,7 +165,7 @@ impl Application {
 /// An embedding application's handle. Keep all calls on the main thread.
 pub struct Client(std::marker::PhantomData<std::rc::Rc<()>>);
 
-/// A signed `controller/face-map/1` package for one Linux or Windows stream.
+/// A signed `controller/face-map/1` package for one stream on a supported platform.
 ///
 /// ```
 /// use streaming_client::{SignedFaceMap, Stream};
@@ -126,41 +184,27 @@ pub struct SignedFaceMap {
     pub publisher_key: PathBuf,
 }
 
-/// Requested settings for a blocking session. Defaults follow the CLI.
-#[derive(Default)]
-pub struct Stream {
-    pub mode: Option<Mode>,
-    pub bitrate_kbps: Option<u64>,
-    pub profile: Option<String>,
-    pub channels: Option<u32>,
-    pub presentation: Option<Presentation>,
-    pub latency: Ullm,
-    pub stats: bool,
-    pub layout: Option<timing_feed::StatsLayout>,
-    pub timing_file: Option<PathBuf>,
-    pub managed_plugins: bool,
-    /// Cannot be combined with an enabled managed controller map.
-    pub face_map: Option<SignedFaceMap>,
-    pub resume: Option<bool>,
-    /// Host identity and protocol-specific invocation from a selected library entry.
-    pub library_host: Option<String>,
-    pub invocation: Option<Vec<u8>>,
-    pub vrr: Option<String>,
-}
-
 impl Client {
     /// Dispatch the complete backend CLI, including its private worker commands.
     pub fn main(self) -> ExitCode {
         crate::backend_main()
     }
 
-    /// A streaming client launches its own executable for isolated audio output.
+    /// Desktop playback launches its own executable for isolated audio output.
+    /// Android audio uses an in-process worker and needs no CLI dispatch.
     /// If Some, exit with the returned status instead of opening a second UI.
     pub fn worker(&mut self) -> Option<ExitCode> {
         match std::env::args_os().nth(1)?.to_str()? {
             "--local-audio-worker" | "--audio-worker" => Some(crate::backend_main()),
             _ => None,
         }
+    }
+
+    /// Install a process-wide Ctrl+C handler for a command-line application.
+    /// Call once, then pass the returned flag to playback. Applications that
+    /// handle cancellation themselves should supply their own flag instead.
+    pub fn interrupt_flag(&self) -> Result<Arc<AtomicBool>> {
+        crate::interrupt()
     }
 
     /// Read an unverified GameStream advertisement. This never approves a host identity.
@@ -194,19 +238,25 @@ impl Client {
     /// Decode and present a local length-prefixed H.264 clip using installed
     /// providers. This uses the same output pipeline as a live session.
     pub fn play_fixture(&mut self, path: &Path, mode: Mode, stop: &Arc<AtomicBool>) -> Result<()> {
-        mode.validate()?;
-        if stop.load(Ordering::Acquire) {
-            return Err("playback cancelled".into());
-        }
-        video::fixture(
+        self.play_fixture_with_options(
             path,
+            FixtureOptions {
+                mode: Some(mode),
+                ..Default::default()
+            },
             stop,
-            &video::DecodePreference::Software,
-            mode,
-            false,
-            None,
-            false,
         )
+    }
+
+    /// Play a length-prefixed clip with the same decoder policy and plugin
+    /// validation as the SDK’s `video-fixture` command.
+    pub fn play_fixture_with_options(
+        &mut self,
+        path: &Path,
+        options: FixtureOptions,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<()> {
+        options.play(path, stop, None)
     }
 
     /// Run one session, including provider selection and normal host checks.
@@ -221,52 +271,8 @@ impl Client {
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut options = session::Options::default();
-        options.pad.force = cfg!(windows);
-        if let Some(mode) = request.mode {
-            mode.validate()?;
-        }
-        options.mode = request.mode;
-        options.profile_name = request.profile;
-        options.bitrate_kbps = request.bitrate_kbps;
-        options.channels = request.channels;
-        options.presentation = request.presentation;
-        options.ultra_low_latency = request.latency;
-        options.stats = request.stats || request.layout.is_some();
-        options.layout = request.layout.unwrap_or_default();
-        options.timing_file = request.timing_file;
-        options.resume_requested = request.resume;
-        if request
-            .invocation
-            .as_ref()
-            .is_some_and(|data| data.len() > 8192)
-        {
-            return Err("provider invocation too large".into());
-        }
-        options.invocation = request.invocation;
-        options.library_host = request.library_host;
-        options.vrr = request
-            .vrr
-            .as_deref()
-            .map(video::VrrSettings::parse)
-            .transpose()?;
-        let selection =
-            plugins::Selection::for_stream(request.managed_plugins, request.face_map.as_ref())?;
-        configure(&mut options, selection)?;
-        session::stream(address, app, stop, options)
+        session::stream(address, app, stop, request.into_options()?)
     }
-}
-
-pub(crate) fn configure(
-    options: &mut session::Options,
-    selection: plugins::Selection<'_>,
-) -> Result<()> {
-    options.ultra_low_latency.validate(
-        options.presentation.unwrap_or_default().vsync,
-        options.vrr.is_some_and(|v| v.0[0] == 1),
-    )?;
-    let (selected, managed) = selection.resolve(plugins::stream_supports_face_maps())?;
-    options.apply_plugins(selected, managed)
 }
 
 #[test]

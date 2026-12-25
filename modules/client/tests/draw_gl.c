@@ -1,6 +1,5 @@
 // Software GL smoke test of the public examples and the runtime stage.
-#define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
+#include "../draw_gl_api.h"
 #include <assert.h>
 #include <stdio.h>
 #include "../draw_gl.h"
@@ -25,7 +24,7 @@ static int overlay(void *ctx, const M7DrawFrameV1 *frame, M7LayerV1 *layer) {
     assert(!glIsEnabled(GL_BLEND) && !glIsEnabled(GL_SCISSOR_TEST));
     assert(m7_find_image(frame, M7_IMAGE_PICTURE, NULL));
     GLint fbo;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
+    glGetIntegerv(M7_DRAW_BINDING, &fbo);
     assert((uintptr_t)fbo == (uintptr_t)frame->target);
     *layer = (M7LayerV1){.size = sizeof(*layer), .flags = M7_LAYER_POINTER, .area = {-.5f, 0, 1, .25f}};
     const float *c = ctx;
@@ -35,6 +34,19 @@ static int overlay(void *ctx, const M7DrawFrameV1 *frame, M7LayerV1 *layer) {
     glEnable(GL_BLEND);
     glActiveTexture(GL_TEXTURE2);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    return 1;
+}
+
+// Exercise odd row padding and ES 3.0's lack of native BGRA uploads.
+static int bgra(void *context, uint64_t now, M7SourceImageV1 *image) {
+    (void)context; (void)now;
+    static const uint8_t pixels[10] = {128, 0, 32, 255, 0, 64, 0, 192, 255, 0};
+    image->width = 1;
+    image->height = 2;
+    image->format = M7_SOURCE_BGRA8;
+    image->stride = 5;
+    image->pixels = pixels;
+    image->id = 2;
     return 1;
 }
 
@@ -48,6 +60,13 @@ static int history(void *ctx, const M7DrawFrameV1 *frame) {
 
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
+#if M7_GL_ES
+    // Exercise an RGB default framebuffer with the stage's RGBA textures.
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#endif
     SDL_Window *window = SDL_CreateWindow("draw", 0, 0, W, H, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     if (!window) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
     SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
@@ -57,8 +76,13 @@ int main(void) {
     void *stage = m7_gl_open(renderer);
     assert(stage);
     fprintf(stderr, "OpenGL %s, %s\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
+#ifdef M7_GL21
+    const int backend = M7_DRAW_GL21;
+#else
+    const int backend = M7_GL_ES ? M7_DRAW_GLES : M7_DRAW_OPENGL;
+#endif
     M7DrawOpenV1 info = {.base = {.size = sizeof(info), .width = W, .height = H, .fps = 60},
-        .backend = M7_DRAW_OPENGL, .device = m7_gl_device(stage)};
+        .backend = backend, .device = m7_gl_device(stage)};
     const M7DrawMediaV1 *a = (const M7DrawMediaV1 *)warm(), *b = (const M7DrawMediaV1 *)split();
     const M7DrawMediaV1 *z = (const M7DrawMediaV1 *)zoom();
     const M7SourceMediaV1 *p = (const M7SourceMediaV1 *)pattern();
@@ -88,6 +112,13 @@ int main(void) {
     pixel(10, 8, 0,0,0);
     pixel(10, 30, 255,255,128);
     pixel(100, 10, 0,192,0);
+
+    sources[0].read = bgra;
+    assert(!SDL_RenderClear(renderer));
+    assert(m7_gl_draw(stage, &in, &meta, 3, 3000, 0));
+    assert(sources[0].result == 1 && layers[0].result == 1);
+    pixel(100, 8, 32,0,128);
+    pixel(100, 56, 192,0,64);
 
     // The wrapper can supply its own target to the warm effect.
     M7SupportedV1 support = {sizeof(support), a->base.id, a->base.contract, "1.0.0", a, aa};

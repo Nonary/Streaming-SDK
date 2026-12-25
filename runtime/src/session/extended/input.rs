@@ -194,7 +194,7 @@ pub(crate) fn touch(surface: u8, kind: u8, id: u32, xy: [f32; 3]) -> bool {
     }
     send(0x55000005, &body, 16)
 }
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 unsafe extern "C" {
     fn ml_motors(pad: u16, lo: u16, hi: u16);
     fn ml_triggers(pad: u16, lo: u16, hi: u16);
@@ -225,7 +225,7 @@ pub(super) fn feedback(kind: u16, p: &[u8]) {
     let u64at = |n: usize| u64::from_le_bytes(p[n..n + 8].try_into().unwrap());
     // Lengths and device numbers are checked by feedback. These callbacks
     // synchronously copy their borrowed payloads into device mailboxes.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     unsafe {
         match kind {
             0x10b => ml_motors(id, u16at(6), u16at(8)),

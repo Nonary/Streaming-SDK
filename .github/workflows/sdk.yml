@@ -11,6 +11,8 @@ jobs:
           persist-credentials: false
       - run: cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
       - run: cargo test --manifest-path client/Cargo.toml --locked
+      - run: cargo run --manifest-path host/examples/standalone/Cargo.toml --locked
+      - run: cargo run --manifest-path host/examples/standalone/Cargo.toml --locked --example android
       - run: sudo apt-get update && sudo apt-get install -y libvulkan-dev
       - run: sh client/test-headers.sh
   modules:
@@ -43,15 +45,128 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libavcodec-dev libswscale-dev libavutil-dev libssl-dev \
             libsdl2-dev libgl-dev libopus-dev libfreetype-dev libasound2-dev libwayland-dev \
-            libvulkan-dev libgl1-mesa-dri mesa-vulkan-drivers qt6-base-dev glslang-tools glslc xvfb xauth
+            ffmpeg openssl libgles-dev libvulkan-dev libgl1-mesa-dri mesa-vulkan-drivers qt6-base-dev glslang-tools glslc xvfb xauth patchelf
+      - name: Test the Qt client adapter without a launcher
+        run: |
+          mkdir "$RUNNER_TEMP/qt-client"
+          cd "$RUNNER_TEMP/qt-client"
+          qmake6 "$GITHUB_WORKSPACE/client/qt/tests/adapter.pro"
+          make -j2
+          ./adapter
       - run: cargo test --manifest-path runtime/Cargo.toml --workspace --locked
       - run: cargo test --manifest-path runtime/Cargo.toml --locked sdl_draw_source_pixels_and_input -- --ignored
         env:
           SDL_VIDEODRIVER: offscreen
           LIBGL_ALWAYS_SOFTWARE: "1"
+      - run: sh client/test-headers.sh --draw
       - run: sh modules/client/tests/draw-gl.sh
+      - run: sh modules/client/tests/draw-gl.sh gl21
+      - run: sh modules/client/tests/draw-gl.sh gles
       - run: sh modules/client/tests/draw-vulkan.sh
       - run: cargo build --manifest-path examples/client/Cargo.toml --locked
       - run: sh examples/client/smoke.sh
       - run: python3 runtime/check-linux-timing.py examples/client/target/debug/standalone-client
-      - run: xvfb-run -a python3 runtime/tests/test-stream-providers.py
+      - name: Exercise the standalone player and an external Rust application
+        run: |
+          player=examples/client/target/debug/standalone-client
+          SDL_VIDEODRIVER=dummy "$player" sample
+          SDL_AUDIODRIVER=dummy "$player" audio-fixture --channels=2
+          python3 -B runtime/tests/test-client-protocol.py
+          python3 -B runtime/tests/test-media-providers.py
+          python3 -B runtime/tests/test-module-updates.py "$player"
+          xvfb-run -a python3 -B runtime/tests/test-sdk-cases.py
+          xvfb-run -a python3 -B runtime/tests/test-planar-providers.py "$player" --vulkan
+      - name: Package an independent player and roll back each shared module
+        run: |
+          cargo fetch --manifest-path modules/Cargo.toml --locked
+          M7_PYRO_LIB_DIR='' python3 -B modules/distribution.py build client examples/client \
+            "$RUNNER_TEMP/player" --target-dir "$RUNNER_TEMP/modular" --debug
+          "$RUNNER_TEMP/player/standalone-client" --help | grep '^Usage: standalone-client '
+          python3 -B modules/test-distribution.py "$RUNNER_TEMP/player"
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: brew install pkgconf cmake openssl@3 sdl2 ffmpeg opus freetype
+      - name: Build and test the host and player
+        run: |
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib:/usr/local/lib:/usr/lib"
+          sh client/test-headers.sh --draw
+          cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
+          cargo run --manifest-path host/examples/standalone/Cargo.toml --locked
+          cargo test --manifest-path modules/Cargo.toml --workspace --all-features --locked
+          cargo test --manifest-path client/Cargo.toml --locked
+          cargo test --manifest-path runtime/Cargo.toml --workspace --locked
+          cargo build --manifest-path examples/client/Cargo.toml --locked
+          player=examples/client/target/debug/standalone-client
+          SDL_VIDEODRIVER=dummy "$player" sample
+          SDL_AUDIODRIVER=dummy "$player" audio-fixture --channels=2
+          python3 -B runtime/tests/test-client-protocol.py
+          python3 -B runtime/tests/test-media-providers.py "$player"
+          python3 -B runtime/tests/test-planar-providers.py "$player"
+          python3 -B runtime/tests/test-sdk-streams.py          python3 -B runtime/check-linux-timing.py "$player"
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-rust mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-python
+      - name: Test the host, standalone backend and replaceable media providers
+        shell: msys2 {0}
+        env:
+          CMAKE_GENERATOR: Ninja
+          SDL_AUDIODRIVER: dummy
+          SDL_VIDEODRIVER: dummy
+          PYTHONUTF8: '1'
+        run: |
+          set -e
+          cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
+          cargo run --manifest-path host/examples/standalone/Cargo.toml --locked
+          # This optional test opens an installed Sunshine virtual display driver.
+          cargo test --manifest-path modules/Cargo.toml --workspace --all-features --locked -- --skip sunshine_virtual_driver_protocol_read_only
+          cargo test --manifest-path client/Cargo.toml --locked
+          cargo test --manifest-path runtime/Cargo.toml --workspace --locked
+          cargo build --manifest-path examples/client/Cargo.toml --locked
+          player=examples/client/target/debug/standalone-client.exe
+          "$player" fixture
+          "$player" audio-fixture --channels=2
+          mkdir audio-runtime
+          cp /ucrt64/bin/libopus-0.dll audio-runtime/
+          python -B runtime/tests/test-media-providers.py "$player" --runtime audio-runtime
+          python -B runtime/tests/test-sdk-streams.py --backend "$player"
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the ARM64 host, encoder, client and unsigned offline activity
+        run: |
+          rustup target add aarch64-linux-android
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          bash runtime/android/build-deps.sh "$RUNNER_TEMP/native"
+          source "$RUNNER_TEMP/native/env.sh"
+          cargo build --target aarch64-linux-android --manifest-path host/examples/standalone/Cargo.toml --locked --bins --examples
+          cargo build --target aarch64-linux-android --manifest-path modules/Cargo.toml --locked \
+            -p vibeshine-encode --no-default-features --features ffmpeg --example android-encoder
+          cargo test --target aarch64-linux-android --manifest-path host/Cargo.toml --locked --workspace --all-features --no-run
+          cargo test --target aarch64-linux-android --manifest-path runtime/Cargo.toml --locked --workspace --no-run
+          cargo build --target aarch64-linux-android --manifest-path examples/client/Cargo.toml --locked --release
+          bash examples/client/android/build-apk.sh "$RUNNER_TEMP/standalone-unsigned.apk"

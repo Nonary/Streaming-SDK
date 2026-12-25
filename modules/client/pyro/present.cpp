@@ -16,6 +16,7 @@
 #include <SDL_vulkan.h>
 #include <algorithm>
 #include <cstdio>
+#include "../colour.h"
 #include "../fsr_trace.h"
 #include <cinttypes>
 #include <cstring>
@@ -39,6 +40,9 @@ constexpr VkImageSubresourceRange color = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0,
 constexpr uint64_t timeout = 2000000000;
 constexpr size_t hudWords = 1180 * 676 + 100;
 constexpr size_t lutWords = 1024;
+// video.frag binding 1: luma, overlay, ST 2084 and SDR curves, optional counters.
+constexpr size_t toneWords = 1024 + 4096;
+constexpr size_t counterOffset = hudWords + toneWords; // relative to Slot::mapped
 constexpr size_t counterWords = 256;
 constexpr VkShaderStageFlags videoStages =
     VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -380,7 +384,34 @@ struct M7Display {
     }
     return false;
   }
+  void selectSurface(const std::vector<VkSurfaceFormatKHR> &formats, bool colorSpaces) {
+    // Prefer native HDR10 regardless of driver enumeration order. Color space
+    // and mastering metadata describe the swapchain, not the decoded planes.
+    if (hdr && colorSpaces) {
+      for (auto f : formats) {
+        if (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+            (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+             f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32)) {
+          format = f;
+          return;
+        }
+      }
+    }
+    for (auto f : formats) {
+      if (f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
+          (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM)) {
+        if (hdr)
+          std::fprintf(stderr, "[vulkan] HDR10 unavailable, tone mapping PQ video to SDR\n");
+        hdr = false;
+        format = f;
+        return;
+      }
+    }
+    throw "no compatible Vulkan surface format";
+  }
+
   void init(int width, int height, bool full, bool timed, const char *optIn) {
+    bool colorSpaces = false;
     if (window) {
       auto proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
           SDL_Vulkan_GetVkGetInstanceProcAddr());
@@ -392,8 +423,15 @@ struct M7Display {
       extensions.resize(n);
       require(SDL_Vulkan_GetInstanceExtensions(window, &n, extensions.data()),
               "SDL Vulkan extensions");
-      if (hdr)
-        extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+      if (hdr) {
+        uint32_t count = 0;
+        VK(vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr));
+        std::vector<VkExtensionProperties> available(count);
+        VK(vkEnumerateInstanceExtensionProperties(nullptr, &count, available.data()));
+        colorSpaces = hasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        if (colorSpaces)
+          extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+      }
       if (timed && vsync)
         timing.prepareInstance(extensions);
     } else
@@ -421,6 +459,11 @@ struct M7Display {
     dci.pQueueCreateInfos = qci;
     bool metadata = false;
     if (window) {
+      VK(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, nullptr));
+      std::vector<VkSurfaceFormatKHR> formats(count);
+      VK(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count,
+                                              formats.data()));
+      selectSurface(formats, colorSpaces);
       deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
       if (hdr || timing.requested) {
         VK(vkEnumerateDeviceExtensionProperties(gpu, nullptr, &count, nullptr));
@@ -477,31 +520,13 @@ struct M7Display {
     if (asyncDecode)
       vkGetDeviceQueue(device, qci[1].queueFamilyIndex, 0, &compute);
     if (input != M7_INPUT_DIRECT)
-      std::fprintf(stderr, "[vulkan] PyroWave planar upload (%s)\n",
-                   codec ? "CPU filters, synchronous readback" : "decoder plugin");
+      std::fprintf(stderr, "[vulkan] planar upload (%s)\n",
+                   codec ? "CPU filters, synchronous readback" : "planar decoder");
     else
       std::fprintf(stderr, "[vulkan] PyroWave decode on %s queue, family %u\n",
                    compute ? "dedicated compute" : "graphics",
                    qci[compute ? 1 : 0].queueFamilyIndex);
     if (window) {
-      VK(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, nullptr));
-      std::vector<VkSurfaceFormatKHR> formats(count);
-      VK(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count,
-                                              formats.data()));
-      for (auto f : formats) {
-        if (hdr ? (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
-                   (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
-                    f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32))
-                : (f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
-                   (f.format == VK_FORMAT_B8G8R8A8_UNORM ||
-                    f.format == VK_FORMAT_R8G8B8A8_UNORM))) {
-          format = f;
-          break;
-        }
-      }
-      require(format.format != VK_FORMAT_UNDEFINED,
-              hdr ? "HDR requires a 10-bit HDR10 ST2084 Vulkan surface"
-                  : "no SDR Vulkan format");
       resize();
     } else {
       extent = {uint32_t(width), uint32_t(height)};
@@ -624,7 +649,7 @@ struct M7Display {
         ci.presentMode == VK_PRESENT_MODE_FIFO_KHR ? "FIFO" : "Immediate", n);
   }
   void updateMetadata() {
-    if (!setMetadata || !std::memcmp(&applied, &mastering, sizeof(applied)))
+    if (!hdr || !setMetadata || !std::memcmp(&applied, &mastering, sizeof(applied)))
       return;
     // A host can provide display luminance without gamut or content data.
     // Leave unknown groups unset rather than describing a partial triangle.
@@ -912,7 +937,7 @@ struct M7Display {
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     }
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = (lutWords + hudWords + (measurePixels ? counterWords : 0)) * sizeof(uint32_t);
+    bi.size = (lutWords + counterOffset + (measurePixels ? counterWords : 0)) * sizeof(uint32_t);
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const auto hudSize = bi.size;
     if (input != M7_INPUT_DIRECT) {
@@ -1038,7 +1063,7 @@ struct M7Display {
     retiredPixels = s.measuredPixels;
     changedPixels = 0;
     if (retiredPixels && s.measuredPass)
-      for (size_t i=0; i<counterWords; ++i) changedPixels += s.mapped[hudWords+i];
+      for (size_t i=0; i<counterWords; ++i) changedPixels += s.mapped[counterOffset+i];
     s.measuredPixels = 0;
     // Read completed work only, two submissions later. Measuring command
     // recording on the CPU would hide most of the cost of asynchronous decode.
@@ -1282,7 +1307,7 @@ struct M7Display {
     require(fraction == 0 || (smoothing && hasHistory && fraction >= .5f &&
                               fraction <= 1.25f),
             "invalid Vulkan FSR motion phase");
-    require(!(pq & 1) || hdr, "HDR frame on SDR surface");
+    require(!(pq & 1) || ten, "HDR requires ten bits");
     require(w >= 0 && h >= 0 && w <= 1180 && h <= 676 && stride >= w &&
                 (!w || pixels) && count >= -1 && count <= 100 &&
                 (count <= 0 || graph),
@@ -1302,7 +1327,7 @@ struct M7Display {
     if (measurePixels) {
       s.measuredPixels = extent.width*extent.height;
       s.measuredPass = fraction != 0;
-      if (s.measuredPass) std::fill_n(s.mapped+hudWords,counterWords,0u);
+      if (s.measuredPass) std::fill_n(s.mapped+counterOffset,counterWords,0u);
     }
     float scale = hudScale * (extent.width >= 3840 && extent.height >= 2160 ? 1.3f : 1.f);
     if (w && h)
@@ -1599,6 +1624,16 @@ M7Display *m7_display_open_input(SDL_Window *window, int profile, int width,
         if (luma)
           for (auto &s : d->slots)
             std::copy_n(luma, lutWords, s.mapped - lutWords);
+        if (d->ten && !d->hdr) {
+          // Match the D3D11 curves even if the stream switches to PQ later.
+          ToneMap tone;
+          tone_init(&tone);
+          for (auto &s : d->slots) {
+            auto *curve = s.mapped + hudWords;
+            std::memcpy(curve, tone.pq, sizeof(tone.pq));
+            std::copy_n(tone.gamma, 4096, curve + 1024);
+          }
+        }
         if (d->bufferedFifo && d->smoothing)
           d->primeProjection();
         out = d.release();

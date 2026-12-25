@@ -294,10 +294,22 @@ pub fn command(m: &Module, action: &str) -> Result<()> {
 
 pub const TARGET: &str = env!("MODULE_TARGET");
 
+fn has_library_header(os: &str, bytes: &[u8]) -> bool {
+    match os {
+        "windows" => bytes.starts_with(b"MZ"),
+        // Intel and Apple Silicon both use little-endian Mach-O 64.
+        // Universal files use a big-endian table with 32- or 64-bit offsets.
+        "macos" => matches!(
+            bytes.first_chunk::<4>(),
+            Some(b"\xcf\xfa\xed\xfe") | Some(b"\xca\xfe\xba\xbe") | Some(b"\xca\xfe\xba\xbf")
+        ),
+        _ => bytes.starts_with(b"\x7fELF"),
+    }
+}
+
 /// Reject obvious format mismatches before passing signed bytes to the platform loader.
 pub fn library_format(bytes: &[u8]) -> Result<()> {
-    let magic: &[u8] = if cfg!(windows) { b"MZ" } else { b"\x7fELF" };
-    if bytes.starts_with(magic) {
+    if has_library_header(std::env::consts::OS, bytes) {
         Ok(())
     } else {
         Err("invalid library format".into())
@@ -330,5 +342,22 @@ impl Installed {
             path,
             bytes: bytes.to_vec(),
         })
+    }
+}
+
+#[test]
+fn native_modules_use_the_target_library_format() {
+    let platforms = ["windows", "macos", "linux", "android"];
+    for (magic, expected) in [
+        (&b"MZ"[..], &["windows"][..]),
+        (&b"\xcf\xfa\xed\xfe"[..], &["macos"][..]),
+        (&b"\xca\xfe\xba\xbe"[..], &["macos"][..]),
+        (&b"\xca\xfe\xba\xbf"[..], &["macos"][..]),
+        (&b"\x7fELF"[..], &["linux", "android"][..]),
+    ] {
+        for os in platforms {
+            assert_eq!(has_library_header(os, magic), expected.contains(&os));
+            assert!(!has_library_header(os, &magic[..magic.len() - 1]));
+        }
     }
 }

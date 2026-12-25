@@ -80,7 +80,7 @@ impl Default for Open {
 }
 
 const RENDER_DECODE_OUTPUT: u32 = 16;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 const CONTROLLER_BATTERY: u32 = 32;
 const EXTENDED_ROLE: u32 = 64;
 const ROLE_V2: u32 = 256;
@@ -113,9 +113,9 @@ struct Supported {
     context: Context,
 }
 type SupportFn = unsafe extern "C" fn(*const c_char, *const Supported, u32) -> i32;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 type BatteryFn = unsafe extern "C" fn(Context, *mut u8, *mut u8) -> i32;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 #[repr(C)]
 struct ControllerTable {
     base: Table,
@@ -184,7 +184,7 @@ impl Table {
                 Slot::VideoFilter => self.filter.is_some(),
                 Slot::VideoRepair => self.reset.is_some(),
                 Slot::VideoDraw | Slot::VideoSource => true, // checked with the tail
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 Slot::Controllers => self.controllers.is_some(),
                 Slot::Desktop => {
                     (self.desktop.is_some() || self.capabilities & EXTENDED_ROLE != 0) && self.reset.is_some()
@@ -206,9 +206,9 @@ struct Extensions {
     extra: extra::Extra,
     local_feedback: Option<extra::FeedbackFn>,
     repair: Option<RepairFn>,
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(not(streaming_media), allow(dead_code))]
     draw: draw::Callbacks,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     battery: Option<BatteryFn>,
 }
 
@@ -287,7 +287,7 @@ impl Library {
             } else {
                 None
             };
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(sdl_controllers)]
             let battery = if slot == Slot::Controllers && (*table).capabilities & CONTROLLER_BATTERY != 0 {
                 if (*table).size < size_of::<ControllerTable>() as u32 {
                     return Err("incompatible controller battery table".into());
@@ -331,7 +331,7 @@ impl Library {
                 },
                 repair,
                 draw: draw::load(table, slot)?,
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(sdl_controllers)]
                 battery,
             };
             (*table, extensions)
@@ -518,11 +518,11 @@ media_role!(VideoDecoder, Decoder);
 media_role!(VideoRenderer, Renderer);
 shared_role!(VideoFilter, VideoFilter);
 shared_role!(VideoDraw, VideoDraw);
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 shared_role!(VideoSource, VideoSource);
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 media_role!(VideoRepair, VideoRepair);
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 media_role!(Controllers, Controllers);
 shared_role!(Desktop, Desktop);
 media_role!(Audio, Audio);
@@ -714,7 +714,7 @@ impl Factories<VideoFilter> {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 impl Factory<VideoRepair> {
     #[cfg(all(test, linux_pyrowave))]
     pub fn fixture(root: &Path) -> Result<Self> {
@@ -752,7 +752,7 @@ impl Factory<VideoRepair> {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 impl Instance<VideoRepair> {
     #[cfg(linux_pyrowave)]
     pub fn deadline_swap(&self) -> bool {
@@ -764,7 +764,7 @@ impl Instance<VideoRepair> {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 impl Factory<Controllers> {
     #[cfg(all(test, any(target_os = "linux", all(windows, target_env = "gnu"))))]
     pub fn fixture(root: &Path) -> Result<Self> {
@@ -931,7 +931,7 @@ impl Instance<VideoFilter> {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 impl Instance<Controllers> {
     pub fn reports_battery(&self) -> bool {
         self.module.extensions.battery.is_some()

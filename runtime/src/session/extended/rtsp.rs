@@ -350,7 +350,7 @@ pub(super) fn negotiate(req: &Start<'_>) -> Result<Negotiated> {
     let bitrate = (req.bitrate * 4 / 5).min(100000);
     // Motion/input feedback, Steam reports, PCM, and extended DualSense outputs.
     // No microphone is opened or advertised by this provider.
-    let native_flags = if cfg!(any(windows, target_os = "linux")) {
+    let native_flags = if cfg!(sdl_controllers) {
         31
     } else {
         0

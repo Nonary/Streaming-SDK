@@ -1,5 +1,5 @@
 // A self-contained video-decode/1 -> video-filter/1 -> video-render/1 test.
-// The synthetic decoder consumes a single luma byte in lieu of a coded unit.
+// Each synthetic unit has a fixture IDR marker followed by a single luma byte.
 #include "media_provider.h"
 #include <stdlib.h>
 #include <string.h>
@@ -10,17 +10,19 @@ typedef struct {
     int pending;
     uint32_t count;
     size_t y, bytes;
-    int ten;
+    int ten, hdr;
 } State;
 
 static void *start(const M7OpenV1 *info) {
-    if (!info || info->width != 256 || info->height != 256 ||
-        !(info->format & 0xf0000) ||
-        !!(info->flags & M7_VIDEO_HDR) != !!(info->format & M7_FORMAT_TEN_BIT))
+    const char *format = getenv("M7_EXPECT_FORMAT"), *hdr = getenv("M7_EXPECT_HDR");
+    if (!info || info->width != 256 || info->height != 256 || !format || !hdr ||
+        info->format != strtoul(format, NULL, 0) ||
+        !!(info->flags & M7_VIDEO_HDR) != (hdr[0] == '1'))
         return NULL;
     State *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->ten = !!(info->format & M7_FORMAT_TEN_BIT);
+    s->hdr = !!(info->flags & M7_VIDEO_HDR);
     s->y = info->width * info->height * (s->ten ? 2 : 1);
     s->bytes = info->format & M7_FORMAT_444 ? s->y * 3 : s->y * 3 / 2;
     return s;
@@ -28,11 +30,11 @@ static void *start(const M7OpenV1 *info) {
 static void reset(void *p) { ((State *)p)->pending = 0; }
 static int32_t packet(void *p, const uint8_t *bytes, size_t n, const M7FrameMeta *m,
                       uint32_t idr, const M7PyroPacket *map, size_t count, uint32_t critical) {
-    (void)idr; (void)map;
+    (void)map;
     State *s = p;
-    if (n != 1 || !m || count || critical || s->pending) return -1;
+    if (n != 5 || !idr || !m || count || critical || s->pending) return -1;
     s->frame = *m;
-    s->code = bytes[0];
+    s->code = bytes[4];
     s->pending = 1;
     return 0;
 }
@@ -56,7 +58,7 @@ static int32_t receive(void *p, uint8_t *bytes, size_t len, M7FrameMeta *m) {
 }
 static int32_t filter(void *p, uint8_t *bytes, size_t len, const M7FrameMeta *m) {
     State *s = p;
-    if (len != s->bytes || !m->decode_submit_us || m->tags[3] != (uint32_t)s->ten) return -1;
+    if (len != s->bytes || !m->decode_submit_us || m->tags[3] != (uint32_t)s->hdr) return -1;
     ++bytes[0];
     return 0;
 }

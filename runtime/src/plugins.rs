@@ -60,11 +60,11 @@ fn compiled() -> impl Iterator<Item = Descriptor> {
         crate::session::TRANSPORT_MODULE,
         crate::session::HOST_MODULE,
         crate::session::SESSION_MODULE,
-        #[cfg(not(windows))]
+        #[cfg(legacy_stereo)]
         crate::audio::Worker::MODULE,
         #[cfg(windows)]
         crate::input::XINPUT_MODULE,
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         crate::input::SDL_MODULE,
     ])
 }
@@ -261,7 +261,11 @@ pub struct Selection<'a> {
     pad: Option<&'a Path>,
 }
 impl<'a> Selection<'a> {
-    pub fn for_stream(managed: bool, map: Option<&'a crate::SignedFaceMap>) -> Result<Self> {
+    pub fn for_request(
+        managed: bool,
+        map: Option<&'a crate::SignedFaceMap>,
+        filter: Option<&'a crate::PostProcess>,
+    ) -> Result<Self> {
         let mut selection = Self {
             managed,
             ..Self::default()
@@ -269,6 +273,27 @@ impl<'a> Selection<'a> {
         if let Some(map) = map {
             Self::set_path(&mut selection.pad, &map.directory)?;
             Self::set_path(&mut selection.key, &map.publisher_key)?;
+        }
+        match filter {
+            Some(crate::PostProcess::Grayscale) => {
+                selection.module = Some(Path::new(crate::video::GRAYSCALE_MODULE.id));
+            }
+            Some(crate::PostProcess::Signed { directory, publisher_key }) => {
+                if directory.as_os_str() == crate::video::GRAYSCALE_MODULE.id {
+                    return Err("signed filters require an external module directory".into());
+                }
+                Self::set_path(&mut selection.module, directory)?;
+                match selection.key {
+                    Some(key) if key != publisher_key => {
+                        return Err("signed filters and controller maps must use the same publisher key".into());
+                    }
+                    Some(_) => {}
+                    None => {
+                        Self::set_path(&mut selection.key, publisher_key)?;
+                    }
+                }
+            }
+            None => {}
         }
         Ok(selection)
     }
@@ -314,7 +339,7 @@ impl<'a> Selection<'a> {
 
     fn resolve_manual(self, allow_pad: bool) -> Result<Selected> {
         if self.pad.is_some() && !allow_pad {
-            return Err("controller maps require a Linux or Windows stream".into());
+            return Err("controller maps require a stream with controller input".into());
         }
         let external_filter = self
             .module
@@ -604,7 +629,7 @@ mod tests {
         let mut selected = Selection::default();
         assert!(selected.accept(&map_arg).unwrap());
         assert!(selected.accept(&key_arg).unwrap());
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(sdl_controllers)]
         {
             let (modules, managed) = selected.resolve(stream_supports_face_maps()).unwrap();
             assert!(managed.is_empty());
@@ -612,14 +637,25 @@ mod tests {
                 directory: dir.clone(),
                 publisher_key: trusted.clone(),
             };
-            let selection = Selection::for_stream(false, Some(&map)).unwrap();
-            let mut options = crate::session::Options::default();
-            crate::application::configure(&mut options, selection).unwrap();
+            let filter = root.path().join("filter");
+            fs::create_dir(&filter).unwrap();
+            sign(&filter, &key, &payload(MAGIC, LUT_CONTRACT, "example.filter"));
+            let options = crate::Stream {
+                face_map: Some(map),
+                post_process: Some(crate::PostProcess::Signed {
+                    directory: filter,
+                    publisher_key: trusted.clone(),
+                }),
+                ..Default::default()
+            }
+            .into_options()
+            .unwrap();
+            assert!(matches!(options.filter, Some(Filter::Signed(id, _)) if id == "example.filter"));
             let expected = crate::input::FaceMap::parse(&[1, 0, 3, 2]).unwrap();
             assert_eq!(modules.pad.unwrap().1, expected);
             assert_eq!(options.pad.face_map, Some(expected));
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(sdl_controllers))]
         assert!(selected.resolve(stream_supports_face_maps()).is_err());
         assert!(pad().resolve(false).is_err());
         let video = Selection {

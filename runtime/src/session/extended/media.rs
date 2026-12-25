@@ -29,7 +29,7 @@ unsafe extern "C" {
     fn ml_local_packet(data: *const u8, len: i32);
     #[cfg(linux_pyrowave)]
     fn ml_start_frame(seq: u32, rtp: u32);
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     fn ml_stats_input(
         now: u64,
         seq: u32,
@@ -308,7 +308,7 @@ fn deliver(f: Frame, source_us: u64, hdr: bool, full_range: bool) -> bool {
     } else {
         0
     };
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     unsafe {
         ml_stats_input(
             now(),

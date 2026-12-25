@@ -188,14 +188,14 @@ fn artifact() -> (Manifest, Vec<u8>) {
 }
 
 #[test]
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 fn signed_face_map_survives_enable_update_and_restart() {
     let key = PKey::generate_ed25519().unwrap();
     let id = "example.pad";
     let mut m = artifact().0;
     m.id = id.into();
     m.contract = super::super::PAD_CONTRACT.into();
-    m.platforms = vec!["linux".into(), "windows".into()];
+    m.platforms = vec![std::env::consts::OS.into()];
     m.settings.clear();
     let dir = tempfile::tempdir().unwrap();
     for (serial, buttons) in [(1, [1, 0, 3, 2]), (2, [3, 1, 0, 2])] {

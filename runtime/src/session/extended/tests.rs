@@ -135,6 +135,8 @@ fn peer(listener: TcpListener, host: Host) {
     {
         let listener_socket = loop {
             if let Ok((stream, _)) = listener.accept() {
+                // BSD sockets can inherit the nonblocking listener flag.
+                stream.set_nonblocking(false).unwrap();
                 break stream;
             }
             assert!(Instant::now() < end, "missing {verb}");

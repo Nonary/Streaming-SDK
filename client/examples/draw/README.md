@@ -2,7 +2,21 @@
 
 Build these examples from the SDK root. Use a disposable package directory
 with the standalone executable or an application using the SDK runtime.
-The linked SDL renderer needs desktop OpenGL 3.3 or newer.
+Build a plugin for the context your client supplies. The example checks
+the backend in `open` before using any graphics handles.
+
+| Target | Draw backend | Build settings |
+| --- | --- | --- |
+| Linux SDL2 | `M7_DRAW_OPENGL`, desktop OpenGL 3.3+ | Link `-lGL` |
+| macOS SDL2 | `M7_DRAW_GL21`, OpenGL 2.1 with framebuffer objects | Use `-dynamiclib -framework OpenGL` and a `.dylib` filename |
+| Android | `M7_DRAW_GLES`, OpenGL ES 3.0+ | Use the NDK compiler for the app's ABI and link `-lGLESv3` |
+| Windows | `M7_DRAW_D3D11` | Link D3D11 and D3DCompiler |
+
+An application providing a macOS core context can build these examples
+with `-DM7_GL_CORE` for `M7_DRAW_OPENGL`. Zoom and Pattern work without any
+graphics API. For a Vulkan layer, see the [inset example](vulkan/README.md).
+
+## Linux package
 
 ```sh
 mkdir -p package/core-plugins
@@ -20,17 +34,18 @@ cp "$examples"/desktop-input.*.json "$examples"/video-source.pattern.json packag
 Keep just the bindings and libraries you want. The split example uses the
 pattern source, and the cursor and menu each use a matching desktop-input
 binding in the same library. Use absolute mouse mode for the cursor. Press
-F8 for the menu. Warm colours can run alone or under Vignette. On Windows,
-compile the same sources for D3D11 and link the D3D11 and shader compiler
-libraries.
+F8 for the menu. Warm colours can run alone or under Vignette. The
+[draw header](../../include/draw_provider.h) describes callback lifetimes
+and borrowed handles.
 
-Zoom and Pattern work without any graphics API. The other examples select
-OpenGL or D3D11 at build time and check the actual backend in `open`. A plugin
-that records Vulkan commands must use the [Vulkan handles](../../include/draw_vulkan.h).
-See the [Vulkan inset example](vulkan/README.md) for a layer with a source.
-The [draw header](../../include/draw_provider.h) describes callback lifetimes
-and the borrowed GL handles. Check the backend before dereferencing them.
+## Verification
 
-Run `sh modules/client/tests/draw-gl.sh` on Linux with SDL2, pkg-config and
-Mesa software OpenGL to check the actual pixels of all seven examples in
-an offscreen window.
+Run `sh client/test-headers.sh --draw` with `CC` and `CXX` set to the target
+compilers to check the public interfaces and examples. On Linux with SDL2,
+pkg-config and Mesa, run the pixel checks for all seven examples offscreen.
+
+```sh
+sh modules/client/tests/draw-gl.sh gl
+sh modules/client/tests/draw-gl.sh gl21
+sh modules/client/tests/draw-gl.sh gles
+```

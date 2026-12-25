@@ -1,8 +1,8 @@
 //! The video-draw/1 and video-source/1 plugins of one session, for a presenter
 //! that consumes DrawInputs. Knows no graphics API and never presents.
-#[cfg(target_os = "linux")]
+#[cfg(sdl_presenter)]
 mod gl;
-#[cfg(target_os = "linux")]
+#[cfg(sdl_presenter)]
 pub(super) use gl::GlDrawing;
 use super::*;
 use crate::desktop::{Panel, provider::Viewport};
@@ -79,7 +79,7 @@ pub(super) struct Drawing {
     pub before_close: Option<Box<dyn Fn()>>,
 }
 impl Drawing {
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, target_os = "linux")))]
     pub fn open(draws: Factories<VideoDraw>, sources: Factories<VideoSource>, mode: Mode, profile: Profile,
             device: NonNull<c_void>) -> Result<Self> {
         Self::open_backend(draws, sources, mode, profile, device, crate::plugins::native::draw::D3D11)
@@ -116,7 +116,7 @@ impl Drawing {
         }
         Ok(out)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub fn is_empty(&self) -> bool {
         self.draws.running().next().is_none()
     }

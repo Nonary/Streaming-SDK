@@ -10,12 +10,20 @@ import tempfile
 from distribution import digest, release
 
 
-def test(source, tmp):
+def test(source, tmp, binary=None):
     package = tmp/"package"
     shutil.copytree(source, package)
-    host = (package/"vibeshine-core").is_file()
-    exe = package/("vibeshine-core" if host else "moonlight-7")
     entries = json.loads((package/"components.json").read_text())
+    host = any(e["id"] == "host.encode" for e in entries)
+    if host:
+        exe = package/"vibeshine-core"
+    else:
+        clients = [p for p in package.iterdir()
+                   if p.is_file() and os.access(p, os.X_OK) and p.name != "streaming-runtime"
+                   and (not binary or p.name == binary)]
+        if len(clients) != 1:
+            raise ValueError("expected one packaged client launcher, select its filename with --bin")
+        exe, = clients
     key = tmp/"test.pem"
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
     der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "der"])
@@ -67,6 +75,8 @@ def test(source, tmp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, nargs="+")
-    for source in parser.parse_args().package:
+    parser.add_argument("--bin", help="client launcher filename if the package includes other executables")
+    args = parser.parse_args()
+    for source in args.package:
         with tempfile.TemporaryDirectory() as directory:
-            test(source, Path(directory))
+            test(source, Path(directory), args.bin)

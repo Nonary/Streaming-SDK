@@ -6,7 +6,7 @@ mod profile;
 pub use profile::Profile;
 #[cfg(windows)]
 mod dxgi;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 mod timing_snapshot;
 #[cfg(windows)]
 mod composition;
@@ -19,15 +19,15 @@ mod fsr_trace;
 pub(crate) use fsr_trace::trace_ingress;
 #[cfg(linux_pyrowave)]
 pub(crate) use vulkan::Mastering;
-#[cfg(target_os = "linux")]
+#[cfg(sdl_presenter)]
 mod smoothing;
-#[cfg(target_os = "linux")]
+#[cfg(sdl_presenter)]
 mod sdl_hud;
-#[cfg(target_os = "linux")]
+#[cfg(sdl_presenter)]
 mod wayland_pacing;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 mod pacing_plugin;
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(streaming_media, test))]
 mod drawing;
 mod providers;
 pub(crate) use providers::Providers;
@@ -41,6 +41,10 @@ pub(crate) const CORE_MODULES: &[crate::plugins::Descriptor] = &[
     #[cfg(windows)] dxgi::Dxgi::MODULE,
 ];
 use crate::{control::Result, rgb_oracle::Oracle};
+#[cfg(sdl_presenter)]
+use std::ffi::CString;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use layers::{Grayscale, PostProcess, Renderer, SdlRenderer};
 use tsuki_sdk::{PresentHook, Submission, with_present_hook};
 use sdl2::{
@@ -52,10 +56,10 @@ use sdl2::{
 };
 use std::{
     collections::{VecDeque, hash_map::DefaultHasher},
-    ffi::{CString, c_char, c_void},
+    ffi::{c_char, c_void},
     hash::{Hash, Hasher},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     ptr::NonNull,
     sync::{
         Arc,
@@ -77,7 +81,7 @@ const FRAME_BYTES: usize = LUMA_BYTES * 3 / 2;
 pub const MAX_UNIT_BYTES: usize = 1024 * 1024;
 // The live PyroWave transport accepts up to 4096 1024-byte packets.
 // Keep the Annex B and digest fixture limits independent.
-#[cfg(target_os = "linux")]
+#[cfg(sdl_presenter)]
 const MAX_PYRO_BYTES: usize = 4096 * 1024;
 const QUEUE_ITEMS: usize = 4;
 // Windows enforces the playout buffer by holding each picture on the
@@ -93,7 +97,7 @@ const DISPLAY_START_BUDGET: Duration = Duration::from_secs(5);
 unsafe extern "C" {
     fn ml_decoder_open(
         vaapi_path: *const c_char,
-        d3d: i32,
+        native_hardware: i32,
         format: i32,
         width: u32,
         height: u32,
@@ -101,16 +105,18 @@ unsafe extern "C" {
     fn ml_decoder_surface_counts(decoder: *const c_void, acquired: *mut u64, released: *mut u64);
     fn ml_decoder_close(decoder: *mut c_void);
     fn ml_decoder_reset(decoder: *mut c_void);
+    #[cfg(target_os = "android")]
+    fn ml_decoder_drain(decoder: *mut c_void) -> i32;
     fn ml_decoder_send(
         decoder: *mut c_void,
         data: *const u8,
         len: i32,
         meta: *const FrameMeta,
     ) -> i32;
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     fn ml_stats_input(now: u64, seq: u32, rtp: u32, live: i32, host: u32, rtt: u32, variance: u32, bytes: u32, first: u64, assembled: u64);
     fn ml_frame_clock() -> u64;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "android"))]
     fn ml_capture_clock_reset();
     fn ml_decoder_last_failure(decoder: *mut c_void) -> *const std::ffi::c_char;
     fn ml_decoder_receive(
@@ -120,8 +126,9 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    fn ml_feedback_open(window: *mut c_void, quiet: i32) -> *mut c_void;
-    #[cfg(not(target_os = "linux"))]
+    fn ml_feedback_open(window: *mut c_void, reset_on_suspend: i32) -> *mut c_void;
+    fn ml_feedback_enable_logging(tracker: *mut c_void) -> i32;
+    #[cfg(not(sdl_presenter))]
     fn ml_feedback_poll(tracker: *mut c_void);
     fn ml_feedback_suspend(tracker: *mut c_void);
     fn ml_feedback_request(tracker: *mut c_void, frame: u64);
@@ -129,6 +136,20 @@ unsafe extern "C" {
 }
 
 struct WaylandFeedback(NonNull<c_void>);
+
+impl WaylandFeedback {
+    fn enable_logging(window: &Window, tracker: &mut Option<Self>) {
+        // Keep any existing timing queue and pacing policy intact. An X11
+        // policy still plans submissions even though it cannot report flips.
+        if tracker.is_none() {
+            let ptr = unsafe { ml_feedback_open(window.raw().cast(), 0) };
+            *tracker = NonNull::new(ptr).map(Self);
+        }
+        if !tracker.as_ref().is_some_and(|f| unsafe { ml_feedback_enable_logging(f.0.as_ptr()) != 0 }) {
+            eprintln!("[wayland] presentation feedback unavailable; continuing normal playback");
+        }
+    }
+}
 
 impl Drop for WaylandFeedback {
     fn drop(&mut self) {
@@ -184,7 +205,7 @@ impl Queue {
     pub fn empty(&self) -> bool { self.units.is_empty() }
     pub fn can_predict(&self) -> bool { !self.closed && !self.needs_idr && self.empty() }
     pub fn accepts_live(&mut self, len: usize, idr: bool, packet_count: usize) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         if packet_count != 0 {
             if self.closed {
                 return false;
@@ -201,7 +222,7 @@ impl Queue {
             }
             return true;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(sdl_presenter))]
         let _ = packet_count;
         self.accepts(len, idr)
     }
@@ -289,13 +310,11 @@ impl Queue {
     }
 }
 
-pub const INTEL_RENDER_NODE: &str = "/dev/dri/by-path/pci-0000:00:02.0-render";
-
 #[derive(Default)]
 pub enum DecodePreference {
     #[default]
     Software,
-    Vaapi(PathBuf),
+    Vaapi(crate::VaapiDevice, Profile),
     Explicit(Profile),
     Fallback(Profile),
 }
@@ -303,31 +322,49 @@ pub enum DecodePreference {
 impl DecodePreference {
     pub fn explicit(name: &str) -> Result<Self> {
         let profile = Profile::parse(name).ok_or("unknown video profile")?;
-        // A package may provide PyroWave even in a standard-codec build.
-        // Check the selected decoder and renderer in with_output.
-        if cfg!(target_os = "linux") && (profile.ten() || profile.full()) && profile.0 < 0x10000 {
-            return Err("On Linux, HDR and YUV 4:4:4 require a PyroWave profile.".into());
-        }
-        if !cfg!(any(target_os = "linux", windows)) {
+        // Packages can supply their own decoder and renderer. Check pixel
+        // format support after resolving those providers in with_output.
+        if !cfg!(streaming_media) {
             return Err("Explicit video profiles are unavailable on this platform".into());
         }
         Ok(Self::Explicit(profile))
     }
 
+    pub(crate) fn vaapi(device: crate::VaapiDevice, profile: Option<&str>) -> Result<Self> {
+        if !cfg!(target_os = "linux") {
+            return Err("VA-API requires Linux".into());
+        }
+        if matches!(&device, crate::VaapiDevice::Path(path) if !path.is_absolute()) {
+            return Err("VA-API requires an absolute device path".into());
+        }
+        let profile = Profile::parse(profile.unwrap_or("h264")).ok_or("unknown video profile")?;
+        if profile.0 & 0xf0000 != 0 {
+            return Err("VA-API cannot be combined with PyroWave".into());
+        }
+        Ok(Self::Vaapi(device, profile))
+    }
+
+    pub(crate) fn vaapi_device(&self) -> Option<&crate::VaapiDevice> {
+        match self {
+            Self::Vaapi(device, _) => Some(device),
+            _ => None,
+        }
+    }
+
     pub fn profile(&self) -> Profile {
         match self {
-            Self::Explicit(p) | Self::Fallback(p) => *p,
+            Self::Vaapi(_, p) | Self::Explicit(p) | Self::Fallback(p) => *p,
             _ => Profile::H264,
         }
     }
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, streaming_media))]
 #[test]
-fn linux_explicit_profiles_allow_packaged_pyrowave() {
-    for codec in ["h264", "hevc", "av1"] {
+fn explicit_profiles_allow_packaged_media() {
+    for codec in ["h264", "h264-444", "hevc", "hevc10-hdr", "av1", "av1-444"] {
         assert_eq!(DecodePreference::explicit(codec).unwrap().profile(), Profile::parse(codec).unwrap());
     }
-    for codec in ["pyrowave-444-hdr", "hevc10-hdr", "av1-444", "unknown"] {
+    for codec in ["pyrowave-444-hdr", "hevc-hdr", "av1-444-hdr", "unknown"] {
         assert!(DecodePreference::explicit(codec).is_err());
     }
     for codec in ["pyrowave", "pyrowave-444", "pyrowave10", "pyrowave10-hdr", "pyrowave10-444-hdr"] {
@@ -335,12 +372,21 @@ fn linux_explicit_profiles_allow_packaged_pyrowave() {
     }
 }
 
-pub fn vaapi_option(flag: &str) -> Option<DecodePreference> {
-    if flag == "--vaapi" {
-        return Some(DecodePreference::Vaapi(INTEL_RENDER_NODE.into()));
+#[cfg(target_os = "linux")]
+fn vaapi_nodes() -> Vec<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(entries) = std::fs::read_dir("/dev/dri") else { return Vec::new() };
+    let mut nodes = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(index) = name.to_str().and_then(|s| s.strip_prefix("renderD"))
+            .and_then(|s| s.parse::<u32>().ok()) else { continue };
+        if entry.file_type().is_ok_and(|t| t.is_char_device()) {
+            nodes.push((index, entry.path()));
+        }
     }
-    let path = PathBuf::from(flag.strip_prefix("--vaapi=")?);
-    path.is_absolute().then_some(DecodePreference::Vaapi(path))
+    nodes.sort_unstable();
+    nodes.into_iter().map(|(_, path)| path).collect()
 }
 
 enum DecodeOutput {
@@ -389,6 +435,8 @@ struct Decoder {
     profile: Profile,
     mode: Mode,
     policy: DecoderPolicy,
+    #[cfg(target_os = "linux")]
+    remaining_vaapi: std::vec::IntoIter<PathBuf>,
     #[cfg(test)]
     inject_failure: bool,
 }
@@ -406,7 +454,7 @@ impl Decoder {
         };
         let profile = preference.profile();
         let hardware = factory.hardware();
-        if matches!(preference, DecodePreference::Vaapi(_))
+        if preference.vaapi_device().is_some()
             || (policy == DecoderPolicy::Hardware && !hardware)
             || (policy == DecoderPolicy::Software && hardware)
         {
@@ -422,68 +470,87 @@ impl Decoder {
             profile,
             mode,
             policy,
+            #[cfg(target_os = "linux")]
+            remaining_vaapi: Default::default(),
             #[cfg(test)]
             inject_failure: false,
         })
     }
 
     fn open(preference: &DecodePreference, mode: Mode, policy: DecoderPolicy) -> Result<Self> {
+        if preference.vaapi_device().is_some() && policy == DecoderPolicy::Software {
+            return Err("VA-API cannot be combined with a software-only decoder".into());
+        }
         let profile = preference.profile();
         let api = decoder_api(profile.0);
-        if policy == DecoderPolicy::Software && profile.0 & 0xf0000 != 0 {
+        let pyro = profile.0 & 0xf0000 != 0;
+        if policy == DecoderPolicy::Software && pyro {
             return Err("PyroWave requires a Vulkan decoder; software was requested".into());
         }
-        if (cfg!(windows) || (cfg!(linux_pyrowave) && profile.0 & 0xf0000 != 0))
-            && policy != DecoderPolicy::Software
-            && !matches!(preference, DecodePreference::Fallback(_))
-        {
+        let allow_hardware = policy != DecoderPolicy::Software
+            && !matches!(preference, DecodePreference::Fallback(_));
+        #[cfg(target_os = "android")]
+        let media_codec = allow_hardware && crate::android::has_jvm();
+        #[cfg(not(target_os = "android"))]
+        let media_codec = false;
+        let native = if pyro && cfg!(any(windows, linux_pyrowave)) {
+            Some("PyroWave Vulkan")
+        } else if !pyro && cfg!(windows) {
+            Some("D3D11VA")
+        } else if !pyro && cfg!(target_os = "macos") {
+            Some("VideoToolbox")
+        } else if !pyro && media_codec {
+            Some("MediaCodec")
+        } else {
+            None
+        };
+        if allow_hardware && let Some(backend) = native {
             if let Some(native) = NonNull::new(unsafe {
                 (api.open)(std::ptr::null(), 1, profile.0, mode.width, mode.height)
             }) {
-                println!(
-                    "[decode] {} device opened; waiting for hardware output",
-                    if profile.0 & 0xf0000 != 0 {
-                        "PyroWave Vulkan"
-                    } else {
-                        "D3D11VA"
-                    }
-                );
+                println!("[decode] {backend} device opened; waiting for hardware output");
                 return Ok(Self {
                     handle: DecoderHandle::Linked(native, api),
                     hardware: true,
                     profile,
                     mode,
                     policy,
+                    #[cfg(target_os = "linux")]
+                    remaining_vaapi: Default::default(),
                     #[cfg(test)]
                     inject_failure: false,
                 });
             }
-            if profile.0 & 0xf0000 != 0 {
+            if pyro {
                 return Err("PyroWave Vulkan decoder unavailable".into());
             }
-            crate::incident::warn("video.decoder.open", "D3D11VA unavailable", "Native decoder open returned no context for the requested profile", "Checking software fallback policy");
-        }
-        if let DecodePreference::Vaapi(path) = preference {
-            let path = CString::new(path.as_os_str().as_encoded_bytes())?;
-            // SAFETY: the adapter consumes the terminated path while opening the
-            // device. It returns a new context owned by this thread.
-            if let Some(native) = NonNull::new(unsafe {
-                (api.open)(path.as_ptr(), 0, 1, mode.width, mode.height)
-            }) {
-                println!("[decode] VA-API device opened; waiting for hardware output");
-                return Ok(Self {
-                    handle: DecoderHandle::Linked(native, api),
-                    hardware: true,
-                    profile,
-                    mode,
-                    policy,
-                    #[cfg(test)]
-                    inject_failure: false,
-                });
+            if policy == DecoderPolicy::Hardware {
+                return Err(format!("required hardware decoder unavailable. {backend} could not open the selected profile.").into());
             }
-            crate::incident::warn("video.decoder.open", "VA-API unavailable", "Native decoder open returned no context for the requested device", "Checking software fallback policy");
+            crate::incident::warn("video.decoder.open", &format!("{backend} unavailable"),
+                "Native decoder open returned no context for the requested profile", "Using software decoding");
+        }
+        #[cfg(target_os = "linux")]
+        if !pyro && (preference.vaapi_device().is_some() || policy == DecoderPolicy::Hardware) {
+            // Only an explicit VA-API preference or a hardware requirement
+            // should probe DRM. A named device never falls through to another.
+            let paths = match preference.vaapi_device() {
+                Some(crate::VaapiDevice::Path(path)) => vec![path.clone()],
+                _ => vaapi_nodes(),
+            };
+            if let Some(decoder) = Self::open_vaapi(paths.into_iter(), profile, mode, policy)? {
+                return Ok(decoder);
+            }
+            if policy == DecoderPolicy::Hardware {
+                return Err("required hardware decoder unavailable. No VA-API render node opened the selected profile.".into());
+            }
+            crate::incident::warn("video.decoder.open", "VA-API unavailable",
+                "No VA-API render node opened the selected profile", "Using software decoding");
         }
         if policy == DecoderPolicy::Hardware {
+            if cfg!(target_os = "android") && !media_codec {
+                return Err("required hardware decoder unavailable. MediaCodec needs an attached Android JVM.".into());
+            }
             return Err("required hardware decoder could not open the selected profile".into());
         }
         // SAFETY: a NULL path selects a fresh software decoder owned by this thread.
@@ -496,10 +563,43 @@ impl Decoder {
             profile,
             mode,
             policy,
+            #[cfg(target_os = "linux")]
+            remaining_vaapi: Default::default(),
             #[cfg(test)]
             inject_failure: false,
         })
-        .ok_or_else(|| "FFmpeg H.264 software decoder failed to open".into())
+        .ok_or_else(|| "FFmpeg software decoder failed to open the selected profile".into())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_vaapi(
+        mut paths: std::vec::IntoIter<PathBuf>,
+        profile: Profile,
+        mode: Mode,
+        policy: DecoderPolicy,
+    ) -> Result<Option<Self>> {
+        let api = decoder_api(profile.0);
+        while let Some(path) = paths.next() {
+            let device = CString::new(path.as_os_str().as_encoded_bytes())?;
+            // SAFETY: open consumes the terminated path synchronously
+            // and returns a fresh decoder owned by this thread.
+            if let Some(native) = NonNull::new(unsafe {
+                (api.open)(device.as_ptr(), 0, profile.0, mode.width, mode.height)
+            }) {
+                println!("[decode] VA-API device opened ({}); waiting for hardware output", path.display());
+                return Ok(Some(Self {
+                    handle: DecoderHandle::Linked(native, api),
+                    hardware: true,
+                    profile,
+                    mode,
+                    policy,
+                    remaining_vaapi: paths,
+                    #[cfg(test)]
+                    inject_failure: false,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     fn frame(&self) -> Frame {
@@ -586,7 +686,7 @@ impl Decoder {
         Ok(())
     }
 
-    fn receive(&mut self, frame: &mut Frame, unit: &AccessUnit,
+    fn receive(&mut self, frame: &mut Frame, unit: Option<&AccessUnit>,
                #[cfg(windows)] direct: Option<(&mut dyn Renderer, u64)>) -> Result<DecodeOutput> {
         #[cfg(test)]
         if std::mem::take(&mut self.inject_failure) {
@@ -599,7 +699,7 @@ impl Decoder {
                 let Some(meta) = pending.take() else { return Ok(DecodeOutput::Empty) };
                 frame.1 = meta;
                 frame.1.decode_submit_us = unsafe { ml_frame_clock() };
-                return display.decode(unit, &mut frame.0);
+                return display.decode(unit.ok_or("missing PyroWave access unit")?, &mut frame.0);
             }
             DecoderHandle::Package(d) => {
                 frame.1 = FrameMeta::default();
@@ -611,10 +711,13 @@ impl Decoder {
             }
         };
         #[cfg(windows)]
-        let direct_result = direct.map_or(0, |(renderer, id)|
+        let direct_result = direct.zip(unit).map_or(0, |((renderer, id), unit)|
             renderer.receive_pyro_planes(*native, id, &mut frame.1, unit));
         #[cfg(not(windows))]
         let direct_result = 0;
+        // A delayed MediaCodec frame at EOF has no new packet. Its timestamp
+        // and metadata come from the original submission.
+        let (packets, critical) = unit.map_or((&[][..], 0), |u| (u.pyro_packets.as_slice(), u.critical_packets));
         // Zero from the optional fast path means the decoder still owns the packet.
         let result = if direct_result != 0 {
             direct_result
@@ -626,9 +729,9 @@ impl Decoder {
                     frame.0.as_mut_ptr(),
                     frame.0.len() as i32,
                     &mut frame.1,
-                    unit.pyro_packets.as_ptr(),
-                    unit.pyro_packets.len(),
-                    unit.critical_packets,
+                    packets.as_ptr(),
+                    packets.len(),
+                    critical,
                 )
             }
         };
@@ -645,7 +748,7 @@ impl Decoder {
                 let reason = reason.filter(|s| !s.is_empty());
                 // M7_PYRO_SKIP_FRAME belongs only to this mapped PyroWave ABI;
                 // FFmpeg errors (including -2) retain their usual handling.
-                if result == -2 && self.profile.0 & 0xf0000 != 0 && !unit.pyro_packets.is_empty() {
+                if result == -2 && self.profile.0 & 0xf0000 != 0 && !packets.is_empty() {
                     return Ok(DecodeOutput::Skipped(reason.unwrap_or_else(|| "PyroWave rejected the access unit".into())));
                 }
                 Err(format!("decoder could not output negotiated planar frame ({result}): {}", reason.as_deref().unwrap_or("native decoder supplied no further detail")).into())
@@ -684,7 +787,7 @@ pub(crate) struct FrameMeta {
 }
 impl FrameMeta {
     /// m7_generated in frame_timing.h: made by a filter's extra or a redraw.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     fn generated(&self) -> bool {
         self.tags[..3] == [0; 3] && self.reassembled_us == 0 && self.decode_submit_us == 0
     }
@@ -709,6 +812,20 @@ struct Frame(
     u64,
     Option<crate::desktop::provider::Viewport>,
 );
+
+impl Frame {
+    fn trace_sample(&self, id: u64) -> crate::diagnostics::Sample {
+        crate::diagnostics::Sample {
+            decoded_us: self.4,
+            receive_us: self.1.receive_us,
+            reassembled_us: self.1.reassembled_us,
+            decode_submit_us: self.1.decode_submit_us,
+            lost_packets: self.1.lost_packets,
+            present_id: id,
+            ..Default::default()
+        }
+    }
+}
 
 // SDL requires GUI initialization on the main thread and may wait indefinitely
 // for an unresponsive display server. Only watch the pre-session interval.
@@ -773,7 +890,7 @@ pub struct VrrSettings(pub [i32; 6]);
 impl VrrSettings {
     // Both consumers use the launch profile's fifth field. Fixed playback
     // and automatic CLI launches have no saved profile attached.
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(streaming_media, test))]
     pub(crate) fn interval_tolerance_us(settings: Option<Self>) -> u32 {
         match settings {
             Some(Self([1, _, _, _, tolerance, _])) => tolerance as u32,
@@ -845,7 +962,7 @@ fn parses_vrr_launcher_settings() {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(streaming_media)]
 pub(crate) fn check_pacing_provider(require_proposals: bool) -> Result<()> {
     let pacing = pacing_plugin::select()?;
     if require_proposals && !pacing.supports_proposals() {
@@ -859,10 +976,9 @@ pub struct OutputConfig {
     #[cfg(linux_pyrowave)]
     pub verify_rgb: bool,
     pub providers: Providers,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub repair_tolerance_us: Option<u32>,
     pub layout: tsuki_sdk::timing_feed::StatsLayout,
-    #[cfg(target_os = "linux")]
     pub timing_feed: bool,
     pub hide_until_connected: bool,
     pub mode: Mode,
@@ -871,6 +987,17 @@ pub struct OutputConfig {
     pub presentation: Option<Presentation>,
     pub decoder: DecoderPolicy,
 }
+impl OutputConfig {
+    // video-render/1 only accepts an overlay toggle. Its ABI provides no
+    // layout or timing callbacks. Reject requested exports before opening it.
+    fn check_package_stats(&self) -> Result<()> {
+        let default_layout = tsuki_sdk::timing_feed::StatsLayout::default();
+        if self.timing_feed || self.layout.renderer_bytes() != default_layout.renderer_bytes() {
+            return Err("timing feeds and custom stats layouts require a built-in renderer".into());
+        }
+        Ok(())
+    }
+}
 pub fn with_output<T>(
     fixture: bool,
     signal: &Arc<AtomicBool>,
@@ -878,6 +1005,10 @@ pub fn with_output<T>(
     mut config: OutputConfig,
     run: impl FnOnce(&mut Playback<'_>) -> Result<T>,
 ) -> Result<T> {
+    // Android's video driver reaches SDLActivity through JNI during
+    // subsystem startup, before current_video_driver() becomes available.
+    #[cfg(target_os = "android")]
+    check_android_display(fixture, std::env::var("SDL_VIDEODRIVER").ok().as_deref(), crate::android::has_jvm())?;
     let providers = std::mem::take(&mut config.providers);
     let OutputConfig {
         mode,
@@ -887,25 +1018,45 @@ pub fn with_output<T>(
         decoder: policy,
         ..
     } = config;
-    if !cfg!(any(windows, target_os = "linux")) &&
-        (vrr.is_some() || presentation.is_some() || ultra_low_latency != Ullm::Off) {
-        return Err("presentation settings require Windows or Linux".into());
+    let vrr_requested = vrr.is_some_and(|v| v.0[0] == 1);
+    if !cfg!(any(windows, target_os = "linux")) && (vrr_requested || ultra_low_latency != Ullm::Off) {
+        return Err("VRR and Ultra Low Latency require Windows or Linux".into());
+    }
+    if !cfg!(streaming_media) && presentation.is_some() {
+        return Err("presentation settings are unavailable on this platform".into());
     }
     #[cfg(target_os = "linux")]
     if ultra_low_latency == Ullm::CompositionControl ||
         (ultra_low_latency == Ullm::Scheduled && !presentation.unwrap_or_default().vsync) {
         return Err("Wayland Ultra Low Latency requires V-Sync".into());
     }
-    let vrr_requested = vrr.is_some_and(|v| v.0[0] == 1);
     ultra_low_latency.validate(presentation.unwrap_or_default().vsync, vrr_requested)?;
-    if providers.renderer.is_some() && (vrr_requested || ultra_low_latency != Ullm::Off) {
-        return Err(
-            "the selected renderer does not provide the DXGI VRR or Ultra Low Latency path".into(),
-        );
+    if providers.renderer.is_some() {
+        if vrr_requested || ultra_low_latency != Ullm::Off {
+            return Err("VRR and Ultra Low Latency require a built-in renderer".into());
+        }
+        config.check_package_stats()?;
     }
-    #[cfg(all(target_os = "linux", not(linux_pyrowave)))]
+    #[cfg(all(sdl_presenter, not(linux_pyrowave)))]
     if preference.profile().0 >= 0x10000 && providers.decoder.is_none() {
         return Err("This build needs a video-decode/1 provider or the Vulkan PyroWave decoder to play this profile.".into());
+    }
+    #[cfg(sdl_presenter)]
+    let profile = preference.profile();
+    #[cfg(sdl_presenter)]
+    let planar = profile.ten() || profile.full();
+    // The SDL texture is IYUV. Keep 10-bit and 4:4:4 samples in their
+    // negotiated layout through decode and filtering, then upload to Vulkan.
+    #[cfg(sdl_presenter)]
+    let vulkan = cfg!(linux_pyrowave) && providers.renderer.is_none()
+        && (planar || (!fixture && profile.0 >= 0x10000));
+    #[cfg(sdl_presenter)]
+    if !vulkan && providers.renderer.is_none() && planar {
+        return Err(if cfg!(target_os = "linux") {
+            "The built-in SDL renderer supports 8-bit YUV 4:2:0. For 10-bit or 4:4:4 use the SDK Vulkan build or a compatible video-render/1 provider."
+        } else {
+            "The built-in SDL renderer supports 8-bit YUV 4:2:0. For 10-bit or 4:4:4 install a compatible video-render/1 provider."
+        }.into());
     }
     let mut startup = DisplayStartup::watch(signal)?;
     let mut post = providers.post;
@@ -913,23 +1064,21 @@ pub fn with_output<T>(
         post.push(Box::new(providers.filters.filter(mode, preference.profile())?));
     }
     #[cfg(linux_pyrowave)]
-    let vulkan = !fixture && preference.profile().0 >= 0x10000 && providers.renderer.is_none();
-    #[cfg(linux_pyrowave)]
     if vulkan && config.verify_rgb {
-        return Err("The SDL RGB check is unavailable on direct PyroWave Vulkan output.".into());
+        return Err("The SDL RGB check is unavailable on Vulkan output.".into());
     }
     #[cfg(linux_pyrowave)]
-    if vulkan && providers.decoder.is_none() && policy == DecoderPolicy::Software {
+    let upload = fixture || providers.decoder.is_some() || profile.0 < 0x10000;
+    #[cfg(linux_pyrowave)]
+    if vulkan && !upload && policy == DecoderPolicy::Software {
         return Err("PyroWave requires a Vulkan decoder; software was requested".into());
     }
     #[cfg(linux_pyrowave)]
-    let filters = vulkan.then(|| vulkan::Filters::select(
-        providers.decoder.is_some(), &mut post, preference.profile(),
-    ));
-    #[cfg(target_os = "linux")]
+    let filters = vulkan.then(|| vulkan::Filters::select(upload, &mut post, profile));
+    #[cfg(sdl_presenter)]
     let repair_tolerance = config.repair_tolerance_us
         .unwrap_or_else(|| VrrSettings::interval_tolerance_us(vrr));
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     let pacing = wayland_pacing::Request {
         presentation, vrr, ullm: ultra_low_latency == Ullm::Scheduled, plugin: providers.pacing,
         loaded: Default::default(),
@@ -937,26 +1086,21 @@ pub fn with_output<T>(
     let run = move |playback: &mut Playback<'_>| {
         // Join the watchdog before run can start the authenticated host session.
         startup.complete();
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         playback.renderer.configure_stats(config.layout, config.timing_feed)?;
         playback.post = post;
         run(playback)
     };
     #[cfg(linux_pyrowave)]
     if let Some(filters) = filters {
-        let profile = preference.profile();
-        let decoder = providers.decoder.map(|factory|
-            Decoder::selected(Some(factory), preference, mode, policy)
+        let decoder = upload.then(||
+            Decoder::selected(providers.decoder, preference, mode, policy)
         ).transpose()?;
         let repair = providers.repair.map(|factory|
             smoothing::Smoothing::vulkan(factory, mode, profile, repair_tolerance)
         ).transpose()?;
         let display = vulkan::Display::open(mode, profile, &pacing, repair.is_some(), &filters)?;
         return display.playback(mode, profile, policy, decoder, &pacing, repair, providers.draws, providers.sources, run);
-    }
-    #[cfg(target_os = "linux")]
-    if providers.renderer.is_none() && (preference.profile().ten() || preference.profile().full()) {
-        return Err("Full chroma and 10-bit playback require live PyroWave Vulkan output or a compatible video-render/1 provider.".into());
     }
     if let Some(renderer) = providers.renderer {
         return providers::with_renderer(
@@ -1014,13 +1158,13 @@ pub fn with_output<T>(
     let mut output = Output::open(
         fixture, preference, mode, policy, providers.decoder,
         presentation.map_or(WindowMode::Windowed, |p| p.window),
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         pacing,
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         providers.repair.map(|factory| (factory, repair_tolerance)),
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         providers.draws,
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         providers.sources,
     )?;
     let driver = output.driver;
@@ -1031,13 +1175,41 @@ pub fn with_output<T>(
     })
 }
 
+#[cfg(any(target_os = "android", test))]
+fn check_android_display(fixture: bool, driver: Option<&str>, has_jvm: bool) -> Result<()> {
+    if has_jvm || (fixture && matches!(driver, Some("dummy" | "offscreen"))) {
+        return Ok(());
+    }
+    Err("Android video requires an SDLActivity with an attached JVM. For headless fixtures set SDL_VIDEODRIVER=dummy.".into())
+}
+
+// Both the built-in renderer and video-render/1 must have an interactive
+// SDL display for live playback. Offscreen drivers are useful for fixtures.
+fn require_display(fixture: bool, driver: &str) -> Result<()> {
+    if fixture || matches!(driver, "wayland" | "x11" | "windows" | "cocoa" | "android") {
+        Ok(())
+    } else {
+        Err("live stream requires a native SDL window".into())
+    }
+}
+
+fn prepare_opengl(_video: &sdl2::VideoSubsystem, builder: &mut sdl2::video::WindowBuilder) {
+    #[cfg(target_os = "android")]
+    {
+        let attrs = _video.gl_attr();
+        attrs.set_context_profile(sdl2::video::GLProfile::GLES);
+        attrs.set_context_version(3, 0);
+    }
+    builder.opengl();
+}
+
 struct Output {
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pacing: wayland_pacing::Request,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     repair: Option<smoothing::Smoothing>,
     // The context borrowed by drawing providers belongs to the canvas.
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     drawing: Option<drawing::GlDrawing>,
     canvas: Canvas<Window>,
     events: sdl2::EventPump,
@@ -1054,58 +1226,93 @@ impl Output {
         policy: DecoderPolicy,
         factory: Option<Factory<VideoDecoder>>,
         window_mode: WindowMode,
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         pacing: wayland_pacing::Request,
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         smoothing: Option<(Factory<crate::plugins::native::VideoRepair>, u32)>,
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         draws: Factories<crate::plugins::native::VideoDraw>,
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         sources: Factories<crate::plugins::native::VideoSource>,
     ) -> Result<Self> {
         let decoder = Decoder::selected(factory, preference, mode, policy)?;
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
         let driver = video.current_video_driver();
-        if !fixture && !matches!(driver, "wayland" | "x11" | "windows") {
-            return Err("live stream requires a native desktop window".into());
-        }
+        require_display(fixture, driver)?;
         let title = if fixture {
             "Local fixture"
         } else {
             "Live video"
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let require_gl = smoothing.is_some() || (pacing.requested()
             && (driver == "wayland" || driver == "x11" && pacing.plugin.is_some()));
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(sdl_presenter))]
         let require_gl = false;
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let draw = !draws.is_empty();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(sdl_presenter))]
         let draw = false;
+        #[cfg(sdl_presenter)]
+        let prefer_gl = draw || (cfg!(target_os = "linux") && pacing.vsync_requested(driver));
+        #[cfg(not(sdl_presenter))]
+        let prefer_gl = false;
         let create_canvas = |gl: bool| -> Result<Canvas<Window>> {
             let mut builder = video.window(&format!("{} · {title}", crate::application().name), mode.width, mode.height);
-            builder.position_centered().resizable();
+            builder.position_centered();
+            if driver == "cocoa" {
+                builder.allow_highdpi();
+            }
+            if driver != "android" {
+                builder.resizable();
+            }
             // Keep the display refresh rate even if the stream resolution differs.
-            if window_mode != WindowMode::Windowed {
+            if driver == "android" || window_mode != WindowMode::Windowed {
                 builder.fullscreen_desktop();
             }
             if gl {
-                builder.opengl();
-                let index = sdl2::render::drivers().position(|d| d.name == "opengl")
-                    .ok_or("The SDL OpenGL driver is unavailable")?;
+                prepare_opengl(&video, &mut builder);
+                let name = if cfg!(target_os = "android") { "opengles2" } else { "opengl" };
+                let index = sdl2::render::drivers().position(|d| d.name == name)
+                    .ok_or_else(|| format!("The SDL {name} driver is unavailable"))?;
                 Ok(builder.build()?.into_canvas().index(index as u32).accelerated().build()?)
+            } else if matches!(driver, "cocoa" | "android") {
+                // SDL chooses the native accelerated renderer (Metal or GLES)
+                // where possible and can fall back to software.
+                Ok(builder.build()?.into_canvas().build()?)
             } else {
-                Ok(builder.build()?.into_canvas().software().build()?)
+                let software = || -> Result<_> {
+                    Ok(builder.build()?.into_canvas().software().build()?)
+                };
+                // SDL may still create a GL-backed window surface for a
+                // software canvas. On X servers without GLX this can crash
+                // inside SDL. Scope the fallback hint to canvas creation.
+                #[cfg(target_os = "linux")]
+                if driver == "x11" {
+                    const HINT: &str = "SDL_FRAMEBUFFER_ACCELERATION";
+                    if video.gl_load_library_default().is_ok() {
+                        video.gl_unload_library();
+                    } else if sdl2::hint::get(HINT).is_none() && sdl2::hint::set(HINT, "0") {
+                        let result = software();
+                        unsafe { sdl2::sys::SDL_ResetHint(c"SDL_FRAMEBUFFER_ACCELERATION".as_ptr()); }
+                        return result;
+                    }
+                }
+                software()
             }
         };
-        // Drawing is optional. Do not lose the stream when GL is unavailable,
-        // and do not silently change a required repair or pacing mode.
-        let mut canvas = match create_canvas(require_gl || draw) {
-            Err(error) if draw && !require_gl => {
-                crate::incident::warn("video.draw.load", "Draw plugins unavailable", error,
-                    "Continuing with the software renderer");
+        // Explicit V-Sync can use GL without a pacing plugin. If GL fails,
+        // try SDL's software V-Sync unless repair or pacing requires GL.
+        let mut canvas = match create_canvas(require_gl || prefer_gl) {
+            Err(error) if prefer_gl && !require_gl => {
+                let (operation, reason) = if draw {
+                    ("video.draw.load", "Draw plugins unavailable")
+                } else {
+                    ("video.vsync", "OpenGL V-Sync unavailable")
+                };
+                crate::incident::warn(operation, reason, error,
+                    "Continuing with the plain SDL renderer");
                 create_canvas(false)?
             }
             other => other?,
@@ -1133,13 +1340,13 @@ impl Output {
             )
         };
         Ok(Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             pacing,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             repair: smoothing.map(|(factory, tolerance)| {
                 smoothing::Smoothing::open(factory, &canvas, mode, preference.profile(), tolerance)
             }).transpose()?,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             drawing: drawing::GlDrawing::open(&canvas, draws, sources, mode, preference.profile())
                 .unwrap_or_else(|error| {
                     crate::incident::warn("video.draw.load", "Draw plugins unavailable", error,
@@ -1162,27 +1369,28 @@ impl Output {
             self.decoder.mode.height,
         )?;
         let window = self.canvas.window().clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let (feedback, scheduled, adaptive) = self.pacing.open(&mut self.canvas, self.decoder.mode)?;
         let renderer = Box::new(SdlRenderer {
-            #[cfg(target_os = "linux")]
+            trace_sample: None,
+            #[cfg(sdl_presenter)]
             scheduled,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             adaptive,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             hud: sdl_hud::Hud::new(self.decoder.mode, self.decoder.profile, self.pacing.vrr),
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             repair: self.repair.as_mut(),
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             drawing: self.drawing.take(),
             overlay: Default::default(),
             canvas: &mut self.canvas,
             texture,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             feedback,
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(sdl_presenter))]
             feedback: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             auto_feedback: false,
         });
         run(&mut Playback::new(
@@ -1352,8 +1560,7 @@ impl Playback<'_> {
     pub fn start_trace(&mut self, dir: &Path, description: String) {
         match crate::diagnostics::Trace::start(dir, description) {
             Ok(t) => {
-                #[cfg(linux_pyrowave)]
-                self.renderer.start_trace(&t.directory);
+                self.renderer.start_trace(&t);
                 self.trace = Some(t);
             }
             Err(e) => {
@@ -1387,12 +1594,14 @@ impl Playback<'_> {
         ));
         Ok(())
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(sdl_controllers)]
     pub fn pad_buttons(&self) -> u32 {
         self.capture.as_ref().map_or(0, |c| c.pad_buttons)
     }
-    #[cfg(any(windows, target_os = "linux"))]
-    pub fn input_focused(&self) -> bool { self.window.has_input_focus() }
+    #[cfg(sdl_controllers)]
+    pub fn input_focused(&self) -> bool {
+        self.capture.as_ref().map_or_else(|| self.window.has_input_focus(), |capture| capture.input_focused())
+    }
     pub fn quit_requested(&mut self, signal: &AtomicBool) -> bool {
         if signal.load(Ordering::Acquire) {
             return true;
@@ -1412,28 +1621,32 @@ impl Playback<'_> {
         }
         let quit = self.events.poll_iter().any(|event| {
             let handled = self.capture.as_mut().is_some_and(|c| c.event(&event));
-            if let Event::Window { win_event, .. } = event {
-                match win_event {
-                    WindowEvent::FocusGained => self.focused = true,
-                    WindowEvent::FocusLost => self.focused = false,
-                    _ => (),
-                }
+            match event {
+                Event::AppTerminating { .. } => return true,
+                Event::AppWillEnterBackground { .. }
+                | Event::AppDidEnterBackground { .. }
+                | Event::Window { win_event: WindowEvent::FocusLost, .. } => self.focused = false,
+                Event::AppDidEnterForeground { .. } => self.focused = self.window.has_input_focus(),
+                Event::Window { win_event: WindowEvent::FocusGained, .. } => self.focused = true,
+                _ => (),
             }
             if matches!(
                 event,
-                Event::Window {
-                    win_event: WindowEvent::Resized(..)
-                        | WindowEvent::SizeChanged(..)
-                        | WindowEvent::Hidden
-                        | WindowEvent::Minimized
-                        | WindowEvent::Restored,
-                    ..
-                }
+                Event::AppWillEnterBackground { .. }
+                    | Event::AppDidEnterForeground { .. }
+                    | Event::Window {
+                        win_event: WindowEvent::Resized(..)
+                            | WindowEvent::SizeChanged(..)
+                            | WindowEvent::Hidden
+                            | WindowEvent::Minimized
+                            | WindowEvent::Restored,
+                        ..
+                    }
             ) {
                 // SAFETY: this thread exclusively owns the live tracker.
                 self.renderer.suspend_feedback();
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos", target_os = "android"))]
             if matches!(event, Event::AppDidEnterForeground { .. } | Event::Window { win_event: WindowEvent::Restored, .. }) {
                 // Safe when disconnected: the bridge guards the common-c session lifetime.
                 unsafe { ml_capture_clock_reset() };
@@ -1514,15 +1727,16 @@ impl Playback<'_> {
                 unit.arrived.elapsed().as_millis()
             );
         }
-        let may_retry_initial_idr = unit.idr && !self.hardware_verified;
-        let progress = self.decode_unit(generation, &unit)?;
-        if progress == DecodeProgress::NeedIdr && may_retry_initial_idr {
-            // No VA-API output was accepted. This complete IDR is safe to
-            // submit once to the fresh software decoder.
+        loop {
+            let progress = self.decode_unit(generation, &unit)?;
+            if progress != DecodeProgress::NeedIdr || !unit.idr || self.hardware_verified {
+                return Ok(progress);
+            }
+            // No picture was accepted. Each retry consumes another device
+            // or selects the final software fallback, so a fresh decoder
+            // can start immediately from this same complete IDR.
             self.generation = None;
-            return self.decode_unit(generation, &unit);
         }
-        Ok(progress)
     }
 
     fn decode_unit(&mut self, generation: u64, unit: &AccessUnit) -> Result<DecodeProgress> {
@@ -1554,7 +1768,34 @@ impl Playback<'_> {
             crate::session::wire::decode_error();
             return self.decoder_error(error);
         }
-        for _ in 0..16 {
+        self.receive_frames(Some(unit))
+    }
+
+    // Android's FFmpeg MediaCodec byte-buffer path can finish frames after
+    // the last access unit. Only signal EOF for this finite, linked decoder.
+    #[cfg(target_os = "android")]
+    fn drain_fixture(&mut self) -> Result<()> {
+        if self.stats.units == 0 || !self.decoder.hardware {
+            return Ok(());
+        }
+        let DecoderHandle::Linked(native, _) = self.decoder.handle else { return Ok(()) };
+        // SAFETY: the linked decoder is owned by this playback thread. No
+        // further packets are sent to this instance after fixture EOF.
+        let status = unsafe { ml_decoder_drain(native.as_ptr()) };
+        if status < 0 {
+            return Err(format!("MediaCodec could not finish the fixture ({status})").into());
+        }
+        if self.receive_frames(None)? != DecodeProgress::Normal {
+            return Err("MediaCodec failed while finishing the fixture".into());
+        }
+        Ok(())
+    }
+
+    fn receive_frames(&mut self, unit: Option<&AccessUnit>) -> Result<DecodeProgress> {
+        // At EOF allow every outstanding Android surface (MAX_SURFACES in
+        // decoder.c) and one terminal empty result. Preserve the live bound.
+        let limit = if unit.is_none() { 32 + 1 } else { 16 };
+        for _ in 0..limit {
             let mut frame = self.frames.pop().unwrap_or_else(|| self.decoder.frame());
             frame.5 = None; // recycled storage still has the last picture's mapping
             // A deferred frame can still own the D3D input planes. Never map
@@ -1577,6 +1818,7 @@ impl Playback<'_> {
                 }
                 Ok(DecodeOutput::Skipped(reason)) => {
                     self.frames.push(frame);
+                    let unit = unit.ok_or("missing skipped PyroWave access unit")?;
                     self.stats.pyro_skipped += 1;
                     if self.last_pyro_skip_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
                         self.last_pyro_skip_warning = Some(Instant::now());
@@ -1627,7 +1869,11 @@ impl Playback<'_> {
             self.discard_spare();
             self.offer_decoded(self.stats.decoded, frame)?;
         }
-        Err("decoder exceeded the output budget for one access unit".into())
+        Err(if unit.is_some() {
+            "decoder exceeded the output budget for one access unit"
+        } else {
+            "decoder exceeded the outstanding frame limit at end of stream"
+        }.into())
     }
 
     fn filter(&mut self, id: u64, frame: &mut Frame) -> Result<()> {
@@ -1733,7 +1979,7 @@ impl Playback<'_> {
         )(frame)?;
         // Vulkan may lend its tracker to a worker during event polling.
         // The tracker has been returned here and the accepted frame recorded.
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         if let Some(feed) = &mut self.feed { feed.poll(|| self.renderer.timing_snapshot()); }
         let accepted = outcome == Submission::Accepted;
         let accepted_at = (accepted && !self.post.is_empty()).then(Instant::now);
@@ -1927,6 +2173,20 @@ impl Playback<'_> {
         &mut self,
         error: Box<dyn std::error::Error + Send + Sync>,
     ) -> Result<DecodeProgress> {
+        // Opening a VA display does not prove it can decode this profile.
+        // Only auto-selection has candidates left, and none may replace a
+        // working decoder once it has produced output.
+        #[cfg(target_os = "linux")]
+        if !self.hardware_verified && !self.decoder.remaining_vaapi.as_slice().is_empty()
+            && let Some(decoder) = Decoder::open_vaapi(
+                std::mem::take(&mut self.decoder.remaining_vaapi),
+                self.decoder.profile, self.decoder.mode, self.decoder.policy,
+            )?
+        {
+            eprintln!("[decode] initial VA-API output failed ({error}), trying another render node");
+            *self.decoder = decoder;
+            return Ok(DecodeProgress::NeedIdr);
+        }
         if matches!(self.decoder.handle, DecoderHandle::Package(_))
             || self.decoder.policy == DecoderPolicy::Hardware
             || !self.decoder.hardware
@@ -1984,9 +2244,8 @@ impl Playback<'_> {
 // A closed, one-second GOP; SPS/PPS and IDR recur on every loop. Timestamps
 // continue across loops exactly as they do on a single live stream.
 const DEMO: &[u8] = include_bytes!("../assets/demo-4k60.h264au");
-pub fn demo(signal: &Arc<AtomicBool>, mut config: OutputConfig, check_backbuffer: bool, stats: bool, graph: bool, rate_sweep: bool, trace_dir: Option<&Path>, feed: Option<crate::diagnostics::feed::Feed>) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    { config.timing_feed = feed.is_some(); }
+pub fn demo(signal: &Arc<AtomicBool>, mut config: OutputConfig, check_backbuffer: bool, stats: bool, graph: bool, rate_sweep: bool, trace_dir: Option<&Path>, timing_file: Option<&Path>) -> Result<()> {
+    config.timing_feed = timing_file.is_some();
     config.providers = Providers::select(&mut Default::default(), None)?;
     if config.providers.renderer.is_some() && (check_backbuffer || rate_sweep) {
         return Err("the presentation test requires the linked DXGI renderer".into());
@@ -2000,7 +2259,7 @@ pub fn demo(signal: &Arc<AtomicBool>, mut config: OutputConfig, check_backbuffer
         playback.stats.measure_motion = true;
         playback.show_stats = stats;
         if graph { playback.start_overlay(); }
-        playback.feed = feed;
+        playback.feed = timing_file.map(crate::diagnostics::feed::Feed::open).transpose()?;
         if rate_sweep { return sweep::run(playback,signal); }
         let mut input = DEMO;
         let mut sequence = 0;
@@ -2024,29 +2283,22 @@ pub fn demo(signal: &Arc<AtomicBool>, mut config: OutputConfig, check_backbuffer
 }
 
 pub fn fixture(
-    path: &Path,
+    mut input: impl Read,
     signal: &Arc<AtomicBool>,
     preference: &DecodePreference,
-    mode: Mode,
+    mut config: OutputConfig,
     feedback: bool,
     filter: Option<crate::plugins::Filter>,
     overlay: bool,
 ) -> Result<()> {
-    let mut input = std::io::BufReader::new(std::fs::File::open(path)?);
-    if !input.get_ref().metadata()?.is_file() {
-        return Err("expected a regular fixture file".into());
-    }
-    let providers = Providers::select(&mut Default::default(), filter)?;
-    providers.check_display(feedback, false)?;
+    let mode = config.mode;
+    config.providers = Providers::select(&mut Default::default(), filter)?;
+    config.providers.check_display(feedback, false)?;
     with_output(
         true,
         signal,
         preference,
-        OutputConfig {
-            providers,
-            mode,
-            ..Default::default()
-        },
+        config,
         |playback| {
             if overlay {
                 playback.start_overlay();
@@ -2086,6 +2338,8 @@ pub fn fixture(
                     );
                 thread::sleep(next.saturating_duration_since(Instant::now()));
             }
+            #[cfg(target_os = "android")]
+            playback.drain_fixture()?;
             playback.report();
             println!(
                 "canonical planar SHA-256: {}",
@@ -2129,7 +2383,7 @@ fn read_fixture_unit(input: &mut impl Read, sequence: u32) -> Result<Option<Acce
         .windows(4)
         .any(|nalu| nalu[..3] == [0, 0, 1] && nalu[3] & 0x1f == 5);
     let assembled = unsafe { ml_frame_clock() };
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(streaming_media)]
     unsafe { ml_stats_input(assembled, sequence, sequence * 1500, 0, 0, 0, 0, 0, 0, 0) };
     Ok(Some(AccessUnit {
         data,
@@ -2156,10 +2410,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn android_requires_a_jvm_before_opening_the_native_video_driver() {
+        for driver in [None, Some("android"), Some("dummy,android")] {
+            check_android_display(false, driver, true).unwrap();
+            assert!(check_android_display(true, driver, false).is_err());
+            assert!(check_android_display(false, driver, false).is_err());
+        }
+        for driver in [Some("dummy"), Some("offscreen")] {
+            check_android_display(true, driver, false).unwrap();
+            assert!(check_android_display(false, driver, false).is_err());
+        }
+    }
+
+    #[test]
+    fn live_sdl_drivers_require_an_interactive_display() {
+        for driver in ["x11", "wayland", "windows", "cocoa", "android"] {
+            require_display(false, driver).unwrap();
+        }
+        for driver in ["dummy", "offscreen", ""] {
+            assert!(require_display(false, driver).is_err());
+            require_display(true, driver).unwrap();
+        }
+    }
+
+    #[cfg(sdl_presenter)]
+    #[test]
+    fn standard_sdl_profiles_keep_software_recovery_on_the_same_codec() {
+        for name in ["h264", "hevc", "av1"] {
+            let preference = DecodePreference::explicit(name).unwrap();
+            let profile = preference.profile();
+            let software = Decoder::open(&preference, Mode::default(), DecoderPolicy::Software).unwrap();
+            assert!(!software.hardware);
+            assert_eq!(software.profile, profile);
+            let fallback = Decoder::open(&DecodePreference::Fallback(profile), Mode::default(),
+                DecoderPolicy::Automatic).unwrap();
+            assert!(!fallback.hardware);
+            assert_eq!(fallback.profile, profile);
+        }
+    }
+
+    #[test]
     fn embedded_display_startup_never_exits_the_process() {
         let signal = Arc::new(AtomicBool::new(true));
         let startup = DisplayStartup::watch(&signal).unwrap();
         assert!(startup.watchdog.is_none());
+    }
+
+    #[test]
+    fn package_renderer_rejects_unavailable_presentation_diagnostics() {
+        let mut config = OutputConfig::default();
+        assert!(config.check_package_stats().is_ok());
+        config.timing_feed = true;
+        assert!(config.check_package_stats().is_err());
+        config.timing_feed = false;
+        config.layout = tsuki_sdk::timing_feed::StatsLayout::parse(
+            br#"{"contract":"stats-layout/1","scale_percent":105,"rows":["cpu_prepare"]}"#,
+        ).unwrap();
+        assert!(config.check_package_stats().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn explicit_vaapi_respects_decoder_policy() {
+        let unavailable = DecodePreference::vaapi(
+            crate::VaapiDevice::Path("/nonexistent/sdk-test-absent-device".into()), None,
+        ).unwrap();
+        let open = |policy| Decoder::selected(None, &unavailable, Mode::default(), policy);
+        assert!(open(DecoderPolicy::Software).err().unwrap().to_string().contains("VA-API"));
+        assert!(open(DecoderPolicy::Hardware).err().unwrap().to_string().contains("required hardware"));
+        assert!(!open(DecoderPolicy::Automatic).unwrap().hardware);
+        let auto = DecodePreference::vaapi(crate::VaapiDevice::Auto, Some("hevc10")).unwrap();
+        assert_eq!(auto.profile(), Profile::parse("hevc10").unwrap());
+        assert!(Decoder::selected(None, &auto, Mode::default(), DecoderPolicy::Software).is_err());
     }
 
     fn unit(len: usize, idr: bool) -> AccessUnit {
@@ -2232,7 +2554,7 @@ mod tests {
         assert!(!queue.accepts(1, true));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     #[test]
     fn large_pyrowave_pictures_keep_two_slots_without_resetting_the_chain() {
         let mut q = Queue::default();
@@ -2576,12 +2898,46 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires Intel VA-API and an independently generated short-GOP fixture"]
+    #[ignore = "requires a VA-API render node and MOONLIGHT_TEST_VAAPI_FIXTURE"]
+    fn vaapi_hardware_only_discovers_a_device_and_never_falls_back() -> Result<()> {
+        let path = std::env::var_os("MOONLIGHT_TEST_VAAPI_FIXTURE")
+            .expect("set MOONLIGHT_TEST_VAAPI_FIXTURE to a 720p H.264 clip");
+        let mut input = std::io::BufReader::new(std::fs::File::open(path)?);
+        let signal = Arc::new(AtomicBool::new(false));
+        with_output(
+            true,
+            &signal,
+            &DecodePreference::Explicit(Profile::H264),
+            OutputConfig { decoder: DecoderPolicy::Hardware, ..Default::default() },
+            |playback| {
+                for seq in 0..5 {
+                    let unit = read_fixture_unit(&mut input, seq)?.expect("missing access unit");
+                    assert_eq!(playback.process(0, unit)?, DecodeProgress::Normal);
+                }
+                assert_eq!(playback.decoder.surface_counts(), (5, 5));
+                assert_eq!(playback.stats.presented, 5);
+                playback.decoder.inject_failure = true;
+                let unit = read_fixture_unit(&mut input, 5)?.expect("missing access unit");
+                let error = playback.process(0, unit).unwrap_err();
+                assert!(error.to_string().contains("injected decoder-output failure"));
+                assert!(playback.decoder.hardware);
+                assert!(!playback.recovering());
+                Ok(())
+            },
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires VA-API and an independently generated short-GOP fixture"]
     fn vaapi_hardware_recovers_at_next_idr() {
         let path = std::env::var_os("MOONLIGHT_TEST_VAAPI_FIXTURE")
             .expect("set MOONLIGHT_TEST_VAAPI_FIXTURE to the generated short-GOP clip");
-        let node = std::fs::canonicalize(INTEL_RENDER_NODE).unwrap();
+        let node = std::env::var_os("MOONLIGHT_TEST_RENDER_NODE").map(PathBuf::from)
+            .or_else(|| vaapi_nodes().into_iter().next()).expect("no VA-API render node");
+        let node = std::fs::canonicalize(node).unwrap();
         let open_nodes = || {
             std::fs::read_dir("/proc/self/fd")
                 .unwrap()
@@ -2592,7 +2948,7 @@ mod tests {
         let initial_fds = open_nodes();
         let signal = Arc::new(AtomicBool::new(false));
         let mut input = std::io::BufReader::new(std::fs::File::open(path).unwrap());
-        let preference = DecodePreference::Vaapi(INTEL_RENDER_NODE.into());
+        let preference = DecodePreference::vaapi(crate::VaapiDevice::Path(node.clone()), None).unwrap();
         with_output(
             true,
             &signal,

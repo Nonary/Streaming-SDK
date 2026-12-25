@@ -8,3 +8,9 @@ publish = false
 
 [dependencies]
 streaming-client = { path = "../../runtime" }
+
+# The Android activity shares the same one-dependency manifest and lockfile.
+[[example]]
+name = "main"
+path = "android/main.rs"
+crate-type = ["cdylib"]

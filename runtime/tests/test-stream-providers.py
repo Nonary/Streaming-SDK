@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux public SDK protocol substitution test. Run with X11 or Xvfb."""
+"""SDK protocol tests on Linux (X11 or --wayland) and macOS (focused Cocoa window)."""
 import argparse
 import json
 import os
@@ -9,18 +9,24 @@ import secrets
 import socketserver
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+MACOS = sys.platform == "darwin"
+SHARED = ["-dynamiclib"] if MACOS else ["-shared", "-fPIC", "-Wl,-z,defs"]
+SUFFIX = ".dylib" if MACOS else ".so"
 NATIVE = ROOT / "runtime/native"
 AUDIO = struct.pack("<12f", *range(12)) * 100
 OTHER = b"custom\0payload"
 TICKET = b"example\0handoff\xff" + secrets.token_bytes(24)
 ADDRESS = "example:room"
 APP = "painting/demo"
-NAME = "room-server"
+DISCOVERY = {"address": ADDRESS, "name": "Studio"}
+IDENTITY = "room-server"
+REPLACEMENT = "room-replacement"
 with (ROOT / "runtime/assets/sweep-720p.h264au").open("rb") as clip:
     KEY = clip.read(int.from_bytes(clip.read(4), "big"))
 
@@ -53,31 +59,55 @@ class Peer(socketserver.StreamRequestHandler):
             self.server.errors.append(repr(e))
             raise
 
+    def matches_selection(self, op, identity):
+        accepted = self.server.paired and identity == self.server.identity
+        if self.server.external:
+            self.server.selections.append((op, identity, accepted))
+        return accepted
+
     def serve(self):
         op, data = self.read()
         self.server.ops.append(op)
         if op == "discover":
-            self.send(b"+" + json.dumps({"hosts": [{"address": ADDRESS, "name": NAME}]}).encode())
+            self.send(b"+" + json.dumps({"hosts": [DISCOVERY]}).encode())
         elif op in ("pair", "ui-pair-v1"):
             assert json.loads(data) == [ADDRESS]
             self.server.paired = True
             self.send(b"+room joined")
         elif op == "ui-status-v1":
             assert json.loads(data) == [ADDRESS]
-            self.send(b"+paired " + NAME.encode().hex().encode() if self.server.paired else b"+candidate -")
+            # The external viewer rechecks status with a running app selected.
+            # Simulate a different paired host at the same address and app ID.
+            if self.server.external and self.server.running:
+                self.server.identity = REPLACEMENT
+            identity = self.server.identity.encode().hex().encode()
+            self.send(b"+paired " + identity if self.server.paired else b"+candidate -")
         elif op == "ui-library-v3":
             assert json.loads(data) == [ADDRESS] and self.server.paired
-            self.send(b"+" + json.dumps({"identity": NAME, "name": "Room", "idle": True,
-                                         "apps": [{"id": APP, "name": "Paint", "running": False}]}).encode())
+            busy = self.server.running
+            self.send(b"+" + json.dumps({"identity": self.server.identity, "name": "Room", "idle": not busy,
+                                         "apps": [{"id": APP, "name": "Paint", "running": busy}]}).encode())
+        elif op in ("ui-cover-v2", "ui-quit-session-v1"):
+            address, app, identity = json.loads(data)
+            assert (address, app) == (ADDRESS, APP)
+            if not self.matches_selection(op, bytes.fromhex(identity).decode()):
+                return self.send(b"-")
+            if op == "ui-cover-v2":
+                self.send(b"+art\0work")
+            else:
+                assert self.server.running
+                self.server.running = False
+                self.send(b"+stopped")
         elif op == "list-apps":
             assert json.loads(data) == [ADDRESS] and self.server.paired
             self.send(b"+" + APP.encode() + b"\tPainting")
         elif op == "authorize":
             request = json.loads(data)
-            ok = (self.server.paired and request["address"] == ADDRESS and
-                  request["host"] == (None if self.server.embedded else NAME) and request["app"] == APP)
+            assert (request["address"], request["app"]) == (ADDRESS, APP)
+            if not self.matches_selection(op, request["host"]):
+                return self.send(b"-")
             self.server.offer = data
-            self.send(b"+" + TICKET if ok else b"-")
+            self.send(b"+" + TICKET)
         else:
             assert (op, data) == ("enter", TICKET)
             assert self.read() == ("offer", self.server.offer)
@@ -86,7 +116,13 @@ class Peer(socketserver.StreamRequestHandler):
     def session(self):
         mode = self.server.mode
         request = json.loads(self.server.offer)
-        if self.server.embedded:
+        if self.server.external:
+            assert request["mode"] == {"width": 1280, "height": 720, "fps": 60}
+            assert request["profile"] == "h264" and request["host_speakers"]
+            assert request["channel_mask"] == "0x33" and request["channels"] is None
+            assert request["resume"] == self.server.running
+            self.server.running = True
+        elif self.server.embedded:
             assert request["mode"] == {"width": 1280, "height": 720, "fps": 60}
             assert request["channels"] == 2 and request["invocation"] is None
         else:
@@ -97,7 +133,7 @@ class Peer(socketserver.StreamRequestHandler):
             self.send(b'{"video":{"width":0,"height":720,"fps":60,"profile":"h264"}}')
             assert self.rfile.read(1) == b""
             return
-        if mode == "live":
+        if mode in ("live", "feedback"):
             self.send(b'{"video":{"width":1280,"height":720,"fps":60,"profile":"h264"}}')
         else:
             self.send(b'{"video":null}')
@@ -109,6 +145,8 @@ class Peer(socketserver.StreamRequestHandler):
             self.send(b"V" + KEY)
             self.send(b"A" + AUDIO)
             self.send(b"D" + OTHER)
+        elif mode == "feedback":
+            self.send(b"V" + KEY)
         elif mode == "abort":
             self.send(b"?")
         elif mode == "headless":
@@ -133,6 +171,14 @@ class Peer(socketserver.StreamRequestHandler):
             assert op == "event"
             event = json.loads(data)
             self.server.events.append(event)
+            if mode == "feedback":
+                if event["kind"] == "presented":
+                    # Avoid colliding with the mapper pulse in the one-slot mailbox.
+                    assert self.server.wait_pulse("desktop")
+                    self.send(b"F" + bytes(64))
+                    assert self.server.wait_pulse("audio")
+                    self.send(b"Q")
+                continue
             if event["kind"] == "presented" and event["count"] == 1:
                 self.send(b"B")
                 self.send(b"X")
@@ -144,12 +190,34 @@ class Peer(socketserver.StreamRequestHandler):
                 self.send(b"Q")
 
 
-def test(root, peer, backend, standalone):
+def build_consumer(work):
+    # Keep the dependency boundary observable. No Tsuki, build.rs or SDK workspace.
+    source = work / "viewer"
+    source.mkdir()
+    shutil.copyfile(ROOT / "runtime/tests/fixtures/consumer.rs", source / "main.rs")
+    (source / "Cargo.toml").write_text(f'''[workspace]
+[package]
+name = "example-viewer"
+version = "0.1.0"
+edition = "2024"
+[[bin]]
+name = "player"
+path = "main.rs"
+[dependencies]
+streaming-client = {{ path = {json.dumps(str(ROOT / "runtime"))} }}
+''')
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "examples/client/target")).resolve()
+    subprocess.run(["cargo", "build", "--offline", "--target-dir", target],
+                   check=True, cwd=source)
+    return target / "debug/player"
+
+
+def test(root, peer, backend, standalone, consumer, *, wayland=False):
     exe = root / backend.name
     shutil.copy2(backend, exe)
     (root / "portable.dat").touch()
     plugins = root / "core-plugins"
-    plugins.mkdir()
+    plugins.mkdir(mode=0o700)
     # Only distributable SDK headers and third-party source, no source-tree
     # include path, no backend linkage, no private host symbols.
     shutil.copytree(ROOT / "client/include", root / "sdk")
@@ -157,15 +225,16 @@ def test(root, peer, backend, standalone):
     audio = root / "audio"
     env = dict(os.environ, HOME=str(root), M7_TEST_AUDIO_PATH=str(audio), M7_TEST_PRIMARY="1", M7_TEST_HELD_KEY="1", XDG_CONFIG_HOME=str(root / "config"),
                XDG_DATA_HOME=str(root / "data"), TEST_LOG=str(log), M7_TEST_OUTPUT=str(payload),
-               TEST_PORT=str(peer.server_address[1]), SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy",
+               TEST_PORT=str(peer.server_address[1]), SDL_VIDEODRIVER="wayland" if wayland else ("cocoa" if MACOS else "x11"),
+               SDL_AUDIODRIVER="dummy",
                LIBGL_ALWAYS_SOFTWARE="1")
 
     def bind(slot, source, *extra):
         name = f"core.{slot}.test"
         shutil.copyfile(NATIVE / "tests" / source, root / source)
-        subprocess.run(["cc", "-std=c11", "-I", "sdk", "-shared", "-fPIC", "-Wall", "-Wextra",
-                        "-Werror", "-Wl,-z,defs", f'-DSLOT="{slot}"', *extra, source,
-                        "-o", plugins / f"{name}.so"], check=True, cwd=root)
+        subprocess.run(["cc", "-std=c11", "-I", "sdk", *SHARED, "-Wall", "-Wextra",
+                        "-Werror", f'-DSLOT="{slot}"', *extra, source,
+                        "-o", plugins / f"{name}{SUFFIX}"], check=True, cwd=root)
         (plugins / f"{slot}.json").write_text(json.dumps(
             {"id": name, "name": slot, "contract": f"{slot}/1"}))
 
@@ -178,6 +247,8 @@ def test(root, peer, backend, standalone):
 
     stock = run("plugins", "list")
     assert "core.host-provider.gamestream" in stock and "core.session-provider.gamestream" in stock
+    if standalone:
+        assert "_nvstream._tcp.local." in run("browse")
     bind("host-provider", "stream_provider.c")
     run("list-apps", ADDRESS, fail="must be selected together")
     bind("session-provider", "stream_provider.c")
@@ -190,15 +261,23 @@ def test(root, peer, backend, standalone):
     run("plugins", "check-media", fail="missing session event", TEST_NO_EVENT="1")
     alternate = run("plugins", "list")
     assert "core.session-provider.gamestream" not in alternate and "core.common-c" not in alternate
-    assert json.loads(run("discover"))["hosts"][0]["address"] == ADDRESS
+    assert json.loads(run("discover"))["hosts"] == [DISCOVERY]
     args = ["stream", ADDRESS, APP, "--channels=300", "--bitrate=7000000000",
-            "--invocation=" + b'{"room":17}'.hex(), "--library-host=" + NAME.encode().hex()]
+            "--invocation=" + b'{"room":17}'.hex(), "--library-host=" + IDENTITY.encode().hex()]
     run(*args, fail="failed authorize")
     assert run("ui-status-v1", ADDRESS) == "candidate -"
+    if standalone:
+        assert ADDRESS in run("browse")
+        assert run("status", ADDRESS).strip() == "Candidate"
     assert "joined" in run("pair", ADDRESS)
-    assert run("ui-status-v1", ADDRESS) == "paired " + NAME.encode().hex()
+    assert run("ui-status-v1", ADDRESS) == "paired " + IDENTITY.encode().hex()
     assert json.loads(run("ui-library-v3", ADDRESS))["apps"][0]["id"] == APP
     assert APP in run("list-apps", ADDRESS)
+    if standalone:
+        assert run("status", ADDRESS).strip() == f'Paired("{IDENTITY}")'
+        assert APP in run("library", ADDRESS)
+        run("watch", ADDRESS, "unknown", fail="app absent")
+        assert "enter" not in peer.ops
     run(*args[:-1], "--library-host=616263", fail="failed authorize")
     assert "enter" not in peer.ops
     peer.mode = "decline"
@@ -240,8 +319,21 @@ def test(root, peer, backend, standalone):
             assert [e["down"] for e in peer.events if e["kind"] == "key" and e["code"] == 65] == [True, False], peer.events
             assert any(e["kind"] == "refresh" for e in peer.events) and peer.rejected_delta
             assert any(e["kind"] == "pad" and not e["active"] for e in peer.events)
+    if wayland:
+        # Logging must reuse the already active pacing and timing tracker.
+        for verbose in (False, True):
+            peer.done.clear()
+            feed = root / f"timing-{verbose}.jsonl"
+            flags = ["--wayland-feedback"] if verbose else []
+            out = run(*args, "--presentation=windowed,1,0", "--ultra-low-latency",
+                      f"--timing-feed={feed}", *flags)
+            assert peer.done.wait(2) and feed.stat().st_size, out
+            assert "[ullm] peak pending=1" in out and out.count("[wayland] totals requested=") == 1, out
+            for event in ("requested", "presented"):
+                assert (f"[wayland] {event} frame=" in out) == verbose, out
+        print("Wayland per-frame logging verified with scheduled pacing and timing feed.")
     if standalone:
-        # Exercise the consuming application's Client::stream call directly.
+        # Bind the application's embedded session to the selected catalog identity.
         peer.embedded = True
         peer.done.clear()
         audio.write_bytes(b"")
@@ -251,7 +343,46 @@ def test(root, peer, backend, standalone):
         assert "video totals: access units 2, decoded 2, submitted 2" in out, out
         assert audio.read_bytes() == AUDIO and payload.read_bytes() == OTHER
         peer.embedded = False
-        print("Standalone embedded Client::stream submitted both pictures and received audio and data.")
+        print("Standalone embedded catalog and stream submitted both pictures and received audio and data.")
+    if consumer:
+        peer.external, peer.paired = True, False
+        peer.selections = []
+        peer.events.clear()
+        peer.ops.clear()
+        peer.done.clear()
+        audio.write_bytes(b"")
+        payload.write_bytes(b"")
+        # The independent app must consult its own explicit bundle and data
+        # roots, even with a misleading marker next to the executable.
+        player = root / "bin" / consumer.name
+        player.parent.mkdir(mode=0o700)
+        (player.parent / "portable.dat").mkdir(mode=0o700)
+        (root / "private").mkdir(mode=0o700)
+        shutil.copy2(consumer, player)
+        proc = subprocess.run([player], cwd=root, env=env, text=True,
+                              capture_output=True, timeout=30)
+        assert proc.returncode == 0, proc
+        assert peer.done.wait(2) and not peer.errors, peer.errors
+        assert proc.stdout.count("video totals: access units 2, decoded 2, submitted 2") == 2, proc
+        assert audio.read_bytes() and payload.read_bytes()
+        assert peer.ops.count("ui-pair-v1") == 1
+        assert peer.selections == [
+            ("ui-cover-v2", IDENTITY, True),
+            ("authorize", IDENTITY, True),
+            ("authorize", IDENTITY, True),
+            ("ui-cover-v2", IDENTITY, False),
+            ("ui-quit-session-v1", IDENTITY, False),
+            ("authorize", IDENTITY, False),
+            ("ui-cover-v2", REPLACEMENT, True),
+            ("ui-quit-session-v1", REPLACEMENT, True),
+        ], peer.selections
+        assert peer.ops.count("enter") == 2 and not peer.running, peer.ops
+        assert any(e["kind"] == "pad" and e["active"] and e["state"]["buttons"] == 8192
+                   for e in peer.events), peer.events
+        peer.external = False
+        peer.identity = IDENTITY
+        print("Independent embedded viewer paired, loaded artwork, played, resumed and quit.")
+        print("Stale catalog refused for artwork, quit and resume. Only two sessions entered.")
     # Exercise the real launcher bridge too when its Unix test binary is available.
     if bridge := os.environ.get("M7_TEST_STREAM_BRIDGE"):
         peer.paired = False
@@ -261,6 +392,32 @@ def test(root, peer, backend, standalone):
                        env=dict(env, M7_TEST_STREAM_BACKEND=str(exe)), timeout=24, check=True)
         assert peer.done.wait(2) and "ui-pair-v1" in peer.ops
         assert any(e["kind"] == "presented" and e["count"] >= 2 for e in peer.events)
+    def wait_pulse(source):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if source in pad.read_text().splitlines():
+                return True
+            time.sleep(.005)
+        return False
+
+    # Observe mapper and sink pulses at the controller, without an explicit
+    # session feedback request. Check the callback count separately as
+    # concurrent pulses can coalesce before the viewer drains them.
+    peer.wait_pulse = wait_pulse
+    peer.mode = "feedback"
+    polls = root / "polls"
+    bind("audio-output", "provider_extensions.c", f'-DRESULT="{polls}"')
+    for sink in ({}, {"M7_TEST_VIEW_PULSE": "1"}):
+        peer.done.clear()
+        pad.write_text("")
+        polls.write_text("")
+        run(*args, M7_TEST_PULSE="1", **sink)
+        assert peer.done.wait(2), peer.errors
+        assert polls.read_text().splitlines() == ["open", "poll", "close"]
+        delivered = pad.read_text().splitlines()
+        assert delivered.count("desktop") == delivered.count("audio") == 1, delivered
+    print("Focused mapper, PCM and data-view feedback delivered once per accepted block.")
+
     # Without either the custom output or a display, the session can play
     # ordinary PCM through the built-in SDL output. No video resources needed.
     (plugins / "audio-output.json").rename(root / "saved-audio.json")
@@ -280,16 +437,24 @@ def test(root, peer, backend, standalone):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("backend", type=Path, nargs="?")
-    selected = parser.parse_args().backend
-    backend = (selected or ROOT / "examples/client/target/debug/standalone-client").resolve(strict=True)
+    parser.add_argument("--wayland", action="store_true",
+                        help="use a Wayland compositor with wp_presentation and check feedback logging")
+    parser.add_argument("--external", action="store_true",
+                        help="also build and run a temporary one-dependency Rust consumer offline")
+    args = parser.parse_args()
+    selected = args.backend
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "examples/client/target"))
+    backend = (selected or target / "debug/standalone-client").resolve(strict=True)
     with tempfile.TemporaryDirectory() as temp, socketserver.TCPServer(("127.0.0.1", 0), Peer) as peer:
-        peer.embedded = peer.paired = peer.rejected_delta = False
+        consumer = build_consumer(Path(temp)) if args.external else None
+        peer.running = peer.external = peer.embedded = peer.paired = peer.rejected_delta = False
+        peer.identity = IDENTITY
         peer.events, peer.ops, peer.errors = [], [], []
         peer.done, peer.ready = threading.Event(), threading.Event()
         worker = threading.Thread(target=peer.serve_forever, daemon=True)
         worker.start()
         try:
-            test(Path(temp), peer, backend, selected is None)
+            test(Path(temp), peer, backend, selected is None, consumer, wayland=args.wayland)
         finally:
             peer.shutdown()
             worker.join()

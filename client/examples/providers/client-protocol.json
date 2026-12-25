@@ -1,0 +1,11 @@
+{
+  "contract": "client-protocol/1",
+  "id": "core.client-protocol.example",
+  "version": "1.0.0",
+  "name": "Host preferences",
+  "settings": [
+    {"key": "display", "kind": "choice", "label": "Virtual display", "choices": ["auto", "0", "1"], "default": "auto", "help": "Use auto to leave the host unchanged, 0 for off or 1 for on."},
+    {"key": "vr", "kind": "boolean", "label": "Request VR titles", "default": false},
+    {"key": "fec", "kind": "integer", "label": "Requested redundancy (%)", "min": 0, "max": 100, "default": 0, "help": "Zero leaves the choice to the host."}
+  ]
+}

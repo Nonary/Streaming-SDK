@@ -41,13 +41,14 @@ with tempfile.TemporaryDirectory() as tmp:
             run("objcopy", "--redefine-syms", table, obj)
         options.append("-DM7_STATIC_PYRO")
     av = flags("libavcodec", "libavutil", "libswscale")
-    sdl = flags("sdl2", "freetype2")
+    sdl = flags("sdl2", "freetype2", "gl")
     run(cc, "-O2", "-fPIC", *options, "-c", sdk/"client/decoder.c", "-o", work/"decoder.o", *av)
     run(cc, "-O2", "-fPIC", "-c", hud, "-o", work/"hud.o", *sdl)
+    run(cc, "-O2", "-fPIC", "-c", sdk/"client/draw_gl.c", "-o", work/"draw_gl.o", *sdl)
     # Resolve the clock, timing and statistics calls against the host executable.
     # Decode owns the shared Vulkan device and dispatch table. Presentation uses
     # that same instance, so no frame or device crosses two copies of the codec.
     run(cxx, *shared, "-Wl,-soname,"+decode, "-o", target/decode, work/"decoder.o", *codec,
         *av, "-ldl", "-pthread")
-    run(cxx, *shared, "-Wl,-soname,"+render, "-o", target/render, work/"hud.o", *presenter,
+    run(cxx, *shared, "-Wl,-soname,"+render, "-o", target/render, work/"hud.o", work/"draw_gl.o", *presenter,
         target/decode, *sdl, "-ldl", "-pthread")

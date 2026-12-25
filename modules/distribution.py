@@ -32,6 +32,27 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
+def client_target(source, package, binary):
+    """Pick a workspace binary, preserving the name chosen by the consumer."""
+    metadata = json.loads(output("cargo", "metadata", "--no-deps", "--format-version=1",
+                                 "--locked", "--offline", cwd=source))
+    members = metadata["workspace_members" if package or binary else "workspace_default_members"]
+    candidates = []
+    for member in metadata["packages"]:
+        if member["id"] not in members or package and package != member["name"]:
+            continue
+        selected = binary or member.get("default_run")
+        for target in member["targets"]:
+            if "bin" in target["kind"] and (not selected or target["name"] == selected):
+                candidates.append((member["name"], target["name"]))
+    if len(candidates) != 1:
+        choices = ", ".join(f"{pkg}/{name}" for pkg, name in candidates) or "none"
+        raise ValueError(f"expected one client binary, found {choices}. Select with --package and --bin")
+    if candidates[0][1] in {"streaming-runtime", "active", "bundled", "core-plugins"}:
+        raise ValueError(f"{candidates[0][1]} is reserved by the distribution")
+    return candidates[0]
+
+
 def stage_host(src, build, profile, cargo):
     # Never modify a checkout's Cargo workspaces, toolchain or ordinary build.
     staging = build / "source"
@@ -153,6 +174,10 @@ def main():
     build.add_argument("package", type=Path)
     build.add_argument("--target-dir", type=Path, required=True)
     build.add_argument("--debug", action="store_true")
+    build.add_argument("--package", dest="client_package", metavar="NAME",
+                       help="client Cargo package in a multi-package workspace")
+    build.add_argument("--bin", dest="client_bin", metavar="NAME",
+                       help="client executable target in a multi-binary package")
     sign = actions.add_parser("publish")
     for field in ("package", "directory", "key", "artifact"):
         sign.add_argument(field, type=Path)
@@ -163,6 +188,13 @@ def main():
         return release(args)
     profile = "debug" if args.debug else "release"
     source = args.source.resolve()
+    if args.app == "client":
+        try:
+            package, binary = client_target(source, args.client_package, args.client_bin)
+        except ValueError as error:
+            parser.error(str(error))
+    elif args.client_package or args.client_bin:
+        parser.error("--package and --bin apply only to client builds")
     build = args.target_dir.resolve()
     build.mkdir(parents=True, exist_ok=True)
     cargo = ["codex-project-build", "cargo"] if args.app == "host" and shutil.which("codex-project-build") else ["cargo"]
@@ -177,16 +209,22 @@ def main():
     else:
         target = build/"client"
         env = dict(os.environ, STREAMING_COMMON_LIBRARY=str(target/profile/"libmoonlight-common-c.so"))
-        subprocess.run([*cargo, "build", "--locked", "--offline", *flags, "-p", "moonlight-7",
-                        "--bin", "moonlight-7", "--target-dir", target], cwd=source, env=env, check=True)
-        assemble(args.package.resolve(), target/profile/"moonlight-7",
+        # Cargo does not forward link arguments from a library dependency.
+        # Export callbacks on the final binary without requiring an app build script.
+        exports = (HERE/"client-exports.txt").read_text().splitlines()
+        subprocess.run([*cargo, "rustc", "--locked", "--offline", *flags, "-p", package,
+                        "--bin", binary, "--target-dir", target, "--",
+                        *(f"-Clink-arg=-Wl,--export-dynamic-symbol={symbol}" for symbol in exports)],
+                       cwd=source, env=env, check=True)
+        assemble(args.package.resolve(), target/profile/binary,
                  {"client.transport": Path(env["STREAMING_COMMON_LIBRARY"]),
                   "client.decode": target/profile/"libstreaming_decode.so",
                   "client.render": target/profile/"libstreaming_render.so"}, [], launcher)
         for folder in ("core-vrr", "core-repair"):
             subprocess.run(["cmake", "-S", HERE/"client"/folder, "-B", build/folder,
                             "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"], check=True)
-            subprocess.run(["cmake", "--build", build/folder, "--parallel", "4"], check=True)
+            jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "4")
+            subprocess.run(["cmake", "--build", build/folder, "--parallel", jobs], check=True)
             subprocess.run(["cmake", "--install", build/folder, "--prefix", args.package.resolve()],
                            check=True)
 

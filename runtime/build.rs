@@ -30,7 +30,43 @@ fn main() {
     println!("cargo:rerun-if-changed=streaming/include");
     println!("cargo:rerun-if-env-changed=STREAMING_COMMON_LIBRARY");
     let shared_transport = env::var_os("STREAMING_COMMON_LIBRARY").map(PathBuf::from);
-    let output = cmake::Config::new(&source)
+    let target = env::var("CARGO_CFG_TARGET_OS").expect("Rust target OS");
+    let windows = target == "windows";
+    let linux = target == "linux";
+    let macos = target == "macos";
+    let android = target == "android";
+    let sdl_presenter = linux || macos || android;
+    let media = sdl_presenter || windows;
+    for (cfg, enabled) in [
+        ("streaming_media", media),
+        ("sdl_presenter", sdl_presenter),
+        ("sdl_controllers", media),
+        ("legacy_stereo", !windows && !android),
+    ] {
+        println!("cargo:rustc-check-cfg=cfg({cfg})");
+        if enabled {
+            println!("cargo:rustc-cfg={cfg}");
+        }
+    }
+
+    let mut common = cmake::Config::new(&source);
+    if android {
+        for var in ["ANDROID_ABI", "ANDROID_API", "STREAMING_ANDROID_PREFIX"] {
+            println!("cargo:rerun-if-env-changed={var}");
+        }
+        let prefix = env::var_os("STREAMING_ANDROID_PREFIX")
+            .expect("set STREAMING_ANDROID_PREFIX to the Android native dependencies");
+        let abi = env::var("ANDROID_ABI").expect("set ANDROID_ABI for the Android target");
+        let api = env::var("ANDROID_API").unwrap_or_else(|_| "26".to_owned());
+        common
+            .define("ANDROID_ABI", abi)
+            .define("ANDROID_PLATFORM", format!("android-{api}"))
+            .define("ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES", "ON")
+            .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
+            .define("CMAKE_FIND_ROOT_PATH", &prefix)
+            .define("OPENSSL_ROOT_DIR", &prefix);
+    }
+    let output = common
         .profile("Release")
         .define("BUILD_SHARED_LIBS", "OFF")
         .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
@@ -51,9 +87,7 @@ fn main() {
     if shared_transport.is_none() {
         bridge.file("../modules/client/decoder.c");
     }
-    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    let linux = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
-    if windows || linux {
+    if media {
         let ds = Path::new("native/dualsense");
         let qt = ds.join("qt/app/streaming/input");
         let mut feedback = cc::Build::new();
@@ -62,8 +96,10 @@ fn main() {
             .includes(pkg_config::probe_library("sdl2").unwrap().include_paths)
             .includes(pkg_config::probe_library("opus").unwrap().include_paths)
             .file(ds.join("feedback.cpp"))
-            .file(qt.join("dualsensehaptics.cpp"))
-            .file(qt.join("dualsensehid.cpp"));
+            .file(qt.join("dualsensehaptics.cpp"));
+        if windows || linux {
+            feedback.file(qt.join("dualsensehid.cpp"));
+        }
         if windows {
             feedback.define("_WIN32_WINNT", "0x0A00").define("WINVER", "0x0A00");
         }
@@ -79,18 +115,28 @@ fn main() {
             println!("cargo:warning=ALSA development files not found; wired DualSense speaker and waveform output will be unavailable");
         }
     }
-    if windows || linux {
+    if media {
         let mut cpp = cc::Build::new();
-        if linux { cpp.file("native/sdl_timing.cpp"); }
+        if sdl_presenter { cpp.file("native/sdl_timing.cpp"); }
         cpp.cpp(true).std("c++17").flag_if_supported("-O2").file("native/stream_stats.cpp").includes(pkg_config::probe_library("libavutil").unwrap().include_paths).compile("moonlight_stream_stats");
     }
-    if linux || windows {
+    if media {
         bridge.file("native/pacing_loader.c");
     }
-    if linux {
-        if shared_transport.is_none() { bridge.file("native/sdl_hud.c"); }
-        bridge.file("../modules/client/draw_gl.c");
-        bridge.includes(pkg_config::probe_library("gl").expect("OpenGL development files").include_paths);
+    if sdl_presenter {
+        if shared_transport.is_none() {
+            bridge.file("native/sdl_hud.c").file("../modules/client/draw_gl.c");
+            if linux {
+                bridge.includes(pkg_config::probe_library("gl").expect("OpenGL development files").include_paths);
+            } else if macos {
+                println!("cargo:rustc-link-lib=framework=OpenGL");
+                println!("cargo:rustc-link-lib=framework=VideoToolbox");
+            } else if android {
+                println!("cargo:rustc-link-lib=GLESv3");
+                println!("cargo:rustc-link-lib=android");
+                println!("cargo:rustc-link-lib=log");
+            }
+        }
         for module in ["sdl2", "freetype2"] {
             bridge.includes(pkg_config::probe_library(module).unwrap().include_paths);
         }
@@ -115,8 +161,8 @@ fn main() {
         println!("cargo:rustc-cfg=linux_pyrowave");
         bridge.define("M7_STATIC_PYRO", None);
     }
-    let wayland = !windows && add_wayland_feedback(&mut bridge, &root);
-    for module in ["libavcodec", "libavutil"] {
+    let wayland = linux && add_wayland_feedback(&mut bridge, &root);
+    for module in ["libavcodec", "libavutil", "libswscale"] {
         let info = pkg_config::Config::new()
             .cargo_metadata(false)
             .probe(module)
@@ -140,8 +186,9 @@ fn main() {
         println!("cargo:rustc-link-search=native={}", target.display());
         println!("cargo:rustc-link-lib=dylib=streaming_render");
         println!("cargo:rustc-link-lib=dylib=streaming_decode");
-        println!("cargo:rustc-link-arg=-Wl,--export-dynamic-symbol=ml_*");
-        println!("cargo:rustc-link-arg=-Wl,--export-dynamic-symbol=m7_fsr_line");
+        for symbol in include_str!("../modules/client-exports.txt").lines() {
+            println!("cargo:rustc-link-arg=-Wl,--export-dynamic-symbol={symbol}");
+        }
     } else if let Some(dir) = pyro {
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=static=m7pyro");

@@ -108,20 +108,14 @@ pub(super) trait Renderer {
     fn queue_horizon_us(&self) -> u64 { 0 }
     fn vrr_active(&self) -> bool { false }
     fn ullm_rate_limit_hz(&self) -> Option<i32> { None }
-    #[cfg(linux_pyrowave)]
-    fn start_trace(&mut self, _directory: &std::path::Path) {}
+    fn start_trace(&mut self, _: &crate::diagnostics::Trace) {}
     fn observation(&self) -> Option<crate::diagnostics::Sample> {
         None
     }
     fn resolve_trace(&self, _: u64, _: &mut crate::diagnostics::Sample) -> bool { true }
     fn timing_snapshot(&self) -> Option<tsuki_sdk::timing_feed::TimingSnapshot> { None }
-    #[cfg(target_os = "linux")]
-    fn configure_stats(&mut self, layout: tsuki_sdk::timing_feed::StatsLayout, feed: bool) -> Result<()> {
-        if feed || layout.renderer_bytes() != tsuki_sdk::timing_feed::StatsLayout::default().renderer_bytes() {
-            return Err("timing exports and custom stats layouts require a built-in renderer".into());
-        }
-        Ok(())
-    }
+    #[cfg(sdl_presenter)]
+    fn configure_stats(&mut self, _: tsuki_sdk::timing_feed::StatsLayout, _: bool) -> Result<()> { Ok(()) }
     fn native_stats(&mut self, _: bool) -> bool { false }
     fn check_next_upload(&mut self) {}
     fn decoder_output(&mut self, _: &FrameMeta) -> u64 { 0 }
@@ -153,17 +147,18 @@ pub(super) trait Renderer {
     fn poll_feedback(&mut self);
 }
 pub(super) struct SdlRenderer<'a> {
-    #[cfg(target_os = "linux")]
+    pub(super) trace_sample: Option<crate::diagnostics::Sample>,
+    #[cfg(sdl_presenter)]
     pub(super) scheduled: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub(super) adaptive: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub(super) auto_feedback: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub(super) hud: sdl_hud::Hud,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub(super) repair: Option<&'a mut smoothing::Smoothing>,
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     pub(super) drawing: Option<drawing::GlDrawing>,
     pub(super) overlay: SubmitGraph,
     pub(super) canvas: &'a mut Canvas<Window>,
@@ -174,31 +169,37 @@ pub(super) struct SdlRenderer<'a> {
 crate::plugins::builtin!(SdlRenderer<'_>, "sdl-render", "SDL renderer", "video-render/1");
 
 impl Renderer for SdlRenderer<'_> {
-    #[cfg(target_os = "linux")]
+    fn start_trace(&mut self, _: &crate::diagnostics::Trace) {
+        self.trace_sample = Some(Default::default());
+    }
+    fn observation(&self) -> Option<crate::diagnostics::Sample> {
+        self.trace_sample
+    }
+    #[cfg(sdl_presenter)]
     fn viewport(&self) -> Option<crate::desktop::provider::Viewport> {
         self.drawing.as_ref()?.plugins.viewport
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn panels(&self) -> &[crate::desktop::Panel] {
         self.drawing.as_ref().map_or(&[], |d| &d.plugins.panels)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn raise(&mut self, panel: String) {
         if let Some(d) = &mut self.drawing { d.plugins.raise = Some(panel); }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn can_redraw(&self) -> bool {
         self.drawing.as_ref().is_some_and(|d| d.plugins.can_redraw())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn redraw(&mut self, now: u64) -> Result<bool> {
         Ok(self.drawing.as_mut().is_some_and(|d| d.plugins.redraw(now)))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn composition_active(&self) -> bool { self.scheduled }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn vrr_active(&self) -> bool { self.adaptive }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn configure_stats(&mut self, layout: tsuki_sdk::timing_feed::StatsLayout, feed: bool) -> Result<()> {
         self.hud.configure(layout, feed)?;
         if feed {
@@ -206,22 +207,29 @@ impl Renderer for SdlRenderer<'_> {
         }
         Ok(())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn timing_snapshot(&self) -> Option<tsuki_sdk::timing_feed::TimingSnapshot> {
-        self.hud.snapshot(self.canvas.window(), if self.canvas.info().name == "opengl" { "sdl-opengl" } else { "sdl-software" }, self.feedback.as_ref())
+        let presenter = match self.canvas.info().name {
+            "opengl" => "sdl-opengl",
+            "opengles2" => "sdl-opengles2",
+            "metal" => "sdl-metal",
+            "software" => "sdl-software",
+            _ => "sdl",
+        };
+        self.hud.snapshot(self.canvas.window(), presenter, self.feedback.as_ref())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn native_stats(&mut self, enabled: bool) -> bool {
         self.hud.visibility(enabled, self.canvas.window(), &mut self.feedback, &mut self.auto_feedback);
         true
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn decoder_output(&mut self, meta: &FrameMeta) -> u64 {
         let now = unsafe { ml_frame_clock() };
         unsafe { sdl_hud::ml_stats_decode(now, meta.reassembled_us, meta.decode_submit_us) };
         now
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(sdl_presenter)]
     fn reset_timing(&mut self) {
         self.hud.reset();
         if let Some(d) = &mut self.drawing { d.reset(); }
@@ -235,19 +243,22 @@ impl Renderer for SdlRenderer<'_> {
         id: u64,
         mut oracle: Option<&mut Oracle>,
     ) -> Result<Submission> {
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let mut start = unsafe { ml_frame_clock() };
+        if let Some(sample) = &mut self.trace_sample {
+            *sample = frame.trace_sample(id);
+        }
         self.texture
             .update(None, &frame.0, frame.3.width as usize)?;
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None)?;
         // A generated picture has no source time, so FSR must not see it.
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let mut repair = self.repair.as_deref_mut().filter(|_| !frame.1.generated());
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let reconstructed = repair.as_mut().is_some_and(|repair|
             repair.prepare(frame, id, self.canvas.window(), self.adaptive, false));
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         if let Some(d) = &mut self.drawing
             && !d.draw(&frame.1, id, repair.as_ref().map_or(0, |r| r.target))
         {
@@ -260,19 +271,22 @@ impl Renderer for SdlRenderer<'_> {
             None => false,
         };
         // Draw only after both motion references have been captured.
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let top = self.hud.draw(self.canvas, self.feedback.as_ref());
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(sdl_presenter))]
         let top = 0;
         if let Err(e) = self.overlay.draw(self.canvas, top) {
             eprintln!("[overlay] submit graph disabled: {e}; video continues");
             self.overlay.enabled = false;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let present = {
             let gate = self.feedback.as_ref().filter(|_| !self.auto_feedback);
             if gate.is_some() {
                 unsafe { sdl2::sys::SDL_RenderFlush(self.canvas.raw()); }
+            }
+            if let Some(sample) = &mut self.trace_sample {
+                sample.prepared_us = unsafe { ml_frame_clock() };
             }
             wayland_pacing::wait_for_slot(
                 gate, self.scheduled, &mut self.hud, repair.as_deref_mut(),
@@ -282,11 +296,17 @@ impl Renderer for SdlRenderer<'_> {
         if let Some(f) = &self.feedback {
             unsafe { ml_feedback_request(f.0.as_ptr(), id) }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         let submit = unsafe { ml_frame_clock() };
         self.canvas.present();
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         {
+            if let Some(sample) = &mut self.trace_sample {
+                sample.target_us = present;
+                sample.submitted_us = submit;
+                sample.adaptive_eligible = self.adaptive.into();
+                sample.interpolated = reconstructed.into();
+            }
             if let Some(repair) = &mut repair {
                 repair.submitted(submit, present);
             }
@@ -311,15 +331,10 @@ impl Renderer for SdlRenderer<'_> {
         };
     }
     fn enable_feedback(&mut self) {
-        if self.feedback.is_some() { return; }
-        let tracker = unsafe { ml_feedback_open(self.canvas.window().raw().cast(), 0) };
-        self.feedback = NonNull::new(tracker).map(WaylandFeedback);
-        if self.feedback.is_none() {
-            eprintln!("[wayland] presentation feedback unavailable; continuing normal playback");
-        }
+        WaylandFeedback::enable_logging(self.canvas.window(), &mut self.feedback);
     }
     fn suspend_feedback(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(sdl_presenter)]
         self.hud.reset();
         if let Some(f) = &self.feedback {
             unsafe { ml_feedback_suspend(f.0.as_ptr()) }
@@ -327,9 +342,9 @@ impl Renderer for SdlRenderer<'_> {
     }
     fn poll_feedback(&mut self) {
         if let Some(f) = &self.feedback {
-            #[cfg(target_os = "linux")]
+            #[cfg(sdl_presenter)]
             self.hud.poll(f, false);
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(sdl_presenter))]
             unsafe { ml_feedback_poll(f.0.as_ptr()) }
         }
     }

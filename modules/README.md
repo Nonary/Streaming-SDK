@@ -1,6 +1,6 @@
 # Optional streaming modules
 
-Each implementation is a separate dependency or native build. The base host and client SDKs pull in none of these modules. Applications pin the SDK for reproducible builds. An installed application can also select a newer, operator-approved artifact on its next launch. The submodule pointer stays fixed.
+Each implementation is a separate dependency or native build. The host and plugin interface crates keep these dependencies optional. The [client runtime](../runtime/README.md) includes its input, decode, redirection and update libraries. Applications pin the SDK for reproducible builds. An installed application can also select a newer, operator-approved artifact on its next launch. The submodule pointer stays fixed.
 
 ## Use in a fork
 
@@ -30,7 +30,7 @@ The table describes the modular Linux distribution. Each ID has one signing pin,
 | `host.redirection` | Desktop clipboard service with existing read and write grants |
 | `host.audio`, `host.apollo`, `host.remote-sessions`, `host.steam` | Independent host providers |
 | `client.decode` | FFmpeg and, when enabled, PyroWave decoding and Vulkan device ownership |
-| `client.render` | SDL HUD and PyroWave presentation when enabled. A regular build accepts an SDL or DXGI render provider. |
+| `client.render` | SDL HUD, OpenGL drawing and PyroWave Vulkan presentation when enabled. A regular build accepts an SDL or DXGI render provider. |
 | `client.input` | One package containing a keyboard map, desktop provider and SDL or Windows controller providers |
 | `client.audio` | One `audio-output/1` provider for both local Opus and stereo workers |
 | `client.redirection` | Clipboard paste limits. Both sides retain their existing authorization checks. USB/IP is not implemented. |
@@ -42,9 +42,9 @@ Build the new package once. Replace previous pins for `host.encoder`, `host.pyro
 
 A data-only key for the old keyboard maps cannot authorize executable input updates. Replace the pin with a trusted native publisher and set `"native": true` on the input entry. The modular host needs this for `host.input`. The client still accepts a map-only source without that flag. Remove superseded per-provider pins after migration. A packaged custom binding retains its own identity. Legacy Tsuki commands remain available for existing bindings.
 
-### Tsuki provider updates
+### Client provider updates
 
-Run `moonlight-7 modules list` on the installed package. Each row gives the ID, contract, target and bundled version to use with `publish.py`. Every [provider slot](https://github.com/Nonary/Tsuki/blob/main/docs/core-plugins.md) supports versioned package bindings. This includes launcher resources, protocol data, session hooks, host and session providers, pacing, decode, rendering, filters, repair, video sources, drawing, controllers, desktop input, audio and data output. A binding that shares a library follows the library owner's update. A binding without a valid version needs a package revision first.
+Run your packaged client with `modules list`, for example `moonlight-7 modules list` in Tsuki. Each row gives the ID, contract, target and bundled version to use with `publish.py`. Every [provider slot](https://github.com/Nonary/Tsuki/blob/main/docs/core-plugins.md) supports versioned package bindings. This includes launcher resources, protocol data, session hooks, host and session providers, pacing, decode, rendering, filters, repair, video sources, drawing, controllers, desktop input, audio and data output. A binding that shares a library follows the library owner's update. A binding without a valid version needs a package revision first.
 
 For a linked default in a regular build, publish a [native provider](../client/include) implementing the listed C contract and exact ID. The original implementation stays in the executable for fallback. Install both GameStream host and session replacements before first activation. Thereafter update either independently while preserving their shared protocol. Use a Qt RCC for the launcher and JSON for client protocol data. Keep the existing settings schema and permissions. Use `plugins check-media` to verify the installed native tables.
 
@@ -64,6 +64,20 @@ out/host/vibeshine-core modules list
 python3 -B sdk/modules/distribution.py build client . out/client --target-dir target/modular
 out/client/moonlight-7 modules list
 ```
+
+For your own client, use the [runtime](../runtime/README.md) as the only SDK dependency. The distribution builder exports callbacks on the final executable and installs the SDK's VRR and frame repair modules. It selects the default Cargo workspace binary and keeps its name. Use `--package media-shell --bin example-viewer` to select a particular target. For a manual modular build outside the builder, include [link.rs](../runtime/link.rs) from your executable's build script.
+
+Try the standalone player from the SDK root on Linux. These commands build and test its own distribution, including signed replacement and rollback of transport, decoding and rendering.
+
+```sh
+cargo fetch --locked --manifest-path examples/client/Cargo.toml
+cargo fetch --locked --manifest-path modules/Cargo.toml
+python3 -B modules/distribution.py build client examples/client out/player --target-dir target/modular
+out/player/standalone-client modules list
+python3 -B modules/test-distribution.py out/player
+```
+
+The tests exercise the SDK backend CLI. An embedded player can forward CLI commands to `Client::main` as in the example. If you package extra executables alongside the launcher, pass `--bin` with its filename to `test-distribution.py`.
 
 Use one trusted private installation per service account and update configuration. Start the named executable, which verifies local selections, restores bundled libraries if needed and replaces changed files in `active/` by atomic rename before starting `streaming-runtime`. The account needs write access to `active/` when switching. Keep the bootstrap, runtime, bundled files and `components.json` together. Rollback commands for these libraries work even when the runtime cannot start.
 
@@ -144,4 +158,4 @@ python3 -B test-input.py target/debug/examples/input-map
 python3 -B smoke.py /path/to/moonlight-7 /path/to/vibeshine-core ../runtime/assets/sweep-720p.h264au out
 ```
 
-The last command uses the four Linux artifacts built above, glibc loader diagnostics, temporary keys and a local repository. It checks actual library loads, H.264 encoding, video playback fixtures, rejection of invalid releases, rollback and unchanged executable hashes.
+To test only the client, omit the host executable, for example `python3 -B smoke.py ../examples/client/target/debug/standalone-client ../runtime/assets/sweep-720p.h264au out`. Use an ordinary Cargo build for this test. Client-only checks use the decoder, pacing and repair artifacts. The combined command uses all four Linux artifacts built above, glibc loader diagnostics, temporary keys and a local repository. It checks actual library loads, H.264 encoding, video playback fixtures, rejection of invalid releases, rollback and unchanged executable hashes.

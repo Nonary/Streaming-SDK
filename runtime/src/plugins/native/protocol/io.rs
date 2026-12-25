@@ -293,18 +293,24 @@ unsafe extern "C" fn submit(p: Context, target: *const c_char, v: *const DataVie
     if out.io.cancellation.stopped() {
         return -1;
     }
-    out.deliver(unsafe { CStr::from_ptr(target) }.to_bytes(), unsafe { &*v })
-        .unwrap_or(-1)
+    let target = unsafe { CStr::from_ptr(target) }.to_bytes();
+    let view = unsafe { &*v };
+    let result = out.deliver(target, view).unwrap_or(-1);
+    // Both the data-view and PCM callbacks return zero for an accepted block.
+    // Never poll for BEGIN/END, a dropped block, or an unrelated data stream.
+    if result == 0 && target == b"audio-output" && view.event == 0
+        && let Some((_, Some(sink))) = &mut out.audio
+        && let Some(pulse) = sink.local_feedback()
+        && out.io.video.is_some()
+    {
+        out.io.desktop.offer_feedback(pulse);
+    }
+    result
 }
 unsafe extern "C" fn feedback(p: Context, v: *const LocalFeedback) -> i32 {
     let out = unsafe { &*p.cast::<Outputs>() };
-    if v.is_null() || out.io.video.is_none() || !out.io.desktop.live() {
+    if v.is_null() || out.io.video.is_none() || out.io.cancellation.stopped() {
         return -1;
     }
-    let pulse = unsafe { *v };
-    if !(1..=250).contains(&pulse.duration_ms) {
-        return -1;
-    }
-    *out.io.progress.feedback.lock().unwrap() = Some((std::time::Instant::now(), pulse));
-    0
+    if out.io.desktop.offer_feedback(unsafe { *v }) { 0 } else { -1 }
 }

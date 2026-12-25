@@ -1,0 +1,12 @@
+{
+  "query": [
+    {"on": "applist", "field": "vr", "setting": "vr", "omit": false},
+    {"on": "launch", "field": "virtualDisplay", "setting": "display", "omit": "auto",
+     "requires": ["VirtualDisplayCapable", "VirtualDisplayDriverReady"]}
+  ],
+  "app_fields": ["SteamAppId", "SteamShortcut", "PyroshineSource"],
+  "artwork_revision": "ArtVersion",
+  "announce": [
+    {"field": "x-ml-video.fecPercent", "setting": "fec", "omit": 0}
+  ]
+}

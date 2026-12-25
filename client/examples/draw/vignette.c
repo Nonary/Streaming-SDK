@@ -3,6 +3,20 @@
 // supports core.video-draw.warm, and it runs that effect first.
 #include "draw_quad.h"
 
+#ifdef M7_GL21
+// macOS exposes the framebuffer API through EXT on its legacy profile.
+#define glGenFramebuffers glGenFramebuffersEXT
+#define glDeleteFramebuffers glDeleteFramebuffersEXT
+#define glBindFramebuffer glBindFramebufferEXT
+#define glFramebufferTexture2D glFramebufferTexture2DEXT
+#define glCheckFramebufferStatus glCheckFramebufferStatusEXT
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER GL_FRAMEBUFFER_EXT
+#define GL_COLOR_ATTACHMENT0 GL_COLOR_ATTACHMENT0_EXT
+#define GL_FRAMEBUFFER_COMPLETE GL_FRAMEBUFFER_COMPLETE_EXT
+#endif
+#endif
+
 static const M7SupportedV1 *warm;
 #ifdef _WIN32
 typedef struct { Quad quad; ID3D11Device *device; ID3D11Texture2D *mine; ID3D11RenderTargetView *target;

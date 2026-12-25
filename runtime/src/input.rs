@@ -1,10 +1,10 @@
 //! Controller capture and report delivery are separate session-local providers.
 use std::time::{Duration, Instant};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 mod feedback;
-#[cfg(any(windows, target_os="linux"))]
+#[cfg(sdl_controllers)]
 mod session_output;
-#[cfg(any(windows, target_os="linux"))]
+#[cfg(sdl_controllers)]
 pub(crate) use session_output::protocol_route;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[repr(C)]
@@ -37,6 +37,48 @@ impl FaceMap {
     }
     const SWAP: Self = Self([1, 0, 3, 2]);
 }
+/// Gamepad behavior for one session. Windows defaults to Xbox emulation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), derive(Default))]
+pub struct ControllerOptions {
+    /// Swap A/B and X/Y. Mutually exclusive with a signed or managed map.
+    pub swap_face_buttons: bool,
+    /// Force Xbox controller emulation for the default slot.
+    pub force: bool,
+    pub background: bool,
+    pub mouse: bool,
+}
+
+#[cfg(windows)]
+impl Default for ControllerOptions {
+    fn default() -> Self {
+        Self {
+            swap_face_buttons: false,
+            force: true,
+            background: false,
+            mouse: false,
+        }
+    }
+}
+
+impl ControllerOptions {
+    pub fn parse(s: &str) -> Option<Self> {
+        let p = s.split(',').collect::<Vec<_>>();
+        let [swap, force, bg, mouse] = *p.as_slice() else {
+            return None;
+        };
+        if p.iter().any(|v| !matches!(*v, "0" | "1")) {
+            return None;
+        }
+        Some(Self {
+            swap_face_buttons: swap == "1",
+            force: force == "1",
+            background: bg == "1",
+            mouse: mouse == "1",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Intent {
     pub face_map: Option<FaceMap>,
@@ -50,24 +92,25 @@ impl Intent {
         self.force && !self.native_slot
     }
 
+    #[cfg(test)]
     pub fn parse(s: &str) -> Option<Self> {
-        let p = s.split(',').collect::<Vec<_>>();
-        let [swap, force, bg, mouse] = *p.as_slice() else {
-            return None;
-        };
-        if p.iter().any(|v| !matches!(*v, "0" | "1")) {
-            return None;
-        }
-        Some(Self {
-            face_map: (swap == "1").then_some(FaceMap::SWAP),
-            force: force == "1",
-            native_slot: false,
-            background: bg == "1",
-            mouse: mouse == "1",
-        })
+        ControllerOptions::parse(s).map(Into::into)
     }
 }
-#[cfg(any(windows, target_os = "linux", test))]
+
+impl From<ControllerOptions> for Intent {
+    fn from(options: ControllerOptions) -> Self {
+        Self {
+            face_map: options.swap_face_buttons.then_some(FaceMap::SWAP),
+            force: options.force,
+            native_slot: false,
+            background: options.background,
+            mouse: options.mouse,
+        }
+    }
+}
+
+#[cfg(any(sdl_controllers, test))]
 mod sdl;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,7 +211,7 @@ pub struct LaunchPads {
     pub playstation: u16,
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(sdl_controllers, test))]
 impl Sample {
     fn launch(self, mut intent: Intent) -> (Intent, LaunchPads) {
         // A forced placeholder on the host is Xbox-compatible. Don't
@@ -197,10 +240,10 @@ pub trait Source {
 }
 /// Only copied pad state crosses into the transport worker. SDL2-compat's
 /// device-index cache is also refreshed by SDL_PollEvent on the viewer thread.
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(sdl_controllers, test))]
 #[derive(Clone, Default)]
 pub struct PadFeed(std::sync::Arc<std::sync::Mutex<Sample>>);
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(sdl_controllers, test))]
 impl PadFeed {
     fn new(initial: Sample) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(initial)))
@@ -211,7 +254,7 @@ impl PadFeed {
         *current = next;
     }
 }
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(sdl_controllers, test))]
 impl Source for PadFeed {
     fn sample(&mut self) -> Sample {
         let mut current = self.0.lock().expect("pad feed");
@@ -472,7 +515,7 @@ impl<S: Source, T: Sink> Route<S, T> {
         self.update((self.live && self.intent.force).then_some(Pad::default()), Family::Unknown, false, Feedback::default());
     }
 }
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 mod session_pads {
     use crate::session::extended::{self, input as ext_pad};
     fn set_state(p: &Pad, player:u8, mask:u16) -> bool {
@@ -928,9 +971,9 @@ mod session_pads {
         r
     }
 }
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 pub use session_pads::{Capture, route, status, AttributeSize, gamestream_attributes};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(sdl_controllers)]
 pub(crate) use session_pads::SDL_MODULE;
 #[cfg(windows)]
 pub(crate) use session_pads::XINPUT_MODULE;

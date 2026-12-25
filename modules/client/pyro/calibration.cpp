@@ -76,9 +76,9 @@ extern "C" EXPORT int m7_pyro_measure_v1(int fmt, int w, int h, int fps,
     const size_t budget = size_t(image_kbps) * 125 / fps;
     if (budget > 1024 * 1024 - 1024) return -1;
     const bool ten = !!(fmt & 0xc0000), full = !!(fmt & 0xa0000);
-    #ifdef M7_PYRO_CPU_UNORM16
-    // The current CPU encoder accepts only 8-bit sources. The codec itself
-    // has no depth flag; benchmark the requested 16-bit output ABI below.
+#if defined(M7_PYRO_CPU_UNORM16) && PYROWAVE_API_VERSION_MAJOR == 0
+    // The legacy CPU encoder accepts only 8-bit sources. The codec itself
+    // has no depth flag. Benchmark the requested 16-bit output ABI below.
     const bool input_ten = false;
 #else
     const bool input_ten = ten;
@@ -102,7 +102,7 @@ extern "C" EXPORT int m7_pyro_measure_v1(int fmt, int w, int h, int fps,
       pyrowave_cpu_buffer input{};
       input.width = w;
       input.height = h;
-#ifndef M7_PYRO_CPU_UNORM16
+#if !defined(M7_PYRO_CPU_UNORM16) || PYROWAVE_API_VERSION_MAJOR != 0
       input.format = input_ten ? (full ? PYROWAVE_CPU_BUFFER_FORMAT_YUV444P10 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P10)
                          : (full ? PYROWAVE_CPU_BUFFER_FORMAT_YUV444P : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P);
 #else
@@ -127,7 +127,7 @@ extern "C" EXPORT int m7_pyro_measure_v1(int fmt, int w, int h, int fps,
         }
       }
       pyrowave_rate_control control{budget};
-#ifdef M7_PYRO_CPU_UNORM16
+#if defined(M7_PYRO_CPU_UNORM16) && PYROWAVE_API_VERSION_MAJOR == 0
       const auto encoded = pyrowave_encoder_encode_cpu_synchronous(p.encoder, &input, &control);
 #else
       const auto encoded = pyrowave_encoder_encode_cpu(p.encoder, &input, &control);
@@ -171,6 +171,7 @@ extern "C" EXPORT int m7_pyro_measure_v1(int fmt, int w, int h, int fps,
         return -1;
       if (i >= 0) times.push_back(std::chrono::duration<double>(Clock::now() - start).count());
     }
+    if (stopped(context)) return -1;
     const auto rank = times.begin() + (samples * 99 + 99) / 100 - 1;
     std::nth_element(times.begin(), rank, times.end());
     *p99_seconds = *rank;

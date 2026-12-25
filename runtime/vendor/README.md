@@ -13,7 +13,7 @@ constants in ../build.rs in sync for builds using MOONLIGHT_COMMON_CHECKOUT.
 
 ## PyroWave
 
-The Linux build uses the codec and framing sources from the Moonlight Qt
+The Linux and Windows builds use the codec and framing sources from the Moonlight Qt
 checkout at `91af1c8e60ff2b0c6dfe27caa455bab5762d6ad9`. The `pyro` directory
 preserves the upstream paths for qmake. See [upstream revisions](pyro/pyrowave/VENDOR.txt),
 [Qt license](pyro/LICENSE), [LZ4 terms](pyro/third-party/lz4/LICENSE) and the

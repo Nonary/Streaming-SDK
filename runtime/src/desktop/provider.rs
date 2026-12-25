@@ -361,7 +361,7 @@ impl Viewport {
             })
     }
     /// What one plugin shows, where another one puts it.
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(streaming_media, test))]
     pub fn placed(self, place: Self) -> Self {
         Self { source: self.source, destination: place.destination }
     }
@@ -506,7 +506,7 @@ impl Capture {
         self.viewport = v
     }
     pub(super) fn map_extended(&mut self, index: usize, e: Option<&Event>, why: u32) -> bool {
-        if !self.acquired || !self.w.has_input_focus() || !self.link.live() {
+        if !self.acquired || !self.input_focused() || !self.link.live() {
             return true;
         }
         let (width, height) = self.w.size();

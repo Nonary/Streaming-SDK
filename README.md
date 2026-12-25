@@ -1,14 +1,25 @@
 # Streaming SDK
 
-Build [standalone streaming clients](runtime/README.md) and plugins for [Amaterasu](https://github.com/Nonary/Amaterasu) and [Tsuki](https://github.com/Nonary/Tsuki). Each application pins this repository as its `sdk` submodule. Start from the revision used by the application you target.
+Build a [standalone client](runtime/README.md), a [host](host/README.md) or an extension with this repository. [Tsuki](https://github.com/Nonary/Tsuki) and [Amaterasu](https://github.com/Nonary/Amaterasu) pin a revision as their `sdk` submodule. For a plugin, start with the revision used by its target application.
 
 | Extension | Where to start |
 | --- | --- |
 | Complete client, embedded playback or backend CLI | [Client runtime](runtime/README.md) and [standalone player](examples/client) |
 | Host permissions, paired routes, session hooks, capture or encoding | [Amaterasu host SDK](host/README.md) and [Rust examples](host/examples) |
-| Client rendering, filters, input, sessions, timing or launcher UI | [Tsuki client SDK](client/README.md) and [native examples](client/examples) |
+| Client rendering, filters, input, sessions, timing or launcher UI | [Client SDK](client/README.md) and [native examples](client/examples) |
 
-The Rust workspaces have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. A host plugin that handles a client request runs on Amaterasu. A viewer plugin runs on Tsuki. Paired extensions should document their wire format and test both ends together.
+The Rust workspaces have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. A host plugin that handles a client request runs on Amaterasu. A viewer plugin runs in the consuming client. Paired extensions should document their wire format and test both ends together.
+
+## Platforms
+
+| Target | Client | Host |
+| --- | --- | --- |
+| Linux | SDL OpenGL, VA-API, optional Vulkan and PyroWave | DMA-BUF capture hooks, desktop providers, FFmpeg |
+| Windows | DXGI, D3D11 and optional PyroWave DLL | CPU or native frames, desktop providers, FFmpeg |
+| macOS | SDL, OpenGL drawing and VideoToolbox | CPU frames, Core Video buffers and VideoToolbox |
+| Android ARM64 | [SDLActivity example](examples/client/android/README.md), OpenGL ES, MediaCodec | [App-authorized frame handoff](host/android.md) and MediaCodec |
+
+Each role has a small consumer with one direct Rust dependency. The [host example](host/examples/standalone) runs a capture loop with synthetic frames and a hook. The [player](examples/client) runs offline or connects to a paired host. Both work without an application checkout. Hardware acceleration depends on the device and codec. The [client guide](runtime/README.md#presentation-and-providers) lists display and decoder limits. See the [host provider matrix](modules/host/README.md) for features the embedding host must supply, including platform permissions and display capture.
 
 Choose individual built-ins and publish signed updates for a single module with the [module guide](modules/README.md).
 
@@ -20,6 +31,9 @@ Run each suite from this repository root.
 cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
 cargo test --manifest-path client/Cargo.toml --locked
 cargo test --manifest-path runtime/Cargo.toml --workspace --locked
+cargo run --manifest-path host/examples/standalone/Cargo.toml --locked
+cargo run --manifest-path host/examples/standalone/Cargo.toml --locked --example android
+cargo run --manifest-path examples/client/Cargo.toml --locked -- sample
 sh client/test-headers.sh
 ```
 

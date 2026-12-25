@@ -5,7 +5,7 @@ struct VsFrameV1; // Definition in stream_compat.h for packet-aware providers.
 
 // Package roles use the usual m7_get_media_v1 entry, full base.size and
 // base.capabilities = 0. All pointers are borrowed for the enclosing call.
-// See docs/stream-providers.md for command and event schemas.
+// See runtime/stream-providers.md for command and event schemas.
 typedef int32_t (*M7WriteV1)(void *destination, const uint8_t *bytes,
                              size_t count);
 

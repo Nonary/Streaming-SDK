@@ -45,6 +45,9 @@ fn profile_dir(os: Platform, get: GetPath<'_>) -> Result<PathBuf> {
     Ok(base.join(crate::application().id))
 }
 pub(crate) fn pairing_root() -> Result<PathBuf> {
+    if let Some(base) = crate::application::paths().private_data.as_deref() {
+        return private_profile(base, crate::application().id);
+    }
     profile_dir(Platform::current(), &var)
 }
 
@@ -100,17 +103,123 @@ fn protected_directory(m: &fs::Metadata) -> Result<bool> {
     Ok(true)
 }
 
+enum Root {
+    PrivateData,
+    BundledPlugins,
+}
+
+// Resolve ancestors once, reject links at each caller-provided boundary and
+// recheck before use. Do not change the application's own directory modes.
+fn check_directory(path: &Path, root: Root) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if protected_directory(&metadata)? {
+        return Ok(());
+    }
+    // Context.getFilesDir() can be 0771 with Android's app-specific group.
+    // Only the app's own files root gets this exception. The SDK creates its
+    // own 0700 profile under it and never uses this rule for native code.
+    #[cfg(target_os = "android")]
+    if matches!(root, Root::PrivateData)
+        && metadata.mode() & 0o777 == 0o771
+        && metadata.uid() == rustix::process::geteuid().as_raw()
+        && metadata.gid() == rustix::process::getegid().as_raw()
+        && metadata.uid() == metadata.gid()
+    {
+        return Ok(());
+    }
+    let name = match root {
+        Root::PrivateData => "private data",
+        Root::BundledPlugins => "bundled plugin",
+    };
+    Err(format!("the {name} directory must be owned by this user or the system and not writable by other users").into())
+}
+
+fn private_profile(base: &Path, id: &str) -> Result<PathBuf> {
+    check_directory(base, Root::PrivateData)?;
+    let profile = base.join(id);
+    match fs::symlink_metadata(&profile) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+        Ok(m) => {
+            if !protected_directory(&m)? {
+                return Err("invalid private profile directory".into());
+            }
+            #[cfg(unix)]
+            if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 {
+                return Err("pairing directory must be private (mode 0700)".into());
+            }
+        }
+    }
+    Ok(profile)
+}
+
+pub(crate) fn prepare_paths(paths: &mut crate::ApplicationPaths, id: &str) -> Result<()> {
+    for (path, root) in [
+        (&mut paths.private_data, Root::PrivateData),
+        (&mut paths.bundled_plugins, Root::BundledPlugins),
+    ] {
+        let Some(path) = path else { continue };
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(
+                "application directories require absolute paths without parent traversal".into(),
+            );
+        }
+        // Remove a trailing separator before checking the final component.
+        *path = path.components().collect();
+        check_directory(path, root)?;
+        *path = path.canonicalize()?;
+    }
+    if let Some(base) = &paths.private_data {
+        let profile = private_profile(base, id)?;
+        if paths
+            .bundled_plugins
+            .as_ref()
+            .is_some_and(|p| p.starts_with(&profile))
+        {
+            return Err("bundled plugins must be outside the private profile".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn bundled_plugins() -> Result<Option<PathBuf>> {
+    let Some(dir) = crate::application::paths().bundled_plugins.as_ref() else {
+        return Ok(None);
+    };
+    check_directory(dir, Root::BundledPlugins)?;
+    Ok(Some(dir.clone()))
+}
+
+// An Android activity runs in an OS launcher. Its executable directory is
+// neither the application bundle nor a source of portable storage markers.
+pub(crate) fn system_launcher(exe: &Path) -> bool {
+    cfg!(target_os = "android") && android_launcher(exe)
+}
+
+fn android_launcher(exe: &Path) -> bool {
+    exe.starts_with("/system")
+        || exe.starts_with("/apex")
+        || exe
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"app_process"))
+}
+
 fn resolve(exe: &Path, os: Platform, get: GetPath<'_>, create: bool) -> Result<Option<PathBuf>> {
     // Use the actual executable, not cwd (nor argv[0], launcher path, or a path in metadata).
     let exe = exe.canonicalize()?;
     let package = exe.parent().ok_or("backend directory unavailable")?;
-    let portable = match fs::symlink_metadata(package.join("portable.dat")) {
-        Ok(m) if m.is_file() && plain(&m) => true,
-        Ok(_) => return Err("portable.dat must be an ordinary marker file".into()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e.into()),
-    };
-    let (mut path, components) = if portable {
+    let portable = !system_launcher(&exe)
+        && match fs::symlink_metadata(package.join("portable.dat")) {
+            Ok(m) if m.is_file() && plain(&m) => true,
+            Ok(_) => return Err("portable.dat must be an ordinary marker file".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+    let (path, components) = if portable {
         (package.to_owned(), ["data", "plugins"])
     } else {
         (user_data(os, get)?, [crate::application().id, "plugins"])
@@ -118,14 +227,28 @@ fn resolve(exe: &Path, os: Platform, get: GetPath<'_>, create: bool) -> Result<O
     if create && !portable {
         create_directory(&path, true)?;
     }
-    // The absolute base comes from the OS/user (who may intentionally redirect ~/ or XDG data).
-    // From *that boundary onward*, only our fixed names are accepted. Check each with lstat,
-    // including existing parents on reads; recursive mkdir here would silently follow links.
-    let mut protected = match fs::metadata(&path) {
+    // The OS/user may intentionally redirect ~/ or XDG data.
+    let protected = match fs::metadata(&path) {
         Ok(m) => protected_directory(&m)?,
         Err(e) if !create && e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    resolve_components(path, protected, components, create)
+}
+
+fn explicit_plugins(base: &Path, id: &str, create: bool) -> Result<Option<PathBuf>> {
+    private_profile(base, id)?;
+    resolve_components(base.to_owned(), true, [id, "plugins"], create)
+}
+
+fn resolve_components(
+    mut path: PathBuf,
+    mut protected: bool,
+    components: [&str; 2],
+    create: bool,
+) -> Result<Option<PathBuf>> {
+    // From the validated boundary onward, only fixed names are accepted.
+    // Check each with lstat even on reads. Recursive mkdir would follow links.
     const UNSAFE_DIR: &str = "plugin storage requires a directory owned by this user or the system and not writable by other users";
     for name in components {
         path.push(name);
@@ -153,14 +276,20 @@ fn resolve(exe: &Path, os: Platform, get: GetPath<'_>, create: bool) -> Result<O
     Ok(Some(path))
 }
 
+fn managed_plugins(create: bool) -> Result<Option<PathBuf>> {
+    if let Some(base) = &crate::application::paths().private_data {
+        return explicit_plugins(base, crate::application().id, create);
+    }
+    resolve(&env::current_exe()?, Platform::current(), &var, create)
+}
+
 /// Validate a snapshot location without writing anything to disk. None is a stock installation.
 pub fn existing_plugin_root() -> Result<Option<PathBuf>> {
-    resolve(&env::current_exe()?, Platform::current(), &var, false)
+    managed_plugins(false)
 }
 /// Validate and create the location for a transaction. Never fall back silently if it fails.
 pub fn ensure_plugin_root() -> Result<PathBuf> {
-    resolve(&env::current_exe()?, Platform::current(), &var, true)?
-        .ok_or_else(|| "plugin storage unavailable".into())
+    managed_plugins(true)?.ok_or_else(|| "plugin storage unavailable".into())
 }
 
 #[cfg(test)]
@@ -172,6 +301,103 @@ mod tests {
         create_directory(dir, false).unwrap();
         fs::write(&exe, []).unwrap();
         exe
+    }
+
+    #[test]
+    fn android_system_binary_is_not_the_app_package() {
+        for file in [
+            "/system/bin/app_process64",
+            "/apex/com.android.runtime/bin/launcher",
+            "/other/bin/app_process32",
+        ] {
+            assert!(android_launcher(Path::new(file)));
+        }
+        assert!(!android_launcher(Path::new(
+            "/data/local/tmp/client/standalone-client"
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn android_files_group_is_allowed_only_for_its_own_private_base() {
+        use std::os::unix::fs::PermissionsExt;
+        let sandbox = tempfile::tempdir().unwrap();
+        let base = sandbox.path().join("files");
+        create_directory(&base, false).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o771)).unwrap();
+        assert!(check_directory(&base, Root::BundledPlugins).is_err());
+        let managed = explicit_plugins(&base, "viewer", true);
+        let owner = fs::metadata(&base).unwrap();
+        if cfg!(target_os = "android")
+            && owner.uid() == owner.gid()
+            && owner.gid() == rustix::process::getegid().as_raw()
+        {
+            let managed = managed.unwrap().unwrap();
+            for dir in [&managed, managed.parent().unwrap()] {
+                assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o700);
+            }
+        } else {
+            assert!(managed.is_err());
+            assert!(!base.join("viewer").exists());
+        }
+        assert_eq!(fs::metadata(&base).unwrap().mode() & 0o777, 0o771);
+    }
+
+    #[test]
+    fn custom_bases_keep_native_code_separate_without_creating_state_on_reads() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let base = sandbox.path().join("private");
+        let bundle = sandbox.path().join("bundled");
+        for dir in [&base, &bundle] {
+            create_directory(dir, false).unwrap();
+        }
+        let mut paths = crate::ApplicationPaths {
+            private_data: Some(base.clone()),
+            bundled_plugins: Some(bundle),
+        };
+        let id = "org.example.viewer";
+        prepare_paths(&mut paths, id).unwrap();
+        assert_eq!(private_profile(&base, id).unwrap(), base.join(id));
+        assert!(explicit_plugins(&base, id, false).unwrap().is_none());
+        assert!(!base.join(id).exists());
+        let managed = explicit_plugins(&base, id, true).unwrap().unwrap();
+        assert_eq!(managed, base.join(id).join("plugins"));
+        #[cfg(unix)]
+        for dir in [&managed, managed.parent().unwrap()] {
+            assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o700);
+        }
+        paths.bundled_plugins = Some(managed);
+        assert!(prepare_paths(&mut paths, id).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_storage_rejects_links_and_unsafe_permissions_without_changing_them() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let sandbox = tempfile::tempdir().unwrap();
+        let base = sandbox.path().join("base");
+        let link = sandbox.path().join("link");
+        create_directory(&base, false).unwrap();
+        symlink(&base, &link).unwrap();
+        let mut paths = crate::ApplicationPaths {
+            private_data: Some(base.clone()),
+            bundled_plugins: Some(link.join("")),
+        };
+        assert!(prepare_paths(&mut paths, "test").is_err());
+        paths.bundled_plugins = None;
+        paths.private_data = Some(link);
+        assert!(prepare_paths(&mut paths, "test").is_err());
+        let profile = base.join("test");
+        symlink(sandbox.path(), &profile).unwrap();
+        assert!(private_profile(&base, "test").is_err());
+        fs::remove_file(&profile).unwrap();
+        create_directory(&profile, false).unwrap();
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_profile(&base, "test").is_err());
+        assert_eq!(fs::metadata(&profile).unwrap().mode() & 0o777, 0o755);
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(check_directory(&base, Root::PrivateData).is_err());
+        assert_eq!(fs::metadata(&base).unwrap().mode() & 0o777, 0o775);
     }
 
     #[test]

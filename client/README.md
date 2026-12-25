@@ -1,8 +1,8 @@
-# Tsuki client SDK
+# Streaming client SDK
 
 To build your own viewer, start with the [streaming client runtime](../runtime/README.md). This directory contains the plugin interfaces and [drawing examples](examples/draw/README.md).
 
-The [native headers](include) describe the versioned C interfaces for trusted providers. Keep the ABI version, structure sizes, lifetime rules and operation IDs in the headers. Tsuki loads native providers with the privileges of the viewer.
+The [native headers](include) describe the versioned C interfaces for trusted providers. Keep the ABI version, structure sizes, lifetime rules and operation IDs in the headers. The runtime loads native providers with the privileges of the viewer.
 
 ## Build a filter
 
@@ -15,10 +15,14 @@ cc -std=c11 -shared -fPIC -O2 -Iclient/include client/examples/levels.c \
 cp client/examples/video-filter.json package/core-plugins/
 ```
 
-Place a matching Tsuki backend in `package/` and run `package/moonlight-7 plugins check-media`. See [package selection and lifecycle](https://github.com/Nonary/Tsuki/blob/main/docs/core-plugins.md), [draw examples](examples/draw), [pacing](examples/pacing) and [stream providers](https://github.com/Nonary/Tsuki/blob/main/docs/stream-providers.md). The optional receiver functions in `stream_compat.h` are implemented by Tsuki's stream-compat library.
+Copy the [standalone player](../examples/client) to `package/` and run `package/standalone-client plugins check-media`. See [package selection and lifecycle](https://github.com/Nonary/Tsuki/blob/main/docs/core-plugins.md), [draw examples](examples/draw), [pacing](examples/pacing) and [stream providers](../runtime/stream-providers.md). The optional receiver functions in `stream_compat.h` are implemented by the [stream-compat library](../runtime/streaming).
+
+## Protocol and plugin settings
+
+An application can ship a [client-protocol binding](examples/providers/client-protocol.json) and [declarations](examples/providers/core.client-protocol.example.json). Use the [standalone Python settings client](examples/providers/settings.py) with the SDK companion to read settings or submit an edit with its current revision. Both examples use the same backend as the Rust player.
 
 ## Rust and QML
 
 The [tsuki-sdk crate](Cargo.toml) exposes `PresentHook`, `Submission`, `with_present_hook` and the [presentation timing types](src/timing_feed.rs). Add a path dependency on `sdk/client` from a consumer with the SDK submodule at `sdk`.
 
-Import `Moonlight.Ui 1.0 as Ui` in Qt Quick. Set the QML import path to `client/qml` for source previews. Tsuki embeds [elements.qrc](qml/elements.qrc) in the launcher, so packaged scenes can use the same controls. See the [gallery](https://github.com/Nonary/Tsuki/tree/main/examples/providers/gallery).
+See the [Qt client adapters](qt/README.md) for discovery, libraries and backend processes. Import `Moonlight.Ui 1.0 as Ui` in Qt Quick. Set the QML import path to `client/qml` for source previews. Tsuki embeds [elements.qrc](qml/elements.qrc) in the launcher, so packaged scenes can use the same controls. See the [gallery](https://github.com/Nonary/Tsuki/tree/main/examples/providers/gallery).

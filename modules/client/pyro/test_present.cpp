@@ -232,7 +232,21 @@ static void metadataTest() {
              800,
              350,
              470};
+  const VkSurfaceFormatKHR sdr{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+  const VkSurfaceFormatKHR pq{VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT};
   m7_display_hdr(&d, &host);
+  d.selectSurface({pq, sdr}, true);
+  require(!d.hdr && d.format.format == sdr.format, "SDR output forced to HDR");
+  d.hdr = true;
+  d.selectSurface({sdr, pq}, false);
+  require(!d.hdr && d.format.format == sdr.format, "HDR without color space extension");
+  d.hdr = true;
+  d.selectSurface({sdr}, true);
+  d.updateMetadata();
+  require(!d.hdr && d.format.format == sdr.format && !updates, "HDR metadata on SDR fallback");
+  d.hdr = true;
+  d.selectSurface({sdr, pq}, true);
+  require(d.hdr && d.format.format == pq.format, "native HDR output not preferred");
   d.updateMetadata();
   d.updateMetadata();
   require(updates == 1 && sent.displayPrimaryRed.x == .708f &&
@@ -1186,6 +1200,43 @@ static void planarTest() {
   std::puts("Planar provider upload passed at both depths and chroma modes");
 }
 
+// Exercise both slots and live range/transfer changes on one SDR display.
+// The headless target stores RGB10 so we can compare before RGB8 quantization.
+static void toneTest() {
+  ToneMap tone;
+  tone_init(&tone);
+  constexpr int w = 256, n = w * w;
+  std::unique_ptr<M7Display> d(m7_display_open_input(
+      nullptr, 0x80000, w, w, 0, 1, 0, 0, nullptr, 0, 0, M7_INPUT_DECODER));
+  require(bool(d), SDL_GetError());
+  std::vector<uint16_t> planes(3 * n);
+  auto render = [&](int flags, int y, int u, int v, uint32_t want) {
+    std::fill_n(planes.data(), n, y);
+    std::fill_n(planes.data() + n, n, u);
+    std::fill_n(planes.data() + 2*n, n, v);
+    const uint32_t blue = 0xff0000ff;
+    if (m7_display_upload(d.get(), reinterpret_cast<const uint8_t *>(planes.data()),
+                          planes.size() * sizeof(uint16_t)) != 1 ||
+        m7_display_draw(d.get(), flags, 0, &blue, 1, 1, 1, 0, nullptr, -1) ||
+        m7_display_present(d.get()))
+      throw SDL_GetError();
+    VK(vkDeviceWaitIdle(d->device));
+    const auto rgb = readback(*d);
+    require((rgb[8*w+8] & 0x3fffffff) == 1023u << 20, "tone mapping changed SDR HUD");
+    for (int shift : {0, 10, 20})
+      require(std::abs(int((rgb[n/2] >> shift) & 1023) -
+                       int((want >> shift) & 1023)) <= 1, "PQ to SDR pixel mismatch");
+  };
+  constexpr uint32_t gray = 1 + (1 << 10) + (1 << 20);
+  render(1, 64, 512, 512, 0);
+  render(1, 940, 512, 512, tone_pixel(&tone, 1023 * gray));
+  render(3, 594, 512, 512, tone_pixel(&tone, 594 * gray));
+  // BT.2020 full-range (Y, Cb, Cr) = (500, -50, 40).
+  render(3, 500, 462, 552, tone_pixel(&tone, 559 | (485 << 10) | (406 << 20)));
+  render(2, 594, 512, 512, 594 * gray);
+  std::puts("Vulkan PQ to SDR, transfer switch and HUD passed");
+}
+
 // Simulate a plugin recording transfer commands on the presenter's device.
 // Both source and target keep GENERAL layout throughout the callback.
 static void pluginCopy(const M7DrawFrameV1 *frame, const M7ImageV1 &image) {
@@ -1369,6 +1420,7 @@ int main(int argc, char **argv) try {
   }
   if (argc == 2 && !std::strcmp(argv[1], "planar")) {
     planarTest();
+    toneTest();
     return 0;
   }
   if (argc == 3 && !std::strcmp(argv[1], "swaps")) {
