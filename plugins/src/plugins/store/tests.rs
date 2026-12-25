@@ -399,6 +399,19 @@ fn authenticated_artifact_and_signed_catalog_must_agree_on_identity_and_contract
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_descriptor_inherited_by_a_child_does_not_keep_the_writer_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = writer(dir.path()).unwrap();
+    // A helper starting on another thread inherits the file description until exec.
+    let inherited = lock.0.try_clone().unwrap();
+    assert_problem(writer(dir.path()), Problem::Busy);
+    drop(lock);
+    let _next = writer(dir.path()).unwrap();
+    drop(inherited);
+}
+
 #[test]
 fn writer_contention_does_not_block_snapshot_or_publish_partial_work() {
     let dir = tempfile::tempdir().unwrap();

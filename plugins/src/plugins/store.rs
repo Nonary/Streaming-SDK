@@ -598,13 +598,23 @@ pub fn change<T>(manager: &Manager, f: impl FnOnce(&mut State) -> Result<T>) -> 
     )
 }
 
-fn writer(root: &Path) -> Result<File> {
+struct Writer(File);
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Closing the file alone can leave the lock held until a concurrently
+        // launched helper execs and closes its copy of the descriptor.
+        let _ = self.0.unlock();
+    }
+}
+
+fn writer(root: &Path) -> Result<Writer> {
     let lock = open_regular(&root.join(LOCK_FILE), true)?.ok_or(Problem::Storage)?;
     lock.try_lock().map_err(|e| match e {
         std::fs::TryLockError::WouldBlock => Problem::Busy,
         _ => Problem::Storage,
     })?;
-    Ok(lock)
+    Ok(Writer(lock))
 }
 
 fn change_at<T>(root: &Path, version: &str, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
