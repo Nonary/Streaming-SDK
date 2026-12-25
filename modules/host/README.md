@@ -9,7 +9,7 @@ providers to register, which services to grant and how to recover from failure.
 | [Apollo](apollo-compat), [remote sessions](remote-sessions), [layer tests](layers) | Linked | Linked | Linked | Linked |
 | [FFmpeg encoder](encode) | NVENC, VA-API, Vulkan | Quick Sync, AMD, Media Foundation | VideoToolbox | MediaCodec |
 | [PyroWave](encode-pyrowave) and [TrueHDR](encode-truehdr) | Native providers | Native providers, Auto HDR | App provider | App provider |
-| [Display management](display-engine) and [capture](virtual-screen) | Virtual Screen and DRM | Display management, app capture | App provider | [App projection and SDK frame import](../../host/android.md) |
+| [Display management](display-engine) and [capture](virtual-screen) | Virtual Screen and DRM | Display management, app capture | [ScreenCaptureKit](#macos-desktop-capture) or app capture | [App projection and SDK frame import](../../host/android.md) |
 | [Desktop audio](audio) | Pulse monitor | WASAPI loopback | App provider | App provider |
 | [Input packets](input-devices) | Decode and uinput | Decode and SendInput | Decode, app delivery | Decode, app delivery |
 | [Clipboard text](desktop-clipboard) | Wayland, X11 or Plasma | Native x64 | pbcopy and pbpaste | App provider |
@@ -59,3 +59,32 @@ and produces 8-bit 4:2:0 H.264, HEVC or AV1 when available. It uses NV12
 input buffers and requests constant bitrate with a one-second keyframe
 interval. Immediate refresh requests return `ControlResult::Reopen` with
 an explanation. The host can reopen or wait for a periodic keyframe.
+
+## macOS desktop capture
+
+Enable the `capture` feature of `vibeshine-display-engine`. Build with Apple
+SDK headers for ScreenCaptureKit. Its runtime requirements are macOS 12.3
+or later and the app’s Screen Recording grant. `has_screen_capture_access()`
+checks the existing grant without prompting. The app controls consent.
+
+1. Pin `macos::CaptureOutput::select(Some(display_id))` or select the main
+   display with `None`. An unavailable explicit ID fails without switching
+   displays.
+2. On the capture worker, call `MacCapture::open_pinned(&output, width,
+   height, fps, context)`. Use even dimensions from 2 to 8192 and a positive
+   frame rate. `MacCapture::input()` returns the VideoToolbox input format.
+3. Poll the normal `CaptureProvider` interface. The newest unread frame is
+   a retained NV12 Core Video buffer with BT.709 limited range. An unchanged
+   desktop may return `None`. Release the source on its worker. Outstanding
+   encoder leases keep their images alive independently.
+
+To [wrap or replace](../../host-plugins/README.md#wrap-or-replace-a-call)
+an existing source, call `open_capture_for` with the pinned request and open
+the built-in or application provider inside the owner closure. Permission
+checks for that provider belong inside the closure too. An alternate source
+can run without ever starting ScreenCaptureKit.
+
+For macOS tests, the optional `test-capture` feature supplies
+`MacCapture::test_pattern`. It sends one generated NV12 IOSurface through
+the same sample receiver without reading the screen. Keep that feature in
+development dependencies.

@@ -1,5 +1,22 @@
 fn main() {
     println!("cargo:rerun-if-changed=native");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var_os("CARGO_FEATURE_CAPTURE").is_some()
+    {
+        let mut objc = cc::Build::new();
+        objc.flag("-fobjc-arc").flag("-fblocks");
+        objc.clone()
+            .file("native/macos/capture.m")
+            .compile("vibeshine_screen_capture");
+        // Only unit tests and the test-capture feature link the offscreen fixture.
+        objc.cargo_metadata(false)
+            .file("native/macos/samples.m")
+            .compile("vibeshine_capture_samples");
+        for framework in ["Foundation", "CoreGraphics", "CoreMedia", "CoreVideo"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+        println!("cargo:rustc-link-lib=objc");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
         return;
     }

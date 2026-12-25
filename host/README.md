@@ -33,14 +33,14 @@ Supply frames through `stream::CaptureProvider`. To inspect them, implement
 Windows, macOS and Android pass an `EncoderFrame` with CPU pixels or a
 supported native surface.
 
-- On macOS, use `NativeResource::from_cv_pixel_buffer` with a ready, retained
-  Core Video pixel buffer. Keep its owner alive through the last asynchronous
-  read. The macOS suite exercises this path with a real pixel buffer.
+- On macOS, use the [ScreenCaptureKit provider](../modules/host/README.md#macos-desktop-capture)
+  or wrap a ready, retained Core Video buffer with `NativeResource::from_cv_pixel_buffer`.
+  Keep its owner alive through the last asynchronous read.
 - On Windows, follow the shared D3D11 resource's synchronization requirements.
 - On Android, use the [ImageReader adapter](android.md) to import an
   app-supplied RGBA plane. The app owns capture consent and session lifetime.
 
-The host supplies device access and the capture backend. The signed Linux
+The host controls device access and chooses the capture backend. The signed Linux
 worker's private channels and DMA-BUF transport require a Linux host.
 
 ## Choose an extension point

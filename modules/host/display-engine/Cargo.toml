@@ -6,6 +6,7 @@ publish = false
 
 [features]
 capture = ["dep:vibeshine-virtual-screen"]
+test-capture = ["capture"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
