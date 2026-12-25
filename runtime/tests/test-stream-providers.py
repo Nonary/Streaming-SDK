@@ -75,7 +75,7 @@ class Peer(socketserver.StreamRequestHandler):
         elif op == "authorize":
             request = json.loads(data)
             ok = (self.server.paired and request["address"] == ADDRESS and
-                  request["host"] == NAME and request["app"] == APP)
+                  request["host"] == (None if self.server.embedded else NAME) and request["app"] == APP)
             self.server.offer = data
             self.send(b"+" + TICKET if ok else b"-")
         else:
@@ -86,8 +86,12 @@ class Peer(socketserver.StreamRequestHandler):
     def session(self):
         mode = self.server.mode
         request = json.loads(self.server.offer)
-        assert request["bitrate_kbps"] == 7000000000 and request["channels"] == 300
-        assert request["invocation"] == {"room": 17}
+        if self.server.embedded:
+            assert request["mode"] == {"width": 1280, "height": 720, "fps": 60}
+            assert request["channels"] == 2 and request["invocation"] is None
+        else:
+            assert request["bitrate_kbps"] == 7000000000 and request["channels"] == 300
+            assert request["invocation"] == {"room": 17}
         assert request["viewer"]["max_video_bytes"] >= len(KEY)
         if mode == "bad":
             self.send(b'{"video":{"width":0,"height":720,"fps":60,"profile":"h264"}}')
@@ -140,8 +144,8 @@ class Peer(socketserver.StreamRequestHandler):
                 self.send(b"Q")
 
 
-def test(root, peer, backend):
-    exe = root / "moonlight-7"
+def test(root, peer, backend, standalone):
+    exe = root / backend.name
     shutil.copy2(backend, exe)
     (root / "portable.dat").touch()
     plugins = root / "core-plugins"
@@ -236,6 +240,18 @@ def test(root, peer, backend):
             assert [e["down"] for e in peer.events if e["kind"] == "key" and e["code"] == 65] == [True, False], peer.events
             assert any(e["kind"] == "refresh" for e in peer.events) and peer.rejected_delta
             assert any(e["kind"] == "pad" and not e["active"] for e in peer.events)
+    if standalone:
+        # Exercise the consuming application's Client::stream call directly.
+        peer.embedded = True
+        peer.done.clear()
+        audio.write_bytes(b"")
+        payload.write_bytes(b"")
+        out = run("watch", ADDRESS, APP)
+        assert peer.done.wait(2), peer.errors
+        assert "video totals: access units 2, decoded 2, submitted 2" in out, out
+        assert audio.read_bytes() == AUDIO and payload.read_bytes() == OTHER
+        peer.embedded = False
+        print("Standalone embedded Client::stream submitted both pictures and received audio and data.")
     # Exercise the real launcher bridge too when its Unix test binary is available.
     if bridge := os.environ.get("M7_TEST_STREAM_BRIDGE"):
         peer.paired = False
@@ -263,16 +279,17 @@ def test(root, peer, backend):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backend", type=Path, nargs="?", default=ROOT / "examples/client/target/debug/standalone-client")
-    backend = parser.parse_args().backend.resolve(strict=True)
+    parser.add_argument("backend", type=Path, nargs="?")
+    selected = parser.parse_args().backend
+    backend = (selected or ROOT / "examples/client/target/debug/standalone-client").resolve(strict=True)
     with tempfile.TemporaryDirectory() as temp, socketserver.TCPServer(("127.0.0.1", 0), Peer) as peer:
-        peer.paired = peer.rejected_delta = False
+        peer.embedded = peer.paired = peer.rejected_delta = False
         peer.events, peer.ops, peer.errors = [], [], []
         peer.done, peer.ready = threading.Event(), threading.Event()
         worker = threading.Thread(target=peer.serve_forever, daemon=True)
         worker.start()
         try:
-            test(Path(temp), peer, backend)
+            test(Path(temp), peer, backend, selected is None)
         finally:
             peer.shutdown()
             worker.join()
