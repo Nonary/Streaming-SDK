@@ -1,6 +1,6 @@
 # Amaterasu host SDK
 
-Embedding plugins in your own host? Start with the [host manager](../host-plugins/README.md) and the [standalone streaming example](../examples/host-plugins/README.md). Use the interfaces here to implement a provider or worker.
+Embedding plugins in your own host? Start with the [host manager](../host-plugins/README.md) for [wrapping an existing operation](../host-plugins/README.md#wrap-or-replace-a-call) and the [standalone streaming example](../examples/host-plugins/README.md). Use the interfaces here to implement a provider or worker.
 
 Rust interfaces for Amaterasu plugins. The host grants network operations to trusted in-process plugins and routes versioned service calls between trusted built-ins and isolated workers.
 

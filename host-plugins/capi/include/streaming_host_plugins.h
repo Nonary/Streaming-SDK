@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -37,6 +38,70 @@ char *streaming_host_plugins_save(const StreamingHostPlugins *manager, const cha
                                   uint64_t revision, const char *values_json);
 char *streaming_host_plugins_set_enabled(const StreamingHostPlugins *manager, const char *id,
                                          uint64_t revision, int32_t enabled);
+
+// Optional operation support for a host's existing frame/packet loop. Only
+// register trusted linked code. No transport, player or SDK item type required.
+typedef struct StreamingHostOperation StreamingHostOperation;
+typedef struct StreamingHostStream StreamingHostStream;
+
+// All callbacks run synchronously on the thread that opens this stream.
+// Never throw or longjmp through the SDK. Borrow the item only until return.
+// 0 delivers (or proceeds), 1 means idle, negative means failure. The host
+// chooses how to recover. Do not retry a partial item on another provider.
+typedef int32_t (*StreamingHostCall)(void *context, void *item);
+typedef void *(*StreamingHostOpen)(const char *snapshot_json, const void *session);
+typedef void (*StreamingHostClose)(void *context);
+
+typedef struct StreamingHostPluginV1 {
+    const char *id;
+    const char *title;
+    const char *fields_json; // optional array of settings Fields, not a Schema
+    // Supply both callbacks or neither. Open gets a borrowed settings snapshot
+    // and optional session data. Return private state or NULL on failure. Close releases
+    // each successful open exactly once. Stateless callbacks receive NULL.
+    StreamingHostOpen open;
+    StreamingHostClose close;
+    // Choose before and/or after for a decorator, or only replace for a
+    // terminal. An idle before skips the inner call. Otherwise the SDK
+    // forwards once on success. After runs only for a delivered item and may
+    // return idle to withhold it. An error is propagated without replay.
+    StreamingHostCall before;
+    StreamingHostCall after;
+    StreamingHostCall replace;
+} StreamingHostPluginV1;
+
+// Register once per manager. Supply count descriptors (NULL for zero).
+// Descriptors are borrowed during registration. Keep callback code loaded
+// through destruction of the definition and all streams. The operation's
+// "provider" setting selects the application (operation id) or one replacement
+// id. Each decorator has an "enabled" switch, initially false. The first
+// listed decorator is outermost. Use the existing manager edit functions.
+// Both register and open return NULL on failure.
+StreamingHostOperation *streaming_host_plugins_operation_register(
+    const StreamingHostPlugins *manager, const char *id, const char *title,
+    const StreamingHostPluginV1 *plugins, size_t count);
+void streaming_host_plugins_operation_destroy(StreamingHostOperation *operation);
+
+// Open once per stream, passing the application's existing callback and
+// borrowed context. Keep both valid through close. Edits affect future opens.
+// The separate session value (NULL if unused) is shared with selected plugin
+// factories only during open. Copy any needed values before returning.
+// A failed replacement fails open. A failed optional decorator is skipped.
+// The stream can outlive the manager and definition. Keep it on the opening
+// thread and do not reenter it from a callback.
+StreamingHostStream *streaming_host_plugins_operation_open(
+    const StreamingHostOperation *operation, StreamingHostCall owner, void *context,
+    const void *session);
+// Returns 0 for delivery, 1 for idle, or a negative callback code (-1 for
+// SDK errors). Discard a failed item. A failing decorator retires for later
+// items. A normal provider error leaves the stream available for the next item.
+int32_t streaming_host_plugins_operation_call(StreamingHostStream *stream, void *item);
+// Owned JSON or NULL. Includes provider, selector revision, active decorators
+// (id, revision), skipped decorator ids at open, and closed.
+char *streaming_host_plugins_operation_status(const StreamingHostStream *stream);
+// Close an idle stream exactly once or pass NULL. Returns 0 on success or
+// -1 for wrong thread or reentry, leaving the stream owned by the caller.
+int32_t streaming_host_plugins_operation_close(StreamingHostStream *stream);
 
 // Open one local update queue per host with an operator-owned inventory JSON
 // file, e.g. {"bundles":{"my-host":"bundle.json"}}. No HTTP transport is used.

@@ -61,6 +61,26 @@ impl Decision {
         }
     }
 
+    /// Reconcile a wrapper's decision with the call it forwarded. A transparent
+    /// wrapper inherits the outcome. A changed result or recovery needs its own
+    /// explanation. A bare success cannot erase a failed or missing decision.
+    /// Returns true if the wrapper inherited the downstream disposition.
+    pub fn forward(&mut self, downstream: Self, same_result: bool) -> bool {
+        match self.disposition() {
+            Disposition::Pending if same_result => {
+                *self = downstream;
+                return true;
+            }
+            Disposition::Fulfilled
+                if !same_result || downstream.disposition() != Disposition::Fulfilled =>
+            {
+                *self = Self::default();
+            }
+            _ => {}
+        }
+        false
+    }
+
     pub fn explanation(&self) -> Option<&Warning> {
         self.explanation.as_deref()
     }

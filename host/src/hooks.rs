@@ -50,7 +50,7 @@ impl<'a, I, O> Next<'a, I, O> {
     }
 }
 
-use crate::outcome::{Decision, Disposition};
+use crate::outcome::Decision;
 
 /// One call on one provider instance. Callbacks may own thread-affine state.
 /// Dispatch moves inputs and outputs without cloning or serializing them.
@@ -230,16 +230,7 @@ impl<H: ?Sized> HookStack<H> {
             let result = handler(input, Next::new(next), decision);
             if let Some(before) = observed {
                 let same = before == observe(&result);
-                match decision.disposition() {
-                    Disposition::Pending if same => *decision = downstream,
-                    Disposition::Fulfilled
-                        if !same || downstream.disposition() != Disposition::Fulfilled =>
-                    {
-                        // A bare success cannot erase a changed or unanswered downstream outcome.
-                        *decision = Decision::default();
-                    }
-                    _ => {}
-                }
+                decision.forward(downstream, same);
             }
             activity.finish(crate::trace::Outcome::Completed);
             result

@@ -14,7 +14,76 @@ streaming-host-plugins = { path = "sdk/host-plugins" }
 
 The [standalone host](../examples/host-plugins/README.md) streams its own
 frames over TCP. The [C header](capi/include/streaming_host_plugins.h) covers
-settings, snapshots and signed local updates for hosts in other languages.
+settings, live callbacks, provider choice and signed local updates.
+
+## Wrap or replace a call
+
+Identify one call the application already makes. Register its request and
+result types, then route that call through the returned operation. The
+[standalone host](../examples/host-plugins/src/main.rs) does this for
+capture. This smaller example keeps an existing bitrate function.
+
+```rust,no_run
+use streaming_host_plugins::{Error, Manager, operation::Next, sdk::outcome::Decision};
+
+fn stream(manager: &Manager, mut choose_rate: impl FnMut(u32) -> u32) -> Result<(), Error> {
+    // Register once during startup. The operation ID names the app's implementation.
+    let mut rate = manager.operation::<u32, u32>("app.rate", "Bitrate");
+    rate.decorate("app.limit", "Rate limit", [], |_, _| {
+        Ok(|request: &mut u32, next: Next<'_, u32, u32>, _: &mut Decision| {
+            let proposed = next.call(request)?;
+            Ok(proposed.min(35_000))
+        })
+    })?;
+    rate.replace("app.economy", "Economy", [], |_, _| {
+        Ok(|request: &mut u32, d: &mut Decision| d.fulfill(Ok(*request / 2)))
+    })?;
+    let rate = rate.register()?;
+
+    // Open once per stream. The callback can borrow the app's live state.
+    let mut policy = rate.bind(|request| Ok(choose_rate(*request)))?;
+    let mut requested_kbps = 40_000;
+    let selected_kbps = policy.call(&mut requested_kbps)?.result;
+    // Use selected_kbps in the existing encoder.
+    Ok(())
+}
+```
+
+With a 40,000 kbps request and an application that accepts that rate,
+enabling `app.limit` gives 35,000. Selecting `app.economy` gives 20,000.
+The decorator now wraps the alternative. Restore `app.rate` to use the
+original code again. The same settings UI can edit the operation's
+`provider` choice and each decorator's `enabled` switch.
+
+- Register once and share the `Operation`. Use `select(revision, id)` and
+  `Manager::set_enabled` with the reviewed page revisions. Edits affect future
+  opens. A removed selection needs a new choice.
+- For expensive resources use `open` with a factory. Only the selected
+  provider opens. `bind` adapts an already available function. The app keeps
+  its buffers, clock, device policy and transport.
+- Use `operation_for::<Request, Reply, Session>`, `decorate_for` and
+  `replace_for` to give factories read-only session data, such as a pinned
+  output. Pass that data to `bind_for` or `open_for`. Copy the parts needed
+  after initialization into each stream's state.
+- Existing SDK providers can use `open_capture` or `open_video` and their
+  `_for` forms. Wrap a replacement with `operation::capture` or
+  `operation::video`. The active stream implements `CaptureProvider` or
+  `VideoProvider` and works with existing hooks and cleanup. The video
+  request is `Option<Frame>` so a provider can take a non-copyable lease.
+- The first registered decorator runs first on entry and last on return.
+  `next.call` consumes the continuation. Forward the result unchanged to
+  inherit its decision. A decorator answering directly must fulfill the
+  request or explain the change. Use `delivered_when(Option::is_some)`
+  for custom operations with idle replies. The typed adapters set it.
+- Check `skipped()` for optional startup failures. Discard the item on error.
+  A failed decorator retires for subsequent calls. A provider panic or
+  invalid outcome closes the stack. The SDK never retries an operation or
+  silently opens the application implementation after a replacement fails.
+  Release with `close` or drop on the opening thread.
+
+Linked plugins run inside the host and must be trusted. For calls between
+processes, Linux hosts can expose an existing service to
+[signed decorators and replacements](owner-interfaces.md).
 
 ## Connect one hook
 
@@ -151,7 +220,7 @@ The package queue manages signed host bundles and Linux workers.
   monitor before sharing the graph and use `Extensions::attach_graph` for
   session hooks. The host supplies its audit sink and authorizes each capability.
 
-Settings, linked stages, session hooks and signed bundle management work
+Settings, linked operations, stages, session hooks and signed bundle management work
 on Linux, Windows, macOS and Android. Android apps supply private writable
 paths. The isolated native worker launcher requires Linux, Python 3,
 Bubblewrap and usable namespaces. Other platforms never silently launch
@@ -165,5 +234,14 @@ from the SDK root. Link `streaming_host_plugins_c` and include
 `streaming_host_plugins.h`. Register linked schemas, read snapshots before
 entering the frame loop and invoke your own plugin code. Release owned JSON
 with `streaming_host_plugins_free`. The C queue supports local repositories.
+For a live operation, register an array of `StreamingHostPluginV1` records
+using `streaming_host_plugins_operation_register`. Supply before and/or
+after callbacks for a decorator or a replace callback for an alternative.
+Open with the existing function, its private context and an optional
+read-only session value shared during setup. The SDK handles forwarding
+and close order. The [C and C++ example](capi/tests/owner_operation.c)
+uses an unchanged encoder and checks idle replies, errors, switching and
+shutdown. Keep callbacks loaded and on the opening thread through close.
+
 See the [C host](capi/tests/standalone_host.c) and [signed update
 test](capi/tests/signed_updates.py).

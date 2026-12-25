@@ -1,6 +1,7 @@
 //! C interface to the host plugin manager. See include/streaming_host_plugins.h.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod operation;
 mod updates;
 
 use manager::{Manager, sdk::settings::Error as SettingsError};
@@ -44,7 +45,7 @@ thread_local! {
     static LAST_ERROR: RefCell<(&'static CStr, CString)> = RefCell::new((c"", CString::default()));
 }
 
-// Successful calls, including both destructors, preserve the last failure.
+// Successful calls, including destructors, preserve the last failure.
 fn call<T>(failure: T, run: impl FnOnce() -> Result<T>) -> T {
     let Failure(code, message) = match catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(value)) => return value,

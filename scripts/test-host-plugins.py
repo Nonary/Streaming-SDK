@@ -47,10 +47,17 @@ def check(root, args):
         capi = root / "host-plugins/capi"
         suffix = "dylib" if sys.platform == "darwin" else "so"
         library = debug / f"libstreaming_host_plugins_c.{suffix}"
-        run(os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
-            "-I", capi / "include", capi / "tests/standalone_host.c", "-L", debug,
-            "-lstreaming_host_plugins_c", f"-Wl,-rpath,{debug}", "-o", root / "c-host")
-        run(root / "c-host", root / "host.db")
+        cc = os.environ.get("CC", "cc")
+        cxx = os.environ.get("CXX", "c++")
+        for name, compiler, flags, source in (
+            ("c-host", cc, ["-std=c11"], "standalone_host.c"),
+            ("c-operation", cc, ["-std=c11"], "owner_operation.c"),
+            ("cpp-operation", cxx, ["-x", "c++", "-std=c++17", "-pthread"], "owner_operation.c"),
+        ):
+            run(compiler, *flags, "-Wall", "-Wextra", "-Werror", "-pedantic",
+                "-I", capi / "include", capi / "tests" / source, "-L", debug,
+                "-lstreaming_host_plugins_c", f"-Wl,-rpath,{debug}", "-o", root / name)
+            run(root / name, root / (name + ".db"))
         run(sys.executable, capi / "tests/signed_updates.py", library)
 
 

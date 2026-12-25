@@ -2,7 +2,7 @@
 use crate::{Database, VerifiedModule, database::SETTINGS_KEY, module::validate_id};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, btree_map::Entry as MapEntry},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 use vibeshine_sdk::{
@@ -15,6 +15,13 @@ use vibeshine_sdk::{
 
 const MAX_BUILTIN_SETTINGS: usize = 64;
 const PUBLISHER_PREFIX: &str = "publisher-";
+
+pub(crate) fn validate_builtin_id(id: &str) -> Result<(), Error> {
+    if validate_id(id).is_err() || id.starts_with(PUBLISHER_PREFIX) {
+        return Err(Error::InvalidSchema);
+    }
+    Ok(())
+}
 
 pub(crate) fn worker_settings_id(publisher: &str, id: &str) -> String {
     format!("{PUBLISHER_PREFIX}{publisher}.{id}")
@@ -84,26 +91,39 @@ impl Manager {
     /// Enable a declaration from a trusted built-in plugin. The plugin receives
     /// a reader for its own scope. A storage failure is reported on read or save.
     pub fn register_builtin(&self, id: &str, schema: Schema) -> Result<Reader, Error> {
-        if validate_id(id).is_err() || id.starts_with(PUBLISHER_PREFIX) {
-            return Err(Error::InvalidSchema);
-        }
-        schema.validate()?;
-        let mut registry = self.builtins.lock().map_err(|_| Error::Unavailable)?;
-        if registry.len() >= MAX_BUILTIN_SETTINGS {
+        self.register_group(vec![(id.to_owned(), schema)])?;
+        let registration = self.registration(id)?;
+        Ok(Reader::new(move || registration.snapshot()))
+    }
+
+    /// Validate the entire set before publishing any page to other handles.
+    pub(crate) fn register_group(&self, pages: Vec<(String, Schema)>) -> Result<(), Error> {
+        if pages.len() > MAX_BUILTIN_SETTINGS {
             return Err(Error::LimitExceeded);
         }
-        let slot = match registry.entry(id.into()) {
-            MapEntry::Occupied(_) => return Err(Error::AlreadyRegistered),
-            MapEntry::Vacant(slot) => slot,
-        };
-        let registration = Registration::new(
-            &self.db,
-            id.into(),
-            format!("settings:builtin:{id}"),
-            Some(Arc::new(schema)),
-        )?;
-        slot.insert(registration.clone());
-        Ok(Reader::new(move || registration.snapshot()))
+        let mut group = BTreeMap::new();
+        for (id, schema) in pages {
+            validate_builtin_id(&id)?;
+            schema.validate()?;
+            let registration = Registration::new(
+                &self.db,
+                id.clone(),
+                format!("settings:builtin:{id}"),
+                Some(Arc::new(schema)),
+            )?;
+            if group.insert(id, registration).is_some() {
+                return Err(Error::AlreadyRegistered);
+            }
+        }
+        let mut registry = self.builtins.lock().map_err(|_| Error::Unavailable)?;
+        if registry.len() + group.len() > MAX_BUILTIN_SETTINGS {
+            return Err(Error::LimitExceeded);
+        }
+        if group.keys().any(|id| registry.contains_key(id)) {
+            return Err(Error::AlreadyRegistered);
+        }
+        registry.append(&mut group);
+        Ok(())
     }
 
     /// Publish a schema for an already verified package from a trusted loader.

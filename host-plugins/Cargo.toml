@@ -49,5 +49,9 @@ getrandom = { version = "0.3", features = ["std"] }
 name = "signed_observer"
 harness = false
 
+[[test]]
+name = "owner_interfaces"
+harness = false
+
 [lints]
 workspace = true
