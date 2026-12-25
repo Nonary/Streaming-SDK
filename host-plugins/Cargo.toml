@@ -1,0 +1,53 @@
+[package]
+name = "streaming-host-plugins"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Host plugin management, scoped settings, signed packages and session hooks"
+
+[workspace]
+members = ["services", "reporting", "capi"]
+resolver = "3"
+
+[workspace.dependencies]
+vibeshine-sdk = { version = "=0.7.0", path = "../host" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibeshine_invariants"))'] }
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+
+[features]
+# Only for the host that provisions the system service and protected store.
+amaterasu-protected-state = []
+
+[dependencies]
+vibeshine = { package = "streaming-host-services", path = "services" }
+vibeshine-sdk = { workspace = true, features = ["worker"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+semver = "1"
+data-encoding = "2"
+ed25519-dalek = { version = "2", features = ["pem"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["event", "fs", "process", "net"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom = { version = "0.3", features = ["std"] }
+
+[dev-dependencies]
+vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
+getrandom = { version = "0.3", features = ["std"] }
+
+[[test]]
+name = "signed_observer"
+harness = false
+
+[lints]
+workspace = true

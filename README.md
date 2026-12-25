@@ -4,12 +4,13 @@ Build a [standalone client](runtime/README.md), a [host](host/README.md) or an e
 
 | Extension | Where to start |
 | --- | --- |
+| Add plugin management to an existing host | [Host plugin manager](host-plugins/README.md) and [host with its own streaming loop](examples/host-plugins) |
 | Add plugin management to an existing client | [Plugin manager](plugins/README.md) and [viewer with its own streaming loop](examples/plugin-only) |
 | Complete client, embedded playback or backend CLI | [Client runtime](runtime/README.md) and [standalone player](examples/client) |
 | Host permissions, paired routes, session hooks, capture or encoding | [Amaterasu host SDK](host/README.md) and [Rust examples](host/examples) |
 | Client rendering, filters, input, sessions, timing or launcher UI | [Client SDK](client/README.md) and [native examples](client/examples) |
 
-The Rust workspaces have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. A host plugin that handles a client request runs on Amaterasu. A viewer plugin runs in the consuming client. Paired extensions should document their wire format and test both ends together.
+The Rust workspaces have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. The host plugin manager can run in Amaterasu or another host with its own streaming loop. A viewer plugin runs in the consuming client. Paired extensions should document their wire format and test both ends together.
 
 ## Platforms
 
@@ -30,6 +31,8 @@ Run each suite from this repository root.
 
 ```sh
 cargo test --manifest-path host/Cargo.toml --workspace --all-features --locked
+cargo test --manifest-path host-plugins/Cargo.toml --workspace --all-features --locked
+python3 scripts/test-host-plugins.py --c --ffmpeg
 cargo test --manifest-path client/Cargo.toml --locked
 cargo test --manifest-path plugins/Cargo.toml --workspace --locked
 cargo test --manifest-path runtime/Cargo.toml --workspace --locked

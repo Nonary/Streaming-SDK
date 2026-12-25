@@ -1,6 +1,6 @@
 //! Author-side conformance tests. Wire the fixture into a real layer factory,
 //! operation and retirement path, then run the same failure matrix on that adapter.
-use super::{CleanupFailure, ProviderContext, ResourceReuse};
+use super::{CleanupFailure, LifecycleState, ProviderContext, ProviderStop, ResourceReuse};
 use crate::logging::{Diagnostic, Logger};
 use std::io;
 use std::sync::{
@@ -101,6 +101,7 @@ const RELEASE: &str = "fixture release failed";
 
 #[derive(Default)]
 struct Observed {
+    owner: Option<ProviderStop>,
     prepared: bool,
     started: bool,
     operated: bool,
@@ -165,6 +166,7 @@ impl Fixture {
         ctx.reserve(self.reuse.clone()).map_err(io::Error::other)?;
         {
             let mut state = self.observed.0.lock().unwrap();
+            state.owner = Some(ctx.local.stop.clone());
             state.prepared = true;
             state.cleanup_hook = cleanup_hook;
         }
@@ -229,6 +231,29 @@ impl Fixture {
             return Err(self.fail(OPERATION));
         }
         Ok(())
+    }
+
+    // A detached worker can finish every cleanup callback before dropping
+    // its backend. Only the scope's final transition confirms that the
+    // backend, its destructors and the resource claims have all retired.
+    fn wait_for_retirement(&self) {
+        let owner = self
+            .observed
+            .0
+            .lock()
+            .unwrap()
+            .owner
+            .clone()
+            .expect("prepared provider");
+        let end = Instant::now() + LIMIT;
+        while owner.state() != LifecycleState::Finished {
+            assert!(
+                Instant::now() < end,
+                "provider did not retire after {:?}",
+                self.fault
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn wait(&self, predicate: impl Fn(&Observed) -> bool) {
@@ -329,26 +354,46 @@ pub fn verify(budget: Duration, mut attempt: impl FnMut(Fixture) -> Result<(), S
         }
         fixture.wait(|s| s.independent_cleanup == 1);
         if !fault.cleanup_fails() && !fault.cleanup_panics() {
-            // A detached owner can return from its last cleanup step just
-            // before it drops the backend and confirms release.
-            let end = Instant::now() + LIMIT;
-            loop {
-                let retry = Fixture::new(Scenario::None, reuse.clone());
-                match attempt(retry.clone()) {
-                    Ok(()) => {
-                        retry.wait(|s| s.operated && s.independent_cleanup == 1);
-                        break;
-                    }
-                    Err(error) if fault.cleanup_stalls() && Instant::now() < end => {
-                        assert!(
-                            !retry.observed.0.lock().unwrap().prepared,
-                            "unexpected retry failure: {error}"
-                        );
-                        std::thread::yield_now();
-                    }
-                    Err(error) => panic!("healthy retry after {fault:?} failed: {error}"),
-                }
-            }
+            fixture.wait_for_retirement();
+            let retry = Fixture::new(Scenario::None, reuse);
+            attempt(retry.clone())
+                .unwrap_or_else(|error| panic!("healthy retry after {fault:?} failed: {error}"));
+            retry.wait(|s| s.operated && s.independent_cleanup == 1);
+            retry.wait_for_retirement();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cleanup_completion_precedes_release_of_a_detached_owner() {
+    use super::ProviderScope;
+    use std::sync::mpsc;
+
+    let resource = ResourceReuse::AfterRelease("test-detached-owner".into());
+    let fixture = Fixture::new(Scenario::None, resource.clone());
+    let mut scope = ProviderScope::new(fixture.logger());
+    fixture.prepare(&scope.context()).unwrap();
+    scope.started();
+    scope.finish();
+    fixture.wait(|s| s.independent_cleanup == 1);
+    assert!(matches!(
+        resource.clone().claim(&fixture.logger()),
+        Err(super::ReuseBlocked::Owned)
+    ));
+    std::thread::scope(|threads| {
+        let (done, finished) = mpsc::channel();
+        let observer = fixture.clone();
+        threads.spawn(move || {
+            observer.wait_for_retirement();
+            done.send(()).unwrap();
+        });
+        assert_eq!(
+            finished.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        drop(scope);
+        finished.recv_timeout(LIMIT).unwrap();
+    });
+    resource.claim(&fixture.logger()).unwrap().confirm_release();
 }

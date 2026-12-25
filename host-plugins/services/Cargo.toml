@@ -1,0 +1,20 @@
+[package]
+name = "streaming-host-services"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Host-side plugin services, network decisions and provider supervision"
+
+# Preserve the names used by the host policy lints and the examples.
+[lib]
+name = "vibeshine"
+
+[dependencies]
+vibeshine-network-reporting = { path = "../reporting" }
+vibeshine-sdk.workspace = true
+
+[dev-dependencies]
+vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
+
+[lints]
+workspace = true

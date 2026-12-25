@@ -1,5 +1,7 @@
 # Amaterasu host SDK
 
+Embedding plugins in your own host? Start with the [host manager](../host-plugins/README.md) and the [standalone streaming example](../examples/host-plugins/README.md). Use the interfaces here to implement a provider or worker.
+
 Rust interfaces for Amaterasu plugins. The host grants network operations to trusted in-process plugins and routes versioned service calls between trusted built-ins and isolated workers.
 
 Vibeshine alone decides whether a failure is critical enough to reject or end a stream. In the plugin lifecycle design, a developer can warn and allow a safe default, or decline the fallback and request failure with a registered reason explaining which requirement it would violate. Vibeshine can still use another provider that meets the requirement.
