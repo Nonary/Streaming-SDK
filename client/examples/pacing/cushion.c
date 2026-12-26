@@ -1,9 +1,6 @@
-// Shows each picture a little later than core.vrr would, for a network that
-// stalls more than it expects. Only one plugin can decide frame timing, so this
-// one works with core.vrr: its binding supports it, and core.vrr needs no
-// change for that. It replaces the two functions that choose the time. The host
-// calls core.vrr directly for the measurements, the graph and all the rest, and
-// still checks the final deadline itself.
+// A timing wrapper for a package where core.vrr explicitly allows stacking.
+// The stock exclusive policy keeps control. The host checks the final deadline.
+#include <string.h>
 #include <stdlib.h>
 #include "pacing_provider.h"
 #include "provider_settings.h"
@@ -22,6 +19,7 @@ static uint64_t cushion_us = 1000;
 EXPORT int32_t m7_support_v1(const char *contract, const M7SupportedV1 *next, uint32_t count) {
   (void)contract;
   const M7SupportedV1 *behind = m7_supported(next, count, 0);
+  if (!behind || strcmp(behind->id, "core.vrr")) return -1;
   vrr = (const M7PacingV1 *)behind->table;
   policy = (Policy *)behind->context;
   return 0;

@@ -1,5 +1,7 @@
 # Amaterasu host SDK
 
+See [plugin dependencies and authority](../plugins.md) for GitHub sources, public APIs, operation claims and release locks.
+
 Rust interfaces for Amaterasu plugins. The host grants network operations to trusted in-process plugins and routes versioned service calls between trusted built-ins and isolated workers.
 
 Vibeshine alone decides whether a failure is critical enough to reject or end a stream. In the plugin lifecycle design, a developer can warn and allow a safe default, or decline the fallback and request failure with a registered reason explaining which requirement it would violate. Vibeshine can still use another provider that meets the requirement.

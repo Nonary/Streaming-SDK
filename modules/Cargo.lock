@@ -900,6 +900,7 @@ name = "vibeshine-sdk"
 version = "0.7.0"
 dependencies = [
  "rustix",
+ "semver",
  "serde",
  "serde_json",
 ]

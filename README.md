@@ -1,5 +1,7 @@
 # Streaming SDK
 
+See [plugin dependencies and authority](plugins.md) for GitHub sources, public APIs, operation claims and release locks.
+
 Build plugins for [Amaterasu](https://github.com/Nonary/Amaterasu) and [Tsuki](https://github.com/Nonary/Tsuki). Each application pins this repository as its `sdk` submodule. Start from the revision used by the application you target.
 
 | Extension | Where to start |

@@ -3,6 +3,7 @@
   "id": "core.video-draw.warm",
   "version": "1.0.0",
   "name": "Warm colours",
-  "claims": ["picture.effect"],
+  "source": "https://github.com/Nonary/Streaming-SDK/blob/main/client/examples/draw/video-draw.warm.json",
+  "claims": {"picture.effect":"stackable"},
   "settings": [{"key": "enabled", "kind": "boolean", "label": "Enable warm colours", "default": true}]
 }

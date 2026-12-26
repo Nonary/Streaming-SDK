@@ -1,5 +1,7 @@
 {"id":"core.vrr","name":"Variable refresh rate (VRR)","version":"1.9.7","contract":"video-pacing/1",
- "settings":[
+ "source": "https://github.com/Nonary/Streaming-SDK/blob/main/modules/client/core-vrr/video-pacing.json",
+  "claims": {"video-pacing":"exclusive"},
+  "settings":[
    {"key":"graph_line_width","kind":"integer","label":"Timing graph line width (px)",
     "min":1,"max":4,"default":2,
     "help":"Changes the plotted lines in the timing overlay. Frame pacing and your per-PC VRR settings stay the same."}

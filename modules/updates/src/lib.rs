@@ -1,5 +1,7 @@
 //! Opt-in, per-module updates. The distribution supplies the allowed module
 //! contracts. Only a local operator can pin a repository and signing key.
+#[path = "../../../github.rs"]
+mod github;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -139,9 +141,28 @@ impl Store {
             .timeout_global(Some(Duration::from_secs(120)))
             .build()
             .into();
-        let mut response = agent
-            .get(format!("{}/{name}", base.trim_end_matches('/')))
-            .call()?;
+        let initial = if github::canonical(base).is_some() {
+            format!("{}/releases/latest/download/{name}", github::repository(base))
+        } else {
+            format!("{}/{name}", base.trim_end_matches('/'))
+        };
+        let mut url = initial.clone();
+        let mut response = agent.get(&url).call()?;
+        for _ in 0..2 {
+            if !response.status().is_redirection() {
+                break;
+            }
+            let next = response
+                .headers()
+                .get("location")
+                .ok_or("missing module release location")?
+                .to_str()?;
+            if !github::release_redirect(&initial, &url, next) {
+                return Err("unexpected module release location".into());
+            }
+            url = next.to_string();
+            response = agent.get(&url).call()?;
+        }
         if response.status() != 200 {
             return Err("unexpected module response".into());
         }

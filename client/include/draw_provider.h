@@ -15,8 +15,8 @@
 //   "picture.effect"  changes the whole picture. Calls effect.
 //   "picture.view"    chooses the part that shows, for a zoom. Calls viewport.
 //   "picture.place"   chooses where it goes, for a split screen. Calls viewport.
-// Two plugins that claim the same part need a user's choice, unless one of them
-// supports the other. See support_provider.h.
+// Two plugins that claim the same part need a user's choice, unless both
+// mark that claim "stackable". See support_provider.h.
 //
 // video-source/1 supplies one more image. A camera, a second computer and a
 // test pattern are all the same thing to a draw plugin.
@@ -109,7 +109,7 @@ typedef int32_t (*M7LayerFn)(void *, const M7DrawFrameV1 *, M7LayerV1 *);
 // your own image as the picture. Clear the context's state after it.
 typedef int32_t (*M7EffectFn)(void *, const M7DrawFrameV1 *);
 
-// An error turns this plugin off for the session and the one it supports takes
+// An error turns this plugin off for the session and the next in the stack takes
 // over. The others never notice. Leave out what you do not use.
 typedef struct {
   M7MediaV1 base;

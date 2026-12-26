@@ -31,3 +31,8 @@ mod worker_frame;
 /// Native consumer's host-provisioned state and plugin-interface capabilities.
 #[cfg(feature = "worker")]
 pub use state::worker::WorkerState as Worker;
+
+/// GitHub dependencies and per-operation ownership.
+#[cfg(feature = "interfaces")]
+#[path = "../../plugins.rs"]
+pub mod plugins;

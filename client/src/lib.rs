@@ -68,3 +68,7 @@ mod tests {
 }
 
 pub mod timing_feed;
+
+/// GitHub dependencies and per-operation ownership.
+#[path = "../../plugins.rs"]
+pub mod plugins;

@@ -1,5 +1,7 @@
 # Tsuki client SDK
 
+See [plugin dependencies and authority](../plugins.md) for GitHub sources, public APIs, operation claims and release locks.
+
 The [native headers](include) describe the versioned C interfaces for trusted providers. Keep the ABI version, structure sizes, lifetime rules and operation IDs in the headers. Tsuki loads native providers with the privileges of the viewer.
 
 ## Build a filter
