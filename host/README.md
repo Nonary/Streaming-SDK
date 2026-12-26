@@ -1,6 +1,6 @@
 # Amaterasu host SDK
 
-Rust interfaces for Amaterasu plugins. The host grants network operations to trusted in-process plugins and routes versioned service calls between trusted built-ins and isolated workers.
+Rust interfaces for Amaterasu plugins. The host grants network operations to trusted in-process plugins and routes versioned service calls between trusted built-ins, isolated workers and explicitly approved native providers.
 
 Vibeshine alone decides whether a failure is critical enough to reject or end a stream. In the plugin lifecycle design, a developer can warn and allow a safe default, or decline the fallback and request failure with a registered reason explaining which requirement it would violate. Vibeshine can still use another provider that meets the requirement.
 
@@ -14,6 +14,7 @@ The current network SDK accepts a purpose for an operation and returns the host'
 | Publish a paired endpoint or change client discovery and launch preferences | [Client protocol](#extend-client-requests) | `interfaces` or `worker` |
 | Observe a launch or recommend a controller or encoder profile | [SessionHooks](#customize-a-moonlight-session) | Base for native code, `worker` to publish |
 | Inspect or transform frames, input, feedback or audio | [StreamHooks](#customize-a-moonlight-session) | Base, trusted native code |
+| Check an external Root provider’s startup approval | [NativeApproval](#publish-a-native-root-provider) | `worker` |
 | Offer a new operation to other plugins | [Method and Router](#share-a-typed-method) | `interfaces` for clients, `worker` for routers |
 | Intercept an existing operation | [Typed layers](#share-a-typed-method) | `worker` |
 | Invite ordered contributions or publish notifications | [Hook and Topic](#compose-plugins) | `interfaces` |
@@ -193,6 +194,20 @@ let can_store = snapshot.as_ref()
 ```
 
 Treat the snapshot as a hint for optional features. It describes the policy revision at activation. The broker enforces access independently. Handle denial or channel closure if an operator revokes access during a run.
+
+### Publish a native Root provider
+
+A third-party Root provider runs in a separate process with the privileged host's OS authority. Its broker operations can be limited and revoked. It can still use the account's full native access outside those channels. An empty operation list therefore grants no broker calls but still requires full trust. Use User or Admin when the host can mediate the requested work.
+
+Build the [native provider example](examples/native_provider.rs) with `cargo build --locked --features worker --example native_provider`. The example returns a fixed stick deadzone through the ordinary `session.prepare.v1` callback so the operator can verify an observable result without opening a device. Ordinary controller plugins can use the [User gamepad plan](#propose-settings-for-an-authorized-stream).
+
+1. Package the executable with the [v2 Root manifest](examples/native_provider.manifest.json) and sign the whole package as `example.native`.
+2. The operator selects `"execution": "root"` on the provider in the [session graph](examples/native_provider.json). A mixed graph on a Linux root host also needs a dedicated non-root `worker_account` for sandboxed workers.
+3. A local administrator reviews and explicitly approves the deployment. Amaterasu requires the matching `--trust-root-plugin` startup pin on an already privileged host. Changing the package or deployment, or revoking and approving again, requires a fresh pin.
+
+To test a layer, sign the same bytes separately as `example.native.layer`. Register that package under the provider's `layers` with `"execution": "root"` and `"operations": ["prepare"]`. The layer forwards the original typed call and result. Review the resulting graph and supply a separate pin for each role. Withdrawing the layer blocks that operation even while the provider is approved.
+
+Read `privileges::NativeApproval::from_env()` once in the provider. Its [startup snapshot](src/privileges/native.rs) reports the verified owner, complete artifact digest, approval revision and broker operations. The sandbox's `EffectiveGrants` type continues to reject Root. Treat missing or malformed native metadata as an initialization failure for a Root-only provider. The environment is for discovery only and cannot prove approval or OS privileges. Keep cleanup bounded and handle revocation even after successful startup.
 
 ## Log a plugin failure
 

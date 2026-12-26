@@ -1,0 +1,7 @@
+{
+  "version": 2,
+  "drivers": [],
+  "privileges": {
+    "level": "root"
+  }
+}

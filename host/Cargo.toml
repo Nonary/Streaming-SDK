@@ -87,3 +87,7 @@ required-features = ["worker"]
 [[example]]
 name = "session_processing"
 required-features = ["worker"]
+
+[[example]]
+name = "native_provider"
+required-features = ["worker"]

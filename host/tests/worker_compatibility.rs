@@ -19,7 +19,7 @@ use vibeshine_sdk::{
         capture_observer::{self, Event, Observation, Source},
         worker,
     },
-    privileges::{EFFECTIVE_GRANTS_ENV, EffectiveGrants},
+    privileges::{EFFECTIVE_GRANTS_ENV, EffectiveGrants, NATIVE_APPROVAL_ENV, NativeApproval},
     settings::{Component, Error, Field, FieldKind, Schema, Snapshot},
     state::{
         StateStore,
@@ -33,7 +33,19 @@ use vibeshine_sdk::{
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
+        Some("native") => {
+            let snapshot = NativeApproval::from_env()?.unwrap();
+            assert_eq!(snapshot.revision(), 7);
+            assert_eq!(EffectiveGrants::from_env()?, None);
+        }
+        Some("invalid-native") => {
+            assert_eq!(
+                NativeApproval::from_env(),
+                Err(InterfaceError::InvalidPayload)
+            );
+        }
         Some("grants") => {
+            assert_eq!(NativeApproval::from_env()?, None);
             let snapshot = EffectiveGrants::from_env()?.unwrap();
             assert_eq!(snapshot.revision(), 8);
             assert!(snapshot.allows("display", 1, "create"));
@@ -104,9 +116,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ] {
                 let mut child = Command::new(std::env::current_exe()?)
                     .arg(mode)
+                    .env_remove(NATIVE_APPROVAL_ENV)
                     .env(EFFECTIVE_GRANTS_ENV, value)
                     .spawn()?;
                 wait_for_exit(&mut child)?;
+            }
+            // Exercise startup parsing under the same unprivileged test
+            // account. These environment values carry no OS authority.
+            let native = NativeApproval::new(
+                format!("publisher:{}:example.native", "ab".repeat(32)),
+                "de".repeat(32),
+                7,
+                vec![],
+            )?;
+            let json = serde_json::to_string(&native)?;
+            for (mode, value, both) in [
+                ("native", json.as_str(), false),
+                ("invalid-native", "{}", false),
+                ("invalid-native", json.as_str(), true),
+            ] {
+                let mut command = Command::new(std::env::current_exe()?);
+                command
+                    .arg(mode)
+                    .env_remove(EFFECTIVE_GRANTS_ENV)
+                    .env(NATIVE_APPROVAL_ENV, value);
+                if both {
+                    command.env(
+                        EFFECTIVE_GRANTS_ENV,
+                        r#"{"level":"user","revision":1,"operations":[]}"#,
+                    );
+                }
+                wait_for_exit(&mut command.spawn()?)?;
             }
             typed_reply_survives_stalled_diagnostics()?;
             old_host_receives_only_supported_state_requests(false)?;

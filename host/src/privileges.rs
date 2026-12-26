@@ -4,6 +4,9 @@ use crate::interfaces::{InterfaceError, Requirement};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod native;
+pub use native::{NATIVE_APPROVAL_ENV, NativeApproval};
+
 /// Host-managed capabilities of a signed worker, separate from plugin RPC calls.
 pub const WORKER_INTERFACE: &str = "vibeshine.worker";
 pub const WORKER_MAJOR: u16 = 1;
@@ -108,16 +111,10 @@ impl EffectiveGrants {
         revision: u64,
         mut operations: Vec<Operation>,
     ) -> Result<Self, InterfaceError> {
-        if level == Level::Root || revision == 0 {
+        if level == Level::Root {
             return Err(InterfaceError::InvalidContract);
         }
-        for operation in &operations {
-            operation.validate(level)?;
-        }
-        operations.sort_unstable();
-        if operations.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(InterfaceError::InvalidContract);
-        }
+        validate_operations(level, revision, &mut operations)?;
         Ok(Self(Snapshot {
             level,
             revision,
@@ -140,12 +137,7 @@ impl EffectiveGrants {
 
     /// Query this snapshot without allocation or a broker round trip.
     pub fn allows(&self, interface: &str, major: u16, operation: &str) -> bool {
-        self.operations()
-            .binary_search_by(|item| {
-                (item.interface.as_str(), item.major, item.operation.as_str())
-                    .cmp(&(interface, major, operation))
-            })
-            .is_ok()
+        allows(self.operations(), interface, major, operation)
     }
 
     /// Read once at worker startup. Legacy workers receive no snapshot.
@@ -153,13 +145,45 @@ impl EffectiveGrants {
     /// data to authorize access on the host.
     #[cfg(feature = "worker")]
     pub fn from_env() -> Result<Option<Self>, InterfaceError> {
-        match std::env::var(EFFECTIVE_GRANTS_ENV) {
-            Ok(json) => serde_json::from_str(&json)
-                .map(Some)
-                .map_err(|_| InterfaceError::InvalidPayload),
-            Err(std::env::VarError::NotPresent) => Ok(None),
-            Err(std::env::VarError::NotUnicode(_)) => Err(InterfaceError::InvalidPayload),
-        }
+        read_snapshot(EFFECTIVE_GRANTS_ENV)
+    }
+}
+
+fn validate_operations(
+    level: Level,
+    revision: u64,
+    operations: &mut [Operation],
+) -> Result<(), InterfaceError> {
+    if revision == 0 {
+        return Err(InterfaceError::InvalidContract);
+    }
+    for operation in operations.iter() {
+        operation.validate(level)?;
+    }
+    operations.sort_unstable();
+    if operations.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(InterfaceError::InvalidContract);
+    }
+    Ok(())
+}
+
+fn allows(operations: &[Operation], interface: &str, major: u16, operation: &str) -> bool {
+    operations
+        .binary_search_by(|item| {
+            (item.interface.as_str(), item.major, item.operation.as_str())
+                .cmp(&(interface, major, operation))
+        })
+        .is_ok()
+}
+
+#[cfg(feature = "worker")]
+fn read_snapshot<T: serde::de::DeserializeOwned>(key: &str) -> Result<Option<T>, InterfaceError> {
+    match std::env::var(key) {
+        Ok(json) => serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|_| InterfaceError::InvalidPayload),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(InterfaceError::InvalidPayload),
     }
 }
 
@@ -283,5 +307,89 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<EffectiveGrants>(json).is_err());
         }
+    }
+
+    #[test]
+    fn native_approval_is_a_distinct_snapshot_for_one_signed_image() {
+        let owner = format!("publisher:{}:example.native", "9a".repeat(32));
+        let artifact = "bf".repeat(32);
+        let approval = NativeApproval::new(
+            owner.clone(),
+            artifact.clone(),
+            7,
+            vec![worker("state"), worker("settings")],
+        )
+        .unwrap();
+        assert_eq!(approval.owner(), owner);
+        assert_eq!(approval.artifact(), artifact);
+        assert_eq!(approval.revision(), 7);
+        assert_eq!(approval.operations(), [worker("settings"), worker("state")]);
+        assert!(approval.allows(WORKER_INTERFACE, 1, "state"));
+        assert!(!approval.allows(WORKER_INTERFACE, 2, "state"));
+        assert!(!approval.allows("other", 1, "state"));
+        assert!(!approval.allows(WORKER_INTERFACE, 1, "network"));
+        let data = serde_json::to_value(&approval).unwrap();
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "level": "root", "owner": owner, "artifact": artifact, "revision": 7,
+                "operations": [worker("settings"),worker("state")],
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<NativeApproval>(data.clone()).unwrap(),
+            approval
+        );
+        assert!(serde_json::from_value::<EffectiveGrants>(data).is_err());
+        let empty = NativeApproval::new(owner, artifact, 1, vec![]).unwrap();
+        assert!(empty.operations().is_empty());
+    }
+
+    #[test]
+    fn native_approval_rejects_invalid_identity_or_broker_policy() {
+        use serde_json::json;
+        let hash = "ab".repeat(32);
+        let data = json!({
+            "level": "root", "owner": format!("publisher:{hash}:example.native"), "artifact": hash,
+            "revision": 1, "operations": [],
+        });
+        for (field, value) in [
+            ("owner", json!("builtin:example.native")),
+            ("owner", json!("publisher:abcd:example.native")),
+            (
+                "owner",
+                json!(format!("publisher:{}:example.native", hash.to_uppercase())),
+            ),
+            ("owner", json!(format!("publisher:{hash}:"))),
+            (
+                "owner",
+                json!(format!("publisher:{hash}:example.native:more")),
+            ),
+            (
+                "owner",
+                json!(format!("publisher:{hash}:{}", "a".repeat(129))),
+            ),
+            ("artifact", json!("1234")),
+            ("artifact", json!("zz".repeat(32))),
+            ("artifact", json!(hash.to_uppercase())),
+            ("revision", json!(0)),
+            ("level", json!("admin")),
+            ("level", json!("user")),
+            (
+                "operations",
+                json!([worker("settings"), worker("settings")]),
+            ),
+            ("operations", json!([worker("frame_plan")])),
+            ("operations", json!([worker("unrecognized")])),
+            ("extra", json!(true)),
+        ] {
+            let mut invalid = data.clone();
+            invalid[field] = value;
+            assert!(
+                serde_json::from_value::<NativeApproval>(invalid).is_err(),
+                "{field}"
+            );
+        }
+        assert!(NativeApproval::new("builtin:example".into(), hash, 1, vec![]).is_err());
     }
 }

@@ -66,7 +66,7 @@ pub struct Requirement {
     pub min_minor: u16,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name.as_bytes()[0].is_ascii_lowercase()

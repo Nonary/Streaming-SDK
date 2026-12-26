@@ -1,0 +1,20 @@
+{
+  "providers": [{
+    "execution": "root",
+    "package": {
+      "id": "example.native",
+      "pinned_key": "plugin.pem",
+      "signature": "plugin.sig",
+      "executable": "worker"
+    },
+    "interface": "example.native",
+    "major": 1
+  }],
+  "hooks": [{
+    "name": "session.prepare.v1",
+    "timeout_ms": 80,
+    "participants": [
+      { "interface": "example.native", "major": 1, "operation": "prepare" }
+    ]
+  }]
+}
