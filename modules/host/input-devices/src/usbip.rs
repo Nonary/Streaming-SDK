@@ -11,6 +11,8 @@ use streaming_usbip::{Device, DeviceInfo, Transfer};
 use vibeshine_sdk::stream::{GamepadCapabilities, GamepadEffect, InputEvent};
 
 mod audio;
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod native_pcm;
 mod pcm_input;
 pub use pcm_input::{PcmInput, SessionPcm};
 

@@ -51,13 +51,38 @@ struct Probe {
     packets: u64,
     nonzero: u64,
     frames: u64,
+    left_frames: u64,
+    right_frames: u64,
+    both_frames: u64,
+    first_active: Option<&'static str>,
 }
 
 impl Probe {
     fn consume(&mut self, packet: HapticsPcm<'_>) {
         self.packets += 1;
-        self.frames += (packet.samples.len() / HapticsPcm::FRAME_BYTES) as u64;
-        if packet.samples.iter().any(|&v| v != 0) {
+        let mut active = false;
+        for frame in packet.samples.chunks_exact(HapticsPcm::FRAME_BYTES) {
+            self.frames += 1;
+            // Each actuator is one signed 16-bit sample. Count overlap only
+            // when both are active in the very same frame.
+            let left = frame[..2] != [0, 0];
+            let right = frame[2..] != [0, 0];
+            if !left && !right {
+                continue;
+            }
+            active = true;
+            self.left_frames += u64::from(left);
+            self.right_frames += u64::from(right);
+            self.both_frames += u64::from(left && right);
+            self.first_active.get_or_insert(if left && right {
+                "both"
+            } else if left {
+                "left"
+            } else {
+                "right"
+            });
+        }
+        if active {
             self.nonzero += 1;
             if self.nonzero == 1 {
                 self.report();
@@ -67,8 +92,14 @@ impl Probe {
 
     fn report(&self) {
         println!(
-            "[input] haptics probe packets={} nonzero={} frames={}",
-            self.packets, self.nonzero, self.frames
+            "[input] haptics probe packets={} nonzero={} frames={} left_frames={} right_frames={} both_frames={} first_active={}",
+            self.packets,
+            self.nonzero,
+            self.frames,
+            self.left_frames,
+            self.right_frames,
+            self.both_frames,
+            self.first_active.unwrap_or("none")
         );
     }
 }
@@ -177,6 +208,53 @@ impl Drop for Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pcm(samples: &[u8]) -> HapticsPcm<'_> {
+        HapticsPcm {
+            controller: 0,
+            sequence: 0,
+            samples,
+        }
+    }
+
+    #[test]
+    fn haptics_probe_counts_silent_packets_without_actuator_activity() {
+        let mut probe = Probe::default();
+        probe.consume(pcm(&[0; 960]));
+        probe.consume(pcm(&[0; 4]));
+        assert_eq!((probe.packets, probe.nonzero, probe.frames), (2, 0, 241));
+        assert_eq!(
+            (probe.left_frames, probe.right_frames, probe.both_frames),
+            (0, 0, 0)
+        );
+        assert_eq!(probe.first_active, None);
+    }
+
+    #[test]
+    fn haptics_probe_distinguishes_separate_and_simultaneous_actuators() {
+        let mut probe = Probe::default();
+        probe.consume(pcm(&[0; 4]));
+        probe.consume(pcm(&[0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 1, 0]));
+        assert_eq!(probe.first_active, Some("left"));
+        assert_eq!(
+            (probe.left_frames, probe.right_frames, probe.both_frames),
+            (1, 1, 0)
+        );
+        probe.consume(pcm(&[1, 0, 0, 128, 0, 0, 0, 1]));
+        probe.consume(pcm(&[0; 4]));
+        assert_eq!((probe.packets, probe.nonzero, probe.frames), (4, 2, 7));
+        assert_eq!(
+            (probe.left_frames, probe.right_frames, probe.both_frames),
+            (2, 3, 1)
+        );
+        assert_eq!(probe.first_active, Some("left"));
+
+        for (frame, expected) in [([0, 0, 1, 0], "right"), ([0, 1, 1, 0], "both")] {
+            let mut other = Probe::default();
+            other.consume(pcm(&frame));
+            assert_eq!(other.first_active, Some(expected));
+        }
+    }
 
     #[test]
     fn haptics_bounds_backlog_and_rejects_old_and_other_player_packets() {

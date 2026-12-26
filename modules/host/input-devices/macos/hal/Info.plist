@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.streaming-sdk.dualsense.audio</string>
+    <key>CFBundleName</key><string>Streaming SDK DualSense Haptics</string>
+    <key>CFBundleExecutable</key><string>StreamingHaptics</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundlePackageType</key><string>BNDL</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>CFPlugInFactories</key><dict>
+        <key>52FCC73B-9EF5-4831-8687-5A8B45FBCD73</key><string>StreamingHapticsMain</string>
+    </dict>
+    <key>CFPlugInTypes</key><dict>
+        <key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+        <array><string>52FCC73B-9EF5-4831-8687-5A8B45FBCD73</string></array>
+    </dict>
+    <key>AudioServerPlugIn_MachServices</key><array/>
+    <key>sandboxSafe</key><true/>
+</dict></plist>

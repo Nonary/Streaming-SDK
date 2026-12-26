@@ -74,7 +74,7 @@ let request = Stream {
 
 The viewer calls the output with up to 240 stereo frames at 48 kHz. Return promptly. Only the newest eight blocks are queued, and blocks older than 40 ms expire. Sequence numbers wrap at 32 bits. For a custom transport, `HapticsPcm::decode` validates a complete `0x5601` payload without the control header. Hosts require both session feature `0x04` and controller capability `0x8000`.
 
-An application can opt into a local diagnostic with `Application::haptics_probe_from_env("MY_APP_HAPTICS_PROBE")`. Setting that variable to `1` selects the virtual pad and prints packet, nonzero packet and frame counts. Explicit stream outputs take precedence. The diagnostic measures delivery to the viewer. It does not exercise physical actuators.
+An application can opt into a local diagnostic with `Application::haptics_probe_from_env("MY_APP_HAPTICS_PROBE")`. Setting that variable to `1` selects the virtual pad and prints packet, nonzero packet and frame counts, including frames active on each side, overlap and the first active side. Explicit stream outputs take precedence. The diagnostic measures delivery to the viewer. It does not exercise physical actuators.
 
 ## Forward a selected USB device
 

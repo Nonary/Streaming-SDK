@@ -43,7 +43,7 @@ let effects = handle.feedback(); // drain regularly, even when idle
 attachment.close()?; // on disconnect or loss of authorization
 ```
 
-The device emulates a wired DualSense HID interface. It accepts buttons, sticks, triggers, touch, motion and battery reports and decodes motor, adaptive trigger and lightbar output. The client's hardware and feedback route determine which effects it can reproduce. Extra paddle buttons have no dedicated standard DualSense controls. For waveform haptics, negotiate support on the session and controller and supply [four-channel playback or application PCM](../host/input-devices/README.md#dualsense-audio-haptics-over-usbip). Before the first interrupt read the latest state wins. After enumeration, a bounded queue preserves up to eight prior button and touch transitions between reads.
+The device emulates a wired DualSense HID interface. It accepts buttons, sticks, triggers, touch, motion and battery reports and decodes motor, adaptive trigger and lightbar output. The client's hardware and feedback route determine which effects it can reproduce. Extra paddle buttons have no dedicated standard DualSense controls. For waveform haptics, negotiate support on the session and controller and supply [native CoreAudio playback](../host/input-devices/macos/hal/README.md), [composite USB playback or application PCM](../host/input-devices/README.md#dualsense-audio-haptics-over-usbip). Before the first interrupt read the latest state wins. After enumeration, a bounded queue preserves up to eight prior button and touch transitions between reads.
 
 ## Signed macOS receiver
 

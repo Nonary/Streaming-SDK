@@ -1,6 +1,6 @@
-//! Run on an idle Mac. A real virtual controller appears for eight seconds.
-//! Optionally supply a signed USBIP Client.app path and/or --pcm. The latter
-//! enables a four-channel playback sink and counts actuator frames.
+//! Run on an idle Mac. Optionally supply the signed USBIP Client.app path.
+//! --native uses the installed Core Audio playback driver for 15 seconds.
+//! --pcm tests composite USB audio instead. Both count actuator frames.
 #[cfg(target_os = "macos")]
 fn main() {
     use streaming_input::sdl::SdlGamepad;
@@ -20,18 +20,23 @@ fn main() {
             unreachable!("Only controller events are submitted")
         }
     }
-    let pcm = std::env::args_os().skip(1).any(|arg| arg == "--pcm");
+    let native = std::env::args_os().skip(1).any(|arg| arg == "--native");
+    let pcm = native || std::env::args_os().skip(1).any(|arg| arg == "--pcm");
     let receiver = std::env::args_os()
         .skip(1)
-        .find(|arg| arg != "--pcm")
+        .find(|arg| arg != "--pcm" && arg != "--native")
         .map(MacUsbIp::new)
         .unwrap_or_default();
     assert!(receiver.available(), "Signed MacUSBIP app unavailable");
-    let logger = Logger::new(|_| Ok(()));
-    let mut provider = UsbIpGamepads::new(ControllerOnly, logger, move |device| {
+    let logger = Logger::stderr("usbip_gamepad");
+    let provider = UsbIpGamepads::new(ControllerOnly, logger, move |device| {
         receiver.attach(device)
-    })
-    .with_pcm(pcm);
+    });
+    let mut provider = if native {
+        provider.with_native_pcm(true)
+    } else {
+        provider.with_pcm(pcm)
+    };
     let (mut frames, mut nonzero) = (0, 0);
     if pcm {
         provider
@@ -51,7 +56,8 @@ fn main() {
             .unwrap();
     }
     let mut polled = false;
-    for tick in 0..=800 {
+    let ticks = if native { 1500 } else { 800 };
+    for tick in 0..=ticks {
         let state = if tick / 50 % 2 == 1 {
             SdlGamepad {
                 buttons: 1,
@@ -60,7 +66,7 @@ fn main() {
         } else {
             SdlGamepad::default()
         };
-        let active = tick < 800;
+        let active = tick < ticks;
         let body = state.moonlight_body(0, u16::from(active)).unwrap();
         let Packet::Event(event) = decode(0x0c, &body) else {
             unreachable!()

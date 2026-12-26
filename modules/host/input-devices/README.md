@@ -41,15 +41,24 @@ They never request permission, send keys to an application or move the cursor.
 
 ## DualSense audio haptics over USB/IP
 
-Use `usbip::with_macusbip_pcm(desktop, logger, negotiated)` on macOS or
-`UsbIpGamepads::new(...).with_pcm(negotiated)` with an application-owned
-receiver. Pass `true` only after negotiating waveform feedback on the current
-session. Each pad must also advertise `GamepadCapabilities::pcm_haptics` in
-`InputEvent::GamepadConnected`. The default provider and `with_macusbip` expose
-HID alone. Direct users of `DualSenseDevice::new` supply the already negotiated
-capabilities and own device lifetime.
+For native macOS playback, [build and install the SDK output driver](macos/hal/README.md).
+Use `usbip::with_macusbip_pcm(desktop, logger, negotiated)` with the signed
+MacUSBIP receiver, or `UsbIpGamepads::new(...).with_native_pcm(negotiated)`
+for another HID attachment. Each game can write to a standard CoreAudio
+device. The SDK bridges the rear channels through a private USB/IP audio
+endpoint. Missing driver support degrades waveform feedback independently
+of HID. Run the example with `--native` for a standalone check.
 
-A capable pad adds USB Audio Class 2 playback to its HID interface. The receiver
+Set `negotiated` from the session's waveform negotiation. Each pad must also
+advertise `GamepadCapabilities::pcm_haptics` in `InputEvent::GamepadConnected`.
+The default provider and `with_macusbip` expose HID alone. Direct users of
+`DualSenseDevice::new` supply the already negotiated capabilities and own
+device lifetime.
+
+### Composite USB Audio Class receivers
+
+For a receiver with native isochronous OUT support, use
+`UsbIpGamepads::new(...).with_pcm(negotiated)`. A capable pad adds USB Audio Class 2 playback to its HID interface. The receiver
 must support isochronous OUT transfers. Route the game's four-channel, 48 kHz
 S16LE stream to this device. The SDK discards the front channels, forwards the
 rear channels as 5 ms stereo `GamepadEffect::HapticsPcm` blocks, and exposes no
@@ -82,7 +91,7 @@ transport. Its AudioControl interface is 0, its AudioStreaming interface is
 1, and alternate setting 1 enables isochronous OUT endpoint 3. Keep the
 transport scoped to this session and close it on disconnect.
 
-Use this application path on macOS with MacUSBIP 0.1.58. In testing, generic
-USB attachment enumerated a four-channel Core Audio device but failed to
-start playback before submitting any audio packets. The SDK does not install
-the receiver's separate HAL driver or redirect system audio.
+The application path is optional. On macOS with MacUSBIP 0.1.58 the generic
+USB receiver enumerates the composite audio interface but cannot start
+playback. The native SDK output driver handles audio separately and requires
+no game integration.

@@ -22,6 +22,8 @@ pub trait Attachment: Send {
 }
 
 struct Slot<A> {
+    #[cfg(target_os = "macos")]
+    playback: Option<super::native_pcm::Worker>,
     attachment: A,
     handle: PadHandle,
     caps: GamepadCapabilities,
@@ -41,6 +43,8 @@ pub struct UsbIpGamepads<P, F, A> {
     capabilities: BTreeMap<u8, GamepadCapabilities>,
     pcm_negotiated: bool,
     routes: Option<Routes>,
+    #[cfg(target_os = "macos")]
+    native_pcm: bool,
     closed: bool,
 }
 
@@ -60,6 +64,8 @@ where
             capabilities: BTreeMap::new(),
             pcm_negotiated: false,
             routes: None,
+            #[cfg(target_os = "macos")]
+            native_pcm: false,
             closed: false,
         }
     }
@@ -67,17 +73,31 @@ where
     /// Each controller must independently advertise its own PCM capability.
     pub fn with_pcm(mut self, negotiated: bool) -> Self {
         self.pcm_negotiated = negotiated;
+        self.routes = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.native_pcm = false;
+        }
         self
     }
 
     /// Select application-provided game audio instead of USB audio on the
     /// native receiver. Configure before delivering any input events.
     pub fn with_pcm_input(mut self, negotiated: bool) -> (Self, SessionPcm) {
-        self.pcm_negotiated = negotiated;
+        self = self.with_pcm(negotiated);
         let routes = Routes::default();
         let handle = routes.handle();
         self.routes = negotiated.then_some(routes);
         (self, handle)
+    }
+
+    /// Attach HID only and use an already installed Core Audio playback
+    /// driver for each negotiated pad. Missing audio never prevents HID.
+    #[cfg(target_os = "macos")]
+    pub fn with_native_pcm(self, negotiated: bool) -> Self {
+        let (mut provider, _) = self.with_pcm_input(negotiated);
+        provider.native_pcm = negotiated;
+        provider
     }
 
     fn remove(&mut self, pad: u8) -> io::Result<()> {
@@ -93,6 +113,8 @@ where
                     effect: GamepadEffect::Rumble { low: 0, high: 0 },
                 });
             }
+            #[cfg(target_os = "macos")]
+            drop(slot.playback.take());
             return slot.attachment.close();
         }
         Ok(())
@@ -128,13 +150,31 @@ where
             .filter(|_| caps.pcm_haptics)
             .map(|r| (r, dev.info.clone()));
         let attachment = (self.attach)(dev)?;
+        #[cfg(target_os = "macos")]
+        let mut playback = None;
         if let Some((routes, info)) = route {
             routes.register(pad, handle.state.clone(), info);
+            #[cfg(target_os = "macos")]
+            if self.native_pcm {
+                match routes
+                    .handle()
+                    .open(pad)
+                    .and_then(|device| super::native_pcm::Worker::start(pad, device))
+                {
+                    Ok(worker) => playback = Some(worker),
+                    Err(_) => playback_unavailable(
+                        &self.logger,
+                        "The optional Core Audio driver is unavailable or its worker could not start",
+                    ),
+                }
+            }
         }
         self.failed.remove(&pad);
         self.slots.insert(
             pad,
             Slot {
+                #[cfg(target_os = "macos")]
+                playback,
                 attachment,
                 handle,
                 caps,
@@ -285,7 +325,19 @@ where
         }
         let mut out = self.desktop.poll_feedback(decision)?;
         let mut stopped = Vec::new();
-        for (&pad, slot) in &self.slots {
+        for (&pad, slot) in &mut self.slots {
+            #[cfg(target_os = "macos")]
+            if slot
+                .playback
+                .as_ref()
+                .is_some_and(|worker| worker.finished())
+            {
+                drop(slot.playback.take());
+                playback_unavailable(
+                    &self.logger,
+                    "The Core Audio device could not open or the playback stream stopped",
+                );
+            }
             if slot.attachment.finished()
                 || (slot.handle.reads() == 0 && slot.started.elapsed() > Duration::from_secs(10))
             {
@@ -313,6 +365,8 @@ where
         self.routes = None;
         let mut failed = false;
         for (_, mut slot) in std::mem::take(&mut self.slots) {
+            #[cfg(target_os = "macos")]
+            drop(slot.playback.take());
             failed |= slot.attachment.close().is_err();
         }
         self.feedback.clear();
@@ -326,6 +380,18 @@ where
         }
         result
     }
+}
+
+#[cfg(target_os = "macos")]
+fn playback_unavailable(logger: &Logger, reason: &str) {
+    let _ = logger.record_warning(
+        Warning::new(
+            "DualSense waveform haptics unavailable",
+            reason,
+            "The controller remains attached with HID feedback",
+        )
+        .for_operation("moonlight.input", FailureAction::Degrade),
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -348,7 +414,7 @@ pub fn with_macusbip<P: InputProvider>(desktop: P, logger: Logger) -> impl Input
     with_macusbip_pcm(desktop, logger, false)
 }
 
-/// Expose USB audio only on a negotiated session with a PCM-capable client.
+/// Use optional Core Audio haptics only on a negotiated session with a PCM-capable client.
 #[cfg(target_os = "macos")]
 pub fn with_macusbip_pcm<P: InputProvider>(
     desktop: P,
@@ -359,7 +425,7 @@ pub fn with_macusbip_pcm<P: InputProvider>(
 }
 
 /// Attach native HID and deliver a session-scoped PCM handle to an application
-/// that owns its game audio. Without a callback use composite USB audio.
+/// that owns its game audio. Otherwise use the optional Core Audio driver.
 #[cfg(target_os = "macos")]
 pub fn with_macusbip_source<P: InputProvider>(
     desktop: P,
@@ -374,6 +440,6 @@ pub fn with_macusbip_source<P: InputProvider>(
         callback(wave);
         provider
     } else {
-        provider.with_pcm(negotiated)
+        provider.with_native_pcm(negotiated)
     }
 }

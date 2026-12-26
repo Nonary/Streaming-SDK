@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod coreaudio;
 #[cfg(target_os = "linux")]
 mod dualsense;
 mod dualsense_pcm;
