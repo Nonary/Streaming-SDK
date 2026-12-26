@@ -301,3 +301,27 @@ mod tests {
         );
     }
 }
+
+/// A linked provider's paired discovery suggestion. The probe only reads
+/// local state. It is rechecked before an exclusive reservation commits.
+#[derive(Clone, Copy)]
+pub struct ClientFeature {
+    pub provider: &'static str,
+    pub feature: &'static str,
+    pub client: &'static str,
+    pub version: u16,
+    pub capability: fn() -> Option<&'static str>,
+    /// Optional versioned launch family. The host owns authorization,
+    /// exclusive application reservation and same-owner resume.
+    pub exclusive: Option<ExclusiveLaunch>,
+}
+
+/// Bind /{namespace}/{capability}/launch and /resume to the ordinary
+/// authenticated operations. The namespace ends in `-vN` and the reserved
+/// compatibility field is `pairedNameVN` with the same contract version N.
+/// The selector denotes a capability, never a permission or an identity.
+#[derive(Clone, Copy)]
+pub struct ExclusiveLaunch {
+    pub namespace: &'static str,
+    pub selector: &'static str,
+}
