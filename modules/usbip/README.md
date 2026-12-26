@@ -37,6 +37,14 @@ A GameStream arrival (kind `0x55000004`) identifies a family and capabilities. I
 
 Xbox uses wired Xbox input frames on macOS and standard HID reports elsewhere. Xbox 360 uses a compatible model without XUSB. Xbox trigger motors are separate from the supported body motors. Switch Pro has digital triggers and maps HD rumble to two motors. The Steam profile emits native gamepad reports only. It supports two touch surfaces, mapped paddles and rumble. Finite pulse effects and haptic scripts are omitted. Only DualSense exposes waveform playback. Motion, touch and output effects depend on both the controller and the client's capabilities.
 
+### Xbox rumble and native motion on macOS
+
+The default Xbox One and Series profiles use SDL HIDAPI with wired Xbox reports. The virtual product IDs are `045e:02fd` and `045e:0b13`. This allows an SDL game to send independent low and high motor commands through the bundled receiver. A timed stop is a separate feedback event. Drain feedback throughout playback, including when the controller is idle.
+
+For games that require Apple GameController, pass `MacGamepadOptions { profile: None, xbox_route: MacXboxRoute::GameController }` to `with_macusbip_options`. Direct exporters can call `device.with_mac_xbox_route(MacXboxRoute::GameController)` before attachment. This selects the original wired IDs (`02ea` and `0b12`). GameController may accept a rumble request without sending a motor command. This choice applies only to Xbox devices and is independent of automatic or fixed model selection.
+
+DualShock 4, DualSense, Switch Pro and Steam Controller expose native motion. The session provider requests only sensors advertised by the client, at 100 Hz. With your own transport, forward `GamepadEffect::MotionRate` to the source and send back `InputEvent::GamepadMotion` in milli-degrees/s for gyro or mm/s² for acceleration. Xbox profiles request neither sensor and leave stick input unchanged.
+
 ## Host with its own streaming code
 
 Depend on `vibeshine-input-devices` from `sdk/modules/host/input-devices`. For Moonlight, decode with `decode(0x0c, &body)`. An existing input loop can also construct SDK `InputEvent` values directly. Confirm the current controller grant after any input transforms.

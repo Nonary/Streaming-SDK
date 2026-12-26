@@ -68,7 +68,7 @@ const fn descriptor<const N: usize>(share: &[u8]) -> [u8; N] {
 const ONE: [u8; INPUT.len() + OUTPUT.len()] = descriptor(&[]);
 const SERIES: [u8; INPUT.len() + SHARE.len() + OUTPUT.len()] = descriptor(SHARE);
 
-// macOS binds these wired IDs to GameController. It enumerates a generic
+// The two macOS routes use the same wired frames. GameController enumerates a generic
 // Xbox HID descriptor too, but only consumes the wired 0x20 state frames.
 // GIP sizes include the three bytes after the report ID. Guide is a separate
 // virtual-key message. No native USB Xbox interface or system driver needed.

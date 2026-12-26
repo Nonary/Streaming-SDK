@@ -13,7 +13,13 @@ watcher=
 cleanup() {
     if [[ -n "$watcher" ]]; then
         kill "$watcher" 2>/dev/null || true
-        wait "$watcher" 2>/dev/null || true
+        # A blocked macOS device open may not return even after SIGTERM.
+        # Do not wait indefinitely on the error path.
+        for _ in {1..20}; do
+            kill -0 "$watcher" 2>/dev/null || { watcher=; break; }
+            sleep 0.05
+        done
+        [[ -z "$watcher" ]] || kill -KILL "$watcher" 2>/dev/null || true
     fi
     rm -rf -- "$tmp"
 }
@@ -39,12 +45,12 @@ with open(sys.argv[1]) as lines:
         sys.exit("No example binary found")
 PY
 )
-"$tmp/observe" &
+(cd "$tmp" && exec ./observe) &
 watcher=$!
 sleep 1
 kill -0 "$watcher"
 if [[ $sdl == 1 ]]; then
-    "$example" "$@"
+    SDK_TEST_SDL_DIR="$tmp" "$example" "$@"
 else
     SDK_TEST_HID_OUTPUT=1 "$example" "$@"
 fi

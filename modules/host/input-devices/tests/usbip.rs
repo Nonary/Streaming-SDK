@@ -585,6 +585,8 @@ fn sdl_models_select_usb_descriptors_and_short_taps_survive_every_profile() {
         (12, 0x28de, 0x1302, Profile::Steam, 0x42, 54, 2, 1),
     ];
     if cfg!(target_os = "macos") {
+        cases[0].2 = 0x02fd;
+        cases[1].2 = 0x0b13;
         for case in &mut cases[..2] {
             (case.4, case.5, case.6, case.7) = (0x20, 36, 4, 0x10);
         }
@@ -725,4 +727,83 @@ fn explicit_model_wins_and_only_dualsense_gets_a_pcm_route() {
         .unwrap();
     assert!(pcm.open(0).is_err());
     provider.cleanup().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_xbox_routes_agree_on_exported_and_usb_product_ids() {
+    use streaming_usbip::Device;
+    use vibeshine_input_devices::usbip::{GamepadDevice, GamepadProfile as Profile, MacXboxRoute};
+    for (profile, sdl, apple) in [
+        (Profile::XboxOne, 0x02fd, 0x02ea),
+        (Profile::XboxSeries, 0x0b13, 0x0b12),
+        (Profile::DualShock4, 0x09cc, 0x09cc),
+    ] {
+        let (mut dev, _) =
+            GamepadDevice::with_profile(profile, 0, "1-1", [0; 6], Default::default()).unwrap();
+        assert_eq!(dev.info().product, sdl);
+        for (route, expected) in [
+            (MacXboxRoute::GameController, apple),
+            (MacXboxRoute::Sdl, sdl),
+        ] {
+            dev = dev.with_mac_xbox_route(route);
+            assert_eq!(dev.info().product, expected);
+            let mut descriptor = [0; 18];
+            dev.transfer(input(0, 18, [0x80, 6, 0, 1, 0, 0, 18, 0]), &mut descriptor)
+                .unwrap();
+            assert_eq!(
+                u16::from_le_bytes([descriptor[10], descriptor[11]]),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn only_request_native_motion_supported_by_both_ends() {
+    use vibeshine_input_devices::usbip::GamepadProfile as Profile;
+    for profile in [
+        Profile::XboxOne,
+        Profile::XboxSeries,
+        Profile::DualShock4,
+        Profile::DualSense,
+        Profile::SwitchPro,
+        Profile::Steam,
+    ] {
+        let motion = !matches!(profile, Profile::XboxOne | Profile::XboxSeries);
+        let mut provider =
+            UsbIpGamepads::new(Desktop::default(), Logger::new(|_| Ok(())), hid_only)
+                .with_profile(profile);
+        let mut decision = Decision::default();
+        for (gyroscope, accelerometer) in
+            [(true, true), (false, true), (true, false), (false, false)]
+        {
+            let arrival = InputEvent::GamepadConnected {
+                pad: 2,
+                family: GamepadFamily::PlayStation,
+                capabilities: GamepadCapabilities {
+                    gyroscope,
+                    accelerometer,
+                    ..Default::default()
+                },
+            };
+            provider.apply(arrival, &mut decision).unwrap();
+            let requests = provider.poll_feedback(&mut decision).unwrap();
+            let expected: Vec<_> = [
+                (gyroscope, MotionSensor::Gyroscope),
+                (accelerometer, MotionSensor::Accelerometer),
+            ]
+            .into_iter()
+            .filter(|(advertised, _)| motion && *advertised)
+            .map(|(_, sensor)| GamepadFeedback {
+                pad: 2,
+                effect: GamepadEffect::MotionRate { sensor, hz: 100 },
+            })
+            .collect();
+            assert_eq!(requests, expected, "{profile:?}");
+            provider.apply(arrival, &mut decision).unwrap();
+            assert!(provider.poll_feedback(&mut decision).unwrap().is_empty());
+        }
+        provider.cleanup().unwrap();
+    }
 }

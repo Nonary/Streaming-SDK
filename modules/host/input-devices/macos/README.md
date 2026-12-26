@@ -95,5 +95,10 @@ For a game-facing input test, run the script again with `--sdl` before the
 receiver path and no other gamepads connected. This needs pkg-config and
 SDL3 with native Steam Controller support (tested with 3.4.18). It checks
 the reported controller types, South, both left-stick axes, the left trigger
-and a return to neutral before each detach. The HID test verifies the motor
-packets independently from SDL or any game's rumble implementation.
+and a return to neutral before each detach. For both Xbox models, SDL
+requests three timed patterns and the SDK checks low, high, both and each
+stop at the receiver. For DualShock 4, DualSense, Switch Pro and Steam,
+SDL checks both directions on all gyro axes and the acceleration vector.
+The HID test verifies motor packets independently of SDL. See the
+[macOS controller options](../../../usbip/README.md#xbox-rumble-and-native-motion-on-macos)
+for the Apple GameController setting and sensor units.

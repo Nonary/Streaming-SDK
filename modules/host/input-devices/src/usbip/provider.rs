@@ -486,9 +486,39 @@ pub fn with_macusbip_profile<P: InputProvider>(
     on_pcm: Option<&(dyn Fn(SessionPcm) + Send + Sync)>,
     profile: Option<GamepadProfile>,
 ) -> impl InputProvider + use<P> {
+    with_macusbip_options(
+        desktop,
+        logger,
+        negotiated,
+        on_pcm,
+        MacGamepadOptions {
+            profile,
+            ..Default::default()
+        },
+    )
+}
+
+/// Session-local macOS choices. A missing profile follows each client's family.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MacGamepadOptions {
+    pub profile: Option<GamepadProfile>,
+    pub xbox_route: super::MacXboxRoute,
+}
+
+/// Use the bundled receiver with independent model and macOS API choices.
+#[cfg(target_os = "macos")]
+pub fn with_macusbip_options<P: InputProvider>(
+    desktop: P,
+    logger: Logger,
+    negotiated: bool,
+    on_pcm: Option<&(dyn Fn(SessionPcm) + Send + Sync)>,
+    options: MacGamepadOptions,
+) -> impl InputProvider + use<P> {
     let receiver = streaming_usbip::macos::MacUsbIp::default();
-    let provider = UsbIpGamepads::new(desktop, logger, move |dev| receiver.attach(dev));
-    let provider = match profile {
+    let provider = UsbIpGamepads::new(desktop, logger, move |dev| {
+        receiver.attach(dev.with_mac_xbox_route(options.xbox_route))
+    });
+    let provider = match options.profile {
         Some(p) => provider.with_profile(p),
         None => provider,
     };

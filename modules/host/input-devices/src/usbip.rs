@@ -98,6 +98,29 @@ impl PadHandle {
     }
 }
 
+/// Choose the macOS API that consumes a virtual Xbox pad. Both routes use
+/// wired input reports. SDL's Xbox HID driver can also send motor output.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MacXboxRoute {
+    #[default]
+    Sdl,
+    GameController,
+}
+
+impl MacXboxRoute {
+    // SDL delegates the usual wired product IDs to GameController on macOS.
+    // That path can report success without submitting a rumble transfer.
+    // These alternate Xbox identities select SDL HIDAPI. The transport
+    // remains USB, so SDL still sends wired GIP, not Bluetooth reports.
+    fn product(self, profile: GamepadProfile, original: u16) -> u16 {
+        match (self, profile) {
+            (Self::Sdl, GamepadProfile::XboxOne) => 0x02fd,
+            (Self::Sdl, GamepadProfile::XboxSeries) => 0x0b13,
+            _ => original,
+        }
+    }
+}
+
 /// One virtual device for use with streaming_usbip::serve.
 pub struct GamepadDevice {
     profile: GamepadProfile,
@@ -122,6 +145,13 @@ impl GamepadDevice {
         caps: GamepadCapabilities,
     ) -> io::Result<(Self, PadHandle)> {
         Self::with_profile(GamepadProfile::DualSense, pad, bus_id, address, caps)
+    }
+
+    /// Select the consumer before attachment. Other models are unchanged.
+    #[cfg(target_os = "macos")]
+    pub fn with_mac_xbox_route(mut self, route: MacXboxRoute) -> Self {
+        self.info.product = route.product(self.profile, self.identity.product);
+        self
     }
 
     pub fn profile(&self) -> GamepadProfile {
@@ -174,7 +204,11 @@ impl GamepadDevice {
             number: u16::from(pad) + 1,
             speed: 2,
             vendor: identity.vendor,
-            product: identity.product,
+            product: if cfg!(target_os = "macos") {
+                MacXboxRoute::default().product(profile, identity.product)
+            } else {
+                identity.product
+            },
             revision: identity.revision,
             class: if audio.is_some() {
                 [0xef, 2, 1]
