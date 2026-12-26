@@ -19,6 +19,7 @@ use vibeshine_sdk::{
         capture_observer::{self, Event, Observation, Source},
         worker,
     },
+    privileges::{EFFECTIVE_GRANTS_ENV, EffectiveGrants},
     settings::{Component, Error, Field, FieldKind, Schema, Snapshot},
     state::{
         StateStore,
@@ -32,6 +33,18 @@ use vibeshine_sdk::{
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
+        Some("grants") => {
+            let snapshot = EffectiveGrants::from_env()?.unwrap();
+            assert_eq!(snapshot.revision(), 8);
+            assert!(snapshot.allows("display", 1, "create"));
+            assert!(!snapshot.allows("display", 1, "release"));
+        }
+        Some("invalid-grants") => {
+            assert_eq!(
+                EffectiveGrants::from_env(),
+                Err(InterfaceError::InvalidPayload)
+            );
+        }
         Some("observer") => {
             capture_observer::publish_with_context(|context| {
                 let log = context.logger().clone();
@@ -53,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })?;
         }
         Some(mode @ ("state" | "state-with-private-settings")) => {
+            assert_eq!(EffectiveGrants::from_env()?, None);
             let state = WorkerState::stdio();
             assert!(!state.supports_reported_invocation());
             assert_eq!(
@@ -81,6 +95,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(state.get("legacy")?, Some(vec![55]));
         }
         _ => {
+            for (mode, value) in [
+                (
+                    "grants",
+                    r#"{"level":"user","revision":8,"operations":[{"interface":"display","major":1,"operation":"create"}]}"#,
+                ),
+                ("invalid-grants", "{}"),
+            ] {
+                let mut child = Command::new(std::env::current_exe()?)
+                    .arg(mode)
+                    .env(EFFECTIVE_GRANTS_ENV, value)
+                    .spawn()?;
+                wait_for_exit(&mut child)?;
+            }
             typed_reply_survives_stalled_diagnostics()?;
             old_host_receives_only_supported_state_requests(false)?;
             old_host_receives_only_supported_state_requests(true)?;
@@ -166,6 +193,7 @@ fn old_host_receives_only_supported_state_requests(private_settings: bool) -> io
     let mut command = Command::new(std::env::current_exe()?);
     let mut rpc = worker_stdio(&mut command)?;
     command
+        .env_remove(EFFECTIVE_GRANTS_ENV)
         .env_remove(STDIO_SETTINGS_ENV)
         .env_remove(INTERFACE_OUTCOMES_ENV)
         .env_remove("VIBESHINE_SETTINGS_CHANNEL");

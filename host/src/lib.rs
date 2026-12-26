@@ -13,6 +13,8 @@ pub mod lifecycle;
 pub mod logging;
 pub mod network;
 pub mod outcome;
+#[cfg(feature = "interfaces")]
+pub mod privileges;
 pub mod rtsp;
 pub mod session;
 #[cfg(feature = "json")]

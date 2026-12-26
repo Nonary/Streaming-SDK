@@ -454,10 +454,13 @@ pub fn serve_with_settings(
     requests: impl Read,
     replies: impl Write,
 ) -> io::Result<()> {
-    serve_requests(
-        ordinary, protected, services, settings, requests, replies, false,
-    )
-    .map(|_| ())
+    Broker {
+        ordinary,
+        protected,
+        services,
+        settings,
+    }
+    .serve_while(requests, replies, || true)
 }
 
 /// A completion message ends only this worker's exchange. Clean EOF without
@@ -491,22 +494,59 @@ pub fn serve_run_reported(
     requests: impl Read,
     replies: impl Write,
 ) -> io::Result<Option<Completion<bool>>> {
-    serve_requests(
-        ordinary, protected, services, settings, requests, replies, true,
-    )
+    Broker {
+        ordinary,
+        protected,
+        services,
+        settings,
+    }
+    .serve_run_while(requests, replies, || true)
+}
+
+/// Host-selected capabilities for one authenticated worker connection.
+/// The host can retire a connection by withdrawing its activation while a
+/// request is in flight. Closing the underlying channel also wakes idle reads.
+#[derive(Default)]
+pub struct Broker<'a> {
+    pub ordinary: Option<&'a dyn StateStore>,
+    pub protected: Option<&'a dyn ProtectedStateStore>,
+    pub services: Option<&'a dyn Services>,
+    pub settings: Option<&'a dyn SettingsRegistration>,
+}
+
+impl Broker<'_> {
+    /// Guard the provider's private channel after decoding each request.
+    pub fn serve_while(
+        &self,
+        requests: impl Read,
+        replies: impl Write,
+        active: impl Fn() -> bool,
+    ) -> io::Result<()> {
+        serve_requests(self, requests, replies, false, active).map(|_| ())
+    }
+
+    /// Guard a one-shot worker's stdio channel, including its completion.
+    pub fn serve_run_while(
+        &self,
+        requests: impl Read,
+        replies: impl Write,
+        active: impl Fn() -> bool,
+    ) -> io::Result<Option<Completion<bool>>> {
+        serve_requests(self, requests, replies, true, active)
+    }
 }
 
 fn serve_requests(
-    ordinary: Option<&dyn StateStore>,
-    protected: Option<&dyn ProtectedStateStore>,
-    services: Option<&dyn Services>,
-    settings: Option<&dyn SettingsRegistration>,
+    broker: &Broker<'_>,
     mut requests: impl Read,
     mut replies: impl Write,
     governed: bool,
+    active: impl Fn() -> bool,
 ) -> io::Result<Option<Completion<bool>>> {
-    let store = ordinary.ok_or(StateError::Unavailable);
-    let secrets = protected.ok_or(StateError::Unavailable);
+    let store = broker.ordinary.ok_or(StateError::Unavailable);
+    let secrets = broker.protected.ok_or(StateError::Unavailable);
+    let settings = broker.settings;
+    let services = broker.services;
     loop {
         let request = if governed {
             receive(&mut requests, MAX_FRAME)
@@ -521,6 +561,11 @@ fn serve_requests(
             receive(&mut requests, MAX_FRAME)?
         };
         let Some(request) = request else { break };
+        // Check after the blocking read and decode. A queued request must
+        // never reach a withdrawn state, settings or service capability.
+        if !active() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let reply = match request {
             Request::Completed(completion) => {
                 if !governed {
@@ -596,6 +641,64 @@ fn serve_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn withdrawal_stops_both_channels_before_dispatching_a_queued_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct Registration(AtomicUsize);
+        impl SettingsRegistration for Registration {
+            fn publish(&self, _: Schema) -> Result<(), settings::Error> {
+                unreachable!()
+            }
+            fn snapshot(&self) -> Result<Snapshot, settings::Error> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(Snapshot {
+                    revision: 1,
+                    values: Default::default(),
+                })
+            }
+        }
+        for stdio in [false, true] {
+            let registration = Registration::default();
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                if stdio {
+                    send(
+                        &mut requests,
+                        &RunRequest::V2(Request::SettingsSnapshot),
+                        MAX_FRAME,
+                    )
+                } else {
+                    send(&mut requests, &Request::SettingsSnapshot, MAX_FRAME)
+                }
+                .unwrap();
+            }
+            let broker = Broker {
+                settings: Some(&registration),
+                ..Default::default()
+            };
+            let active = || registration.0.load(Ordering::Relaxed) == 0;
+            let mut replies = Vec::new();
+            let error = if stdio {
+                broker
+                    .serve_run_while(&requests[..], &mut replies, active)
+                    .unwrap_err()
+            } else {
+                broker
+                    .serve_while(&requests[..], &mut replies, active)
+                    .unwrap_err()
+            };
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(registration.0.load(Ordering::Relaxed), 1);
+            let mut wire = replies.as_slice();
+            assert!(matches!(
+                receive::<StateResult<Reply>>(&mut wire, MAX_FRAME).unwrap(),
+                Some(Ok(Reply::SettingsSnapshot(Ok(_))))
+            ));
+            assert!(wire.is_empty());
+        }
+    }
+
     #[test]
     fn a_lost_state_channel_explains_its_retirement_once() {
         let (send, receive) = std::sync::mpsc::channel();

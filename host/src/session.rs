@@ -3,6 +3,7 @@
 //! subscribe to session events and contribute preferences before PLAY.
 //! Neither interface grants authority to refuse or terminate a stream.
 
+pub mod desktop;
 pub mod screens;
 #[cfg(feature = "worker")]
 pub mod worker;

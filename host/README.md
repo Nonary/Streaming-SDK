@@ -154,6 +154,44 @@ impl StreamHooks for Controller {
 
 Use `before` to inspect input, `after` to inspect the result, or `push` to wrap the operation. The first registered handler runs first on entry and last on return. `append` installs a whole group inside earlier ones. Calling `next.call` consumes the continuation. Preserve the downstream disposition on a transparent pass-through. A replacement or degraded outcome needs its own decision. Treat `Ok(None)` as ordinary idle when the provider contract allows it. Audio hooks receive encoded Opus packets. Keep their clock and packet duration intact. Capture and encoder hooks receive owned frames. Respect their fences, format and retention rules.
 
+## Declare a provider or permission request
+
+Trusted Windows distributions can group [desktop providers](src/session/desktop.rs) under a single module ID at registration. A managed desktop supplies launch, desktop creation, controllers and job limiting together. Use ordinary `StreamHooks` for chainable filters. Keep physical resource acquisition and release in the provider lifecycle.
+
+The `interfaces` feature exposes [privileges::Request](src/privileges.rs). Validate the request, include it under `privileges` in a v2 manifest, then sign the entire package. Choose `user` (the default) for ordinary access or `admin` for specific host-mediated operations. Both run in the sandbox. The sandbox cannot activate a `root` package.
+
+List each operation once. A required operation must be available and approved for launch. Omitted optional grants leave the rest of the worker usable. For example, this consumer needs a display service and can use private storage when available.
+
+```json
+{
+  "version": 2,
+  "drivers": [],
+  "privileges": {
+    "level": "user",
+    "required": [{"interface":"example.display","major":1,"operation":"create"}],
+    "optional": [{"interface":"vibeshine.worker","major":1,"operation":"state"}]
+  }
+}
+```
+
+Use the reserved `vibeshine.worker` major 1 interface to request `state`, `settings`, `protected` (Admin only in the sandbox), `network`, `encoder` or `observe`. The host controls concrete resources such as network peers and encoder devices. For outbound service calls, use the actual service identifier, major version and operation.
+
+With the `worker` feature, read the launch snapshot once. Older worker contracts return `None`. An invalid snapshot returns an error.
+
+```rust
+# #[cfg(feature = "worker")]
+# fn private_storage_available() -> Result<bool, vibeshine_sdk::interfaces::InterfaceError> {
+use vibeshine_sdk::privileges::{EffectiveGrants, WORKER_INTERFACE, WORKER_MAJOR};
+
+let snapshot = EffectiveGrants::from_env()?;
+let can_store = snapshot.as_ref()
+    .is_some_and(|grants| grants.allows(WORKER_INTERFACE, WORKER_MAJOR, "state"));
+# Ok(can_store)
+# }
+```
+
+Treat the snapshot as a hint for optional features. It describes the policy revision at activation. The broker enforces access independently. Handle denial or channel closure if an operator revokes access during a run.
+
 ## Log a plugin failure
 
 When a decision removes, skips or reduces a requested feature, log it where the decision is made. Tell the user what happened, what caused it and what they will experience. This applies even when the operation returns success. For example, a display plugin that has established a lookup timeout and decided to continue without a screen can report the following warning.

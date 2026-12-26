@@ -139,3 +139,83 @@ mod tests {
         assert!(decision.check_result(false).is_ok());
     }
 }
+
+/// Trusted local Windows adapters. A command handoff may invoke the host's
+/// process creator once, under the verified interactive user's profile.
+#[cfg(windows)]
+pub mod windows {
+    use crate::{frame_limiter::FrameRate, lifecycle::ProviderContext, logging::Logger};
+    use std::{
+        io,
+        os::windows::io::OwnedHandle,
+        sync::{
+            Arc, Weak,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
+
+    pub type CreateProcess<'a> = Box<dyn FnOnce(&str, &str) -> io::Result<OwnedHandle> + 'a>;
+    #[derive(Clone, Copy)]
+    pub struct DesktopLaunch {
+        pub handles: fn(&str) -> bool,
+        pub launch: fn(&Logger, u32, &str, CreateProcess<'_>) -> io::Result<OwnedHandle>,
+    }
+
+    /// Trusted native launcher for the host's fixed, standard-user worker.
+    /// The host supplies a fresh local rendezvous ID. No command, password
+    /// or client-supplied argument is part of this call. The returned handle
+    /// must pin the verified worker until the host attaches its job.
+    pub type DesktopWorker = Arc<dyn Fn(&Logger, &str) -> io::Result<OwnedHandle> + Send + Sync>;
+
+    /// Per-pairing bindings for a Windows desktop. Creating a binding must
+    /// be side-effect free. Provision resources only on the launch worker.
+    /// Input still passes through the host's live permission check.
+    #[derive(Clone)]
+    pub struct ClientDesktop {
+        pub worker: DesktopWorker,
+        pub preparation: Arc<dyn crate::session::StreamHooks>,
+        pub gamepads: Arc<dyn crate::session::StreamHooks>,
+        pub limiter: JobLimiter,
+    }
+
+    /// Receives an opaque pairing ID and the saved human-readable label.
+    /// The label is untrusted and may change or be shared by other devices.
+    pub type ClientDesktopFactory = Arc<dyn Fn(&str, &str) -> ClientDesktop + Send + Sync>;
+
+    /// Distinguish a quick pause/resume from uninterrupted activity even
+    /// when both transitions happen between two samples. Only the host writes.
+    #[derive(Clone, Default)]
+    pub struct Activity(Arc<AtomicU64>);
+
+    impl Activity {
+        pub fn set_connected(&self, connected: bool) {
+            if connected {
+                self.0.fetch_or(1, Ordering::Release);
+            } else {
+                let n = self.0.load(Ordering::Relaxed);
+                self.0.store(n.wrapping_add(n & 1), Ordering::Release);
+            }
+        }
+        pub fn reader(&self) -> ActivityReader {
+            ActivityReader(self.0.clone())
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct ActivityReader(Arc<AtomicU64>);
+
+    impl ActivityReader {
+        pub fn generation(&self) -> Option<u64> {
+            let n = self.0.load(Ordering::Acquire);
+            (n & 1 != 0).then_some(n)
+        }
+    }
+
+    /// A weak reference prevents an idle helper extending the lifetime of
+    /// the application's kill-on-close job. Never use global profile fallback.
+    pub type JobLimiter = Arc<
+        dyn Fn(&ProviderContext, Weak<OwnedHandle>, ActivityReader, FrameRate) -> io::Result<()>
+            + Send
+            + Sync,
+    >;
+}
