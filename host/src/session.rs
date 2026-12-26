@@ -12,6 +12,7 @@ pub const FRAME_PLAN: crate::interfaces::extensions::Hook<StreamInfo, ColorMatri
     crate::interfaces::extensions::Hook::new("session.frame_plan.v1");
 
 pub mod desktop;
+pub mod processing;
 pub mod screens;
 #[cfg(feature = "worker")]
 pub mod worker;

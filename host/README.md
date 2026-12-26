@@ -156,6 +156,8 @@ Use `before` to inspect input, `after` to inspect the result, or `push` to wrap 
 
 ## Declare a provider or permission request
 
+Amaterasu registers trusted core modules directly in the host. They run with the host's OS identity and need no worker privilege declaration. Keep their native provider callbacks and resource ownership checks. For a third-party package, use the signed worker contract below. A `root` request cannot turn a package into a built-in.
+
 Trusted Windows distributions can group [desktop providers](src/session/desktop.rs) under a single module ID at registration. A managed desktop supplies launch, desktop creation, controllers and job limiting together. Use ordinary `StreamHooks` for chainable filters. Keep physical resource acquisition and release in the provider lifecycle.
 
 The `interfaces` feature exposes [privileges::Request](src/privileges.rs). Validate the request, include it under `privileges` in a v2 manifest, then sign the entire package. Choose `user` (the default) for ordinary access or `admin` for specific host-mediated operations. Both run in the sandbox. The sandbox cannot activate a `root` package.
@@ -174,7 +176,7 @@ List each operation once. A required operation must be available and approved fo
 }
 ```
 
-Use the reserved `vibeshine.worker` major 1 interface to request `state`, `settings`, `protected` (Admin only in the sandbox), `network`, `encoder`, `observe`, `frame_plan` or `process`. The host controls concrete resources such as network peers and encoder devices. For outbound service calls, use the actual service identifier, major version and operation.
+Use the reserved `vibeshine.worker` major 1 interface to request `state`, `settings`, `protected` (Admin only in the sandbox), `network`, `encoder`, `observe`, `frame_plan`, `audio_plan`, `input_plan`, `gamepad_plan`, `launch_plan` or `process`. The host controls concrete resources such as network peers and encoder devices. For outbound service calls, use the actual service identifier, major version and operation.
 
 With the `worker` feature, read the launch snapshot once. Older worker contracts return `None`. An invalid snapshot returns an error.
 
@@ -395,6 +397,19 @@ fn poll(services: &dyn Services, cursor: &mut Cursor) -> Result<Option<u32>, Int
 Use `SCALE.method("example.math", 1, 0, "double")` to declare a matching participant. Each invocation requires the hook grant and all participant grants. Up to eight methods share one deadline. Each contribution is limited to 2,048 serialized bytes. Failed or oversized results leave the previous input in place. A JSON value can still be incompatible with the next typed method.
 
 `Topic::publish` returns the broker's sequence number. `latest` reads the newest event. For ordered delivery, use a separate `Cursor::default()` per topic and registry, or resume with `Cursor::after(sequence)`. `Delivery::missed` counts evicted records. A schema error advances past that record. Publishers and readers need separate grants. The broker supplies the publisher identity and retains up to 64 events of 8,192 bytes each in memory. A registry can span multiple PLAY attempts, so include the generation in a session-specific payload.
+
+## Propose settings for an authorized stream
+
+Build [session_processing](examples/session_processing.rs) with `cargo build --locked --features worker --example session_processing`. The [v2 manifest](examples/session_processing.manifest.json) requests four optional User operations. The [operator graph](examples/session_processing.json) applies to app 42 and limits gamepad changes to local slot zero.
+
+Use `session::worker::add_plan` with a method from `session::processing`. Register just the hooks you need on a single `Router`, then call `publish()`. The callback receives `StreamInfo`, provider context and the decision. Return `decision.fulfill(Ok(Some(plan)))` to contribute or `decision.fulfill(Ok(None))` to abstain. Constructors and JSON decoding enforce the same limits.
+
+* `AUDIO_PLAN` accepts `AudioPlan::new(left, right)` in percent from 0 to 100 before Opus encoding.
+* `INPUT_PLAN` accepts `InputPlan::new(percent)` from 1 to 200 for relative motion.
+* `GAMEPAD_PLAN` accepts `GamepadPlan::new(slots, deadzone, rumble, haptics)`. Use a nonzero bit mask for local slots 0 through 15. The maximum deadzone is 32767. Feedback limits are percentages up to 100.
+* `LAUNCH_PLAN` accepts `LaunchPlan::for_stream(stream, keep_visible, disable_renderer_vsync)` for a fresh direct game launch. The host preserves explicit settings.
+
+Plans carry no raw media, events, handles or arbitrary launch options. The host checks each operation separately and stops using live settings on grant loss. Already queued media and running processes can retain prior effects. Existing `StreamPlan` workers need no changes.
 
 ## Propose a frame effect
 

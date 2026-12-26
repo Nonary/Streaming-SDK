@@ -39,7 +39,8 @@ impl Operation {
         if self.interface == WORKER_INTERFACE {
             let valid = match self.operation.as_str() {
                 "state" | "settings" | "network" | "encoder" | "observe" => true,
-                "frame_plan" | "process" => level == Level::User,
+                "frame_plan" | "audio_plan" | "input_plan" | "gamepad_plan" | "launch_plan"
+                | "process" => level == Level::User,
                 "protected" => level != Level::User,
                 _ => false,
             };
@@ -201,8 +202,15 @@ mod tests {
     }
 
     #[test]
-    fn user_frame_operations_reject_elevated_contexts() {
-        for name in ["process", "frame_plan"] {
+    fn user_processing_operations_reject_elevated_contexts() {
+        for name in [
+            "process",
+            "frame_plan",
+            "audio_plan",
+            "input_plan",
+            "gamepad_plan",
+            "launch_plan",
+        ] {
             let op = worker(name);
             assert!(op.validate(Level::User).is_ok());
             for level in [Level::Admin, Level::Root] {

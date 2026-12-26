@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "drivers": [],
+  "privileges": {
+    "level": "user",
+    "optional": [
+      {
+        "interface": "vibeshine.worker",
+        "major": 1,
+        "operation": "audio_plan"
+      },
+      {
+        "interface": "vibeshine.worker",
+        "major": 1,
+        "operation": "input_plan"
+      },
+      {
+        "interface": "vibeshine.worker",
+        "major": 1,
+        "operation": "gamepad_plan"
+      },
+      {
+        "interface": "vibeshine.worker",
+        "major": 1,
+        "operation": "launch_plan"
+      }
+    ]
+  }
+}

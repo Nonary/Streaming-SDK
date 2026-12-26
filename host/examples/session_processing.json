@@ -1,0 +1,66 @@
+{
+  "processing": {
+    "applications": [
+      42
+    ],
+    "gamepad_slots": 1
+  },
+  "providers": [
+    {
+      "package": {
+        "id": "example.processing",
+        "pinned_key": "plugin.pem",
+        "signature": "plugin.sig",
+        "executable": "worker"
+      },
+      "interface": "example.processing",
+      "major": 1
+    }
+  ],
+  "hooks": [
+    {
+      "name": "session.audio_plan.v1",
+      "timeout_ms": 20,
+      "participants": [
+        {
+          "interface": "example.processing",
+          "major": 1,
+          "operation": "audio"
+        }
+      ]
+    },
+    {
+      "name": "session.input_plan.v1",
+      "timeout_ms": 20,
+      "participants": [
+        {
+          "interface": "example.processing",
+          "major": 1,
+          "operation": "input"
+        }
+      ]
+    },
+    {
+      "name": "session.gamepad_plan.v1",
+      "timeout_ms": 20,
+      "participants": [
+        {
+          "interface": "example.processing",
+          "major": 1,
+          "operation": "gamepad"
+        }
+      ]
+    },
+    {
+      "name": "session.launch_plan.v1",
+      "timeout_ms": 20,
+      "participants": [
+        {
+          "interface": "example.processing",
+          "major": 1,
+          "operation": "launch"
+        }
+      ]
+    }
+  ]
+}

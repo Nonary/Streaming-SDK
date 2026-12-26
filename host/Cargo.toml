@@ -83,3 +83,7 @@ required-features = ["worker"]
 [[example]]
 name = "frame_plan"
 required-features = ["worker"]
+
+[[example]]
+name = "session_processing"
+required-features = ["worker"]

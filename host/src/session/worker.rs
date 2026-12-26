@@ -94,3 +94,22 @@ pub fn publish_frame_plan(
         .map_err(io::Error::other)?;
     router.publish()
 }
+
+/// Register a session processing method on an existing signed worker.
+/// Use a method from [super::processing]. Register only the operations your
+/// plugin supports. Return `decision.fulfill(Ok(None))` to abstain.
+pub fn add_plan<'a, T: serde::Serialize>(
+    router: &mut Router<'a>,
+    method: crate::interfaces::Method<super::StreamInfo, Option<T>>,
+    mut plan: impl FnMut(
+        &super::StreamInfo,
+        &ProviderContext,
+        &mut Decision,
+    ) -> Result<Option<T>, InterfaceError>
+    + 'a,
+) -> Result<(), InterfaceError> {
+    router.add_with_context(method, move |caller, stream, context, decision| {
+        authorize(caller, context, decision)?;
+        plan(&stream, context, decision)
+    })
+}
