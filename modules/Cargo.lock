@@ -701,6 +701,9 @@ dependencies = [
 [[package]]
 name = "streaming-usbip"
 version = "0.1.0"
+dependencies = [
+ "rustix",
+]
 
 [[package]]
 name = "subtle"

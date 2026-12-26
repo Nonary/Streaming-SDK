@@ -2,11 +2,15 @@
 # Use on an idle Mac. Send only synthetic gamepad input through the signed receiver.
 set -euo pipefail
 sdl=0
-if [[ "${1:-}" == --sdl ]]; then
+if [[ "${1:-}" == --sdl-hotplug ]]; then
+    export SDK_TEST_HOTPLUG=1
+    sdl=1
+    shift
+elif [[ "${1:-}" == --sdl ]]; then
     sdl=1
     shift
 fi
-[[ $# -le 1 ]] || { echo "Usage: bash test-profiles.sh [--sdl] [ABSOLUTE_PATH_TO_RECEIVER.app]" >&2; exit 2; }
+[[ $# -le 1 ]] || { echo "Usage: bash test-profiles.sh [--sdl|--sdl-hotplug] [ABSOLUTE_PATH_TO_RECEIVER.app]" >&2; exit 2; }
 src=$(cd "$(dirname "$0")" && pwd -P)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sdk-gamepads.XXXXXXXX")
 watcher=

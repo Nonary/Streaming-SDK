@@ -807,3 +807,78 @@ fn only_request_native_motion_supported_by_both_ends() {
         provider.cleanup().unwrap();
     }
 }
+
+#[test]
+fn disconnect_preserves_enumeration_but_isolates_input_and_feedback() {
+    use streaming_usbip::Device;
+    let (mut dev, handle) = device();
+    let info = dev.info();
+    let mut report = [0; 64];
+    let poll = input(1, 64, [0; 8]);
+    dev.transfer(poll, &mut report).unwrap();
+    let neutral = report[..7].to_vec();
+    handle.apply(state(0, 1)).unwrap();
+    dev.transfer(poll, &mut report).unwrap();
+    assert_ne!(&report[..7], neutral);
+    handle.apply_sdl(SdlGamepad::default()).unwrap();
+    handle.apply(state(0, 1)).unwrap();
+    let reads = handle.reads();
+    assert!(dev.begin_detach());
+    assert_eq!(dev.info(), info);
+    dev.transfer(input(0, 64, [0xa1, 1, 9, 3, 0, 0, 64, 0]), &mut report)
+        .unwrap();
+    assert_eq!(&report[..7], &[9, 1, 2, 3, 4, 5, 6]);
+    dev.transfer(control_out([0, 9, 1, 0, 0, 0, 0, 0], &[]), &mut report)
+        .unwrap();
+    for _ in 0..3 {
+        handle.apply(state(0, 1)).unwrap();
+        dev.transfer(poll, &mut report).unwrap();
+        assert_eq!(&report[..7], neutral);
+        assert_eq!(report[8] & 0xf0, 0);
+    }
+    let mut output_report = [0; 48];
+    output_report[..5].copy_from_slice(&[2, 1, 0, 192, 128]);
+    dev.transfer(output(&output_report), &mut []).unwrap();
+    assert!(handle.feedback().is_empty());
+    assert_eq!(handle.reads(), reads);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "creates virtual gamepads on an idle Mac using SDK_TEST_MACUSBIP"]
+fn cancel_mac_gamepads_while_enumerating() -> io::Result<()> {
+    use std::time::Instant;
+    use streaming_usbip::macos::MacUsbIp;
+    use vibeshine_input_devices::usbip::{GamepadDevice, GamepadProfile};
+
+    let receiver = MacUsbIp::new(std::env::var_os("SDK_TEST_MACUSBIP").expect("receiver bundle"));
+    assert!(receiver.available());
+    // Cancel before spawning, during import, and immediately after the
+    // first report. A first read can precede ATTACH_READY by over a second.
+    for delay in [Some(0), Some(60), Some(120), None, None] {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).unwrap();
+        let bus_id = format!("1-{:024x}", u128::from_le_bytes(bytes) >> 32);
+        let (device, handle) = GamepadDevice::with_profile(
+            GamepadProfile::DualShock4,
+            0,
+            &bus_id,
+            [0, 0x44, 0x41, 0x50, 0x53, 0x02],
+            Default::default(),
+        )?;
+        let mut attachment = receiver.attach(device)?;
+        if let Some(ms) = delay {
+            thread::sleep(Duration::from_millis(ms));
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while handle.reads() == 0 && !attachment.finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(handle.reads() > 0);
+        }
+        attachment.close()?;
+        attachment.close()?;
+        assert!(attachment.finished());
+    }
+    Ok(())
+}

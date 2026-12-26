@@ -16,6 +16,7 @@ fn main() -> std::io::Result<()> {
     let require_feedback = std::env::var_os("SDK_TEST_HID_OUTPUT").is_some();
     let observer = std::env::var_os("SDK_TEST_SDL_DIR").map(std::path::PathBuf::from);
     let check_sdl = observer.is_some();
+    let hotplug = check_sdl && std::env::var_os("SDK_TEST_HOTPLUG").is_some();
     let wait_for_observer = |index| -> std::io::Result<()> {
         if let Some(dir) = &observer {
             let marker = dir.join(format!("ready-{index}"));
@@ -101,7 +102,9 @@ fn main() -> std::io::Result<()> {
         handle.apply_sdl(SdlGamepad::default())?;
         sleep(Duration::from_millis(120));
         let live = !active.finished();
-        let closed = active.close();
+        let closing = std::time::Instant::now();
+        active.close()?;
+        let detach = closing.elapsed();
         let feedback = handle.feedback();
         if check_sdl && xbox {
             // SDL converts the two motor magnitudes to percentages over wired GIP.
@@ -137,15 +140,16 @@ fn main() -> std::io::Result<()> {
             ok &= received;
         }
         println!(
-            "{model:?} {:04x}:{:04x} reads={} live={live} close={closed:?}",
+            "{model:?} {:04x}:{:04x} reads={} live={live} detach={detach:?}",
             info.vendor,
             info.product,
             handle.reads(),
         );
-        ok &= live && closed.is_ok() && handle.reads() > 0;
+        ok &= live && handle.reads() > 0;
         wait_for_observer(index + 1)?;
-        // Give macOS time to finish removing the previous controller.
-        sleep(Duration::from_secs(1));
+        if !hotplug {
+            sleep(Duration::from_secs(1));
+        }
     }
     assert!(ok, "Controller polling, expected rumble or detach failed");
     Ok(())

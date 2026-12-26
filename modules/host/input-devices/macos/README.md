@@ -102,3 +102,16 @@ SDL checks both directions on all gyro axes and the acceleration vector.
 The HID test verifies motor packets independently of SDL. See the
 [macOS controller options](../../../usbip/README.md#xbox-rumble-and-native-motion-on-macos)
 for the Apple GameController setting and sensor units.
+
+To exercise disconnects while an SDL game is still reading the controller,
+use the hotplug mode. It keeps the handle and sensors open until SDL
+reports removal, then proceeds directly to the next virtual device. The
+second command checks cancellation during startup and at the first USB
+read. Run both on an idle Mac with no other controllers connected.
+
+```sh
+export SDK_TEST_MACUSBIP="$app/Contents/Helpers/USBIP Client.app"
+bash test-profiles.sh --sdl-hotplug "$SDK_TEST_MACUSBIP"
+cargo test --locked --manifest-path ../../../Cargo.toml -p vibeshine-input-devices \
+    --test usbip cancel_mac_gamepads_while_enumerating -- --ignored --exact
+```

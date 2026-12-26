@@ -2,6 +2,7 @@
 // that macOS GameController and SDL consume the device's packet format.
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 // Samples correspond to the two alternating poses in usbip_profiles.rs.
 // SDL returns rad/s and m/s². Check the sign and scale of all three axes.
@@ -60,7 +61,8 @@ int main(void) {
     };
     SDL_Gamepad *pad = NULL;
     SDL_JoystickID attached_id = 0;
-    bool pressed = false, released = false;
+    const bool hotplug = getenv("SDK_TEST_HOTPLUG") != NULL;
+    bool pressed = false, released = false, verified = false;
     const Uint16 xbox_products[] = {0x02fd, 0x0b13};
     const Uint16 motors[][2] = {{32768, 0}, {0, 49152}, {65535, 32896}};
     Uint64 attached = 0;
@@ -70,10 +72,14 @@ int main(void) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_GAMEPAD_REMOVED && attached_id && event.gdevice.which == attached_id) {
-                if (pad) {
+                if (!verified || (hotplug && !pad)) {
                     fprintf(stderr, "Controller removed early. Press=%d release=%d pulses=%d motion=%d\n",
                             pressed, released, pulses, poses);
                     goto done;
+                }
+                if (pad) {
+                    SDL_CloseGamepad(pad);
+                    pad = NULL;
                 }
                 attached_id = 0;
                 if (!ready(passed + 1)) goto done;
@@ -87,7 +93,7 @@ int main(void) {
                     goto done;
                 }
                 printf("SDL opened %s\n", SDL_GetGamepadName(pad));
-                pressed = released = false;
+                pressed = released = verified = false;
                 attached = SDL_GetTicks();
                 poses = pulses = 0;
                 if (expected[passed] == SDL_GAMEPAD_TYPE_XBOXONE) {
@@ -128,12 +134,14 @@ int main(void) {
             if (pressed && !south && SDL_abs(x) < 2000 && SDL_abs(y) < 2000 && t < 100)
                 released = true;
 
-            // Let SDL close its HID handle before the receiver detaches. Still
-            // require a removal event for this exact controller instance.
+            // Hotplug exercises the normal game path with an open handle
+            // and active sensors throughout detach. Both modes require SDL
+            // to report removal of this exact instance.
             bool complete = expected[passed] == SDL_GAMEPAD_TYPE_XBOXONE
                 ? pulses == SDL_arraysize(motors) && SDL_GetTicks() - attached >= 2600
                 : poses == 3;
-            if (pressed && released && complete) {
+            verified = pressed && released && complete;
+            if (verified && !hotplug) {
                 SDL_CloseGamepad(pad);
                 pad = NULL;
             }

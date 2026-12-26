@@ -1,12 +1,14 @@
 //! Attach a userspace USB device through the signed MacUSBIP app. No helper
 //! installation, discovery, physical device sharing or elevated privileges.
-use super::{Device, Request, forward::Import, serve};
+mod receiver;
+use super::{Device, DeviceInfo, Request, Transfer, forward::Import, serve};
+use receiver::{Receiver, Stop};
 use std::{
     io::{self, ErrorKind},
     io::{Read, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -56,7 +58,7 @@ impl MacUsbIp {
     /// Returns before OS enumeration. Check finished() and device I/O separately.
     pub fn attach(&self, mut device: impl Device + Send + 'static) -> io::Result<Attachment> {
         let id = device.info().bus_id;
-        let route = Arc::new(Mutex::new(Route::Waiting));
+        let route = Arc::new(Mutex::new(Route::default()));
         let worker = route.clone();
         let app = self.clone();
         let task = thread::Builder::new()
@@ -66,7 +68,17 @@ impl MacUsbIp {
                     &id,
                     &worker,
                     || true,
-                    |stream, _| serve(stream, &mut device, false),
+                    |stream, _| {
+                        serve(
+                            stream,
+                            &mut Export {
+                                device: &mut device,
+                                route: &worker,
+                                draining: None,
+                            },
+                            false,
+                        )
+                    },
                 )
                 .and_then(|imported| {
                     if imported {
@@ -105,7 +117,7 @@ impl MacUsbIp {
             })
         );
         let mut import = Import::accept(wire, vendor, product, &id)?;
-        self.run(&id, &Mutex::new(Route::Waiting), live, |stream, check| {
+        self.run(&id, &Mutex::new(Route::default()), live, |stream, check| {
             import.serve(stream, check)
         })?;
         Ok(())
@@ -132,27 +144,51 @@ impl MacUsbIp {
         if !self.available() {
             return Err(ErrorKind::PermissionDenied.into());
         }
-        if !live() || matches!(*worker.lock().unwrap(), Route::Closed) {
+        if !live() || worker.lock().unwrap().closed {
             return Ok(false);
         }
-        let mut child = Receiver(
-            Command::new(&self.0)
-                .args(["--usbip-cli", "attach", &addr.to_string(), id])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
+        let receiver = Receiver::spawn(Command::new(&self.0).args([
+            "--usbip-cli",
+            "attach",
+            &addr.to_string(),
+            id,
+        ]))?;
+        {
+            let mut state = worker.lock().unwrap();
+            if state.closed {
+                drop(state);
+                receiver.stop(Stop::BeforeImport)?;
+                return Ok(false);
+            }
+            state.receiver = Some(receiver);
+        }
+        let result = Self::serve_receiver(worker, listener, live, &mut handle);
+        Route::close(worker, Stop::TransportEnded)?;
+        result
+    }
+
+    fn serve_receiver(
+        worker: &Mutex<Route>,
+        listener: TcpListener,
+        live: impl Fn() -> bool,
+        mut handle: impl FnMut(&mut TcpStream, &dyn Fn() -> bool) -> io::Result<Request>,
+    ) -> io::Result<bool> {
         let start = Instant::now();
         loop {
-            if !live() || matches!(*worker.lock().unwrap(), Route::Closed) {
+            if !live() {
                 return Ok(false);
             }
             if start.elapsed() > Duration::from_secs(8) {
                 return Err(ErrorKind::TimedOut.into());
             }
-            if child.0.try_wait()?.is_some() {
-                return Err(ErrorKind::ConnectionAborted.into());
+            {
+                let mut state = worker.lock().unwrap();
+                let Some(receiver) = &mut state.receiver else {
+                    return Ok(false);
+                };
+                if receiver.exited()? {
+                    return Err(ErrorKind::ConnectionAborted.into());
+                }
             }
             let (mut stream, _) = match listener.accept() {
                 Ok(s) => s,
@@ -169,49 +205,80 @@ impl MacUsbIp {
             stream.set_write_timeout(Some(Duration::from_secs(1)))?;
             {
                 let mut state = worker.lock().unwrap();
-                if matches!(*state, Route::Closed) {
+                if state.closed {
                     return Ok(false);
                 }
-                *state = Route::Serving(stream.try_clone()?);
+                state.stream = Some(stream.try_clone()?);
             }
             let result = handle(&mut stream, &live);
-            let _ = stream.shutdown(Shutdown::Both);
             let mut state = worker.lock().unwrap();
-            if matches!(*state, Route::Closed) {
+            if state.closed {
                 return Ok(false);
             }
-            *state = Route::Waiting;
             match result {
-                Ok(super::Request::List) => continue,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Ok(super::Request::Import) => return Ok(true),
+                Ok(Request::List) => state.stream = None,
+                Err(e) if e.kind() == ErrorKind::NotFound => state.stream = None,
+                Ok(Request::Import) => return Ok(true),
                 Err(e) => return Err(e),
             }
         }
     }
 }
 
-struct Receiver(Child);
-impl Drop for Receiver {
-    fn drop(&mut self) {
-        // Closing the transport gives the CLI a chance to detach normally.
-        for _ in 0..20 {
-            if matches!(self.0.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
+// Keep servicing pending USB requests while MacUSBIP disconnects its port,
+// allowing only isolated, neutral virtual devices to complete enumeration.
+struct Export<'a, D> {
+    device: &'a mut D,
+    route: &'a Mutex<Route>,
+    draining: Option<bool>,
+}
+
+impl<D: Device> Device for Export<'_, D> {
+    fn info(&self) -> DeviceInfo {
+        self.device.info()
+    }
+
+    fn transfer(&mut self, request: Transfer<'_>, input: &mut [u8]) -> Result<usize, i32> {
+        if self.route.lock().unwrap().closed
+            && !*self
+                .draining
+                .get_or_insert_with(|| self.device.begin_detach())
+        {
+            return Err(-108); // USB -ESHUTDOWN
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.device.transfer(request, input)
     }
 }
 
-enum Route {
-    Waiting,
-    Serving(TcpStream),
-    Closed,
+#[derive(Default)]
+struct Route {
+    receiver: Option<Receiver>,
+    stream: Option<TcpStream>,
+    closed: bool,
 }
-/// Owns exactly one receiver process. Drop closes its connection and joins it.
+
+impl Route {
+    fn close(worker: &Mutex<Self>, reason: Stop) -> io::Result<()> {
+        // Cancellation and transport failure can race. Only the first caller
+        // owns teardown. Do not hold the route lock while the CLI drains.
+        let (receiver, stream) = {
+            let mut state = worker.lock().unwrap();
+            state.closed = true;
+            (state.receiver.take(), state.stream.take())
+        };
+        let reason = if stream.is_some() {
+            reason
+        } else {
+            Stop::BeforeImport
+        };
+        let result = receiver.map_or(Ok(()), |r| r.stop(reason));
+        if let Some(stream) = stream {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        result
+    }
+}
+/// Owns one receiver. Close or drop requests native detach and joins the export.
 pub struct Attachment {
     route: Arc<Mutex<Route>>,
     task: Option<JoinHandle<io::Result<()>>>,
@@ -221,16 +288,12 @@ impl Attachment {
         self.task.as_ref().is_none_or(|t| t.is_finished())
     }
     pub fn close(&mut self) -> io::Result<()> {
-        if let Route::Serving(s) =
-            std::mem::replace(&mut *self.route.lock().unwrap(), Route::Closed)
-        {
-            let _ = s.shutdown(Shutdown::Both);
-        }
+        let result = Route::close(&self.route, Stop::Cancel);
         if let Some(t) = self.task.take() {
             t.join()
                 .map_err(|_| io::Error::other("USB/IP worker failed"))??;
         }
-        Ok(())
+        result
     }
 }
 impl Drop for Attachment {

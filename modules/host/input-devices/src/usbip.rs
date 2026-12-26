@@ -39,6 +39,17 @@ struct State {
     edges: VecDeque<[u8; 64]>,
     unsent_edge: bool,
 }
+impl State {
+    fn new(codec: Box<dyn Reports>) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            codec,
+            feedback: Vec::new(),
+            reads: 0,
+            edges: VecDeque::new(),
+            unsent_edge: false,
+        }))
+    }
+}
 /// One session slot. The input thread and the USB worker share only report state.
 #[derive(Clone)]
 pub struct PadHandle {
@@ -126,7 +137,7 @@ pub struct GamepadDevice {
     profile: GamepadProfile,
     identity: Identity,
     info: DeviceInfo,
-    serial: String,
+    address: [u8; 6],
     state: Arc<Mutex<State>>,
     last: Option<Instant>,
     idle: u8,
@@ -179,13 +190,7 @@ impl GamepadDevice {
         let caps = profile.capabilities(caps);
         let codec = profile.create(address, caps);
         let identity = codec.identity();
-        let state = Arc::new(Mutex::new(State {
-            codec,
-            feedback: Vec::new(),
-            reads: 0,
-            edges: VecDeque::new(),
-            unsent_edge: false,
-        }));
+        let state = State::new(codec);
         let mut descriptors = CONFIG.to_vec();
         descriptors[25..27].copy_from_slice(&(identity.descriptor.len() as u16).to_le_bytes());
         let mut interfaces = vec![[3, 0, 0]];
@@ -219,7 +224,6 @@ impl GamepadDevice {
             configurations: 1,
             interfaces,
         };
-        let serial = address.iter().rev().map(|b| format!("{b:02X}")).collect();
         Ok((
             Self {
                 info,
@@ -227,7 +231,7 @@ impl GamepadDevice {
                 identity,
                 descriptors,
                 audio,
-                serial,
+                address,
                 state: state.clone(),
                 last: None,
                 idle: 0,
@@ -268,10 +272,19 @@ impl GamepadDevice {
             (0x80, 6, 2, 0) => copy(buf, &self.descriptors),
             (0x80, 6, 3, 0) => copy(buf, &[4, 3, 9, 4]),
             (0x80, 6, 3, n) => {
+                let serial: String;
                 let text = match n {
                     1 => self.identity.maker,
                     2 => self.identity.name,
-                    3 => &self.serial,
+                    3 => {
+                        serial = self
+                            .address
+                            .iter()
+                            .rev()
+                            .map(|b| format!("{b:02X}"))
+                            .collect();
+                        &serial
+                    }
                     _ => return Err(STALL),
                 };
                 let mut bytes = vec![2 + 2 * text.len() as u8, 3];
@@ -339,6 +352,17 @@ fn copy(buf: &mut [u8], data: &[u8]) -> Result<usize, i32> {
     Ok(n)
 }
 impl Device for GamepadDevice {
+    fn begin_detach(&mut self) -> bool {
+        // Never reuse a PadHandle, queued button edge, motion sample, or
+        // output route once the slot was removed. Preserve the USB identity
+        // and descriptors until macOS can disconnect the configured port.
+        self.state = State::new(self.profile.create(self.address, Default::default()));
+        if let Some(audio) = &mut self.audio {
+            **audio = audio::Playback::default();
+        }
+        true
+    }
+
     fn info(&self) -> DeviceInfo {
         self.info.clone()
     }

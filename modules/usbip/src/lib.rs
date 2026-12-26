@@ -154,6 +154,15 @@ impl Transfer<'_> {
 /// Return a Linux USB status (e.g. -32 for STALL) on a device-level failure.
 pub trait Device {
     fn info(&self) -> DeviceInfo;
+
+    /// Called at most once if macOS still has outstanding requests on close.
+    /// Return true only after isolating the export from *all* session input
+    /// and feedback. This lets a neutral virtual device finish enumeration
+    /// while its USB port is being removed. By default all requests fail.
+    fn begin_detach(&mut self) -> bool {
+        false
+    }
+
     fn transfer(&mut self, request: Transfer<'_>, input: &mut [u8]) -> Result<usize, i32>;
 }
 
@@ -387,7 +396,7 @@ impl<S: Read + Write> Client<S> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub mod macos;
 
 #[cfg(test)]
