@@ -60,6 +60,11 @@ pub enum Packet {
     Invalid,
 }
 
+/// On a controller with two pads, bit 31 of a gamepad touch contact selects
+/// the second surface. Use a 31-bit finger ID per surface. Primary-only devices
+/// retain the original opaque 32-bit pointer ID.
+pub const SECOND_TOUCHPAD: u32 = 1 << 31;
+
 pub fn decode(kind: u32, data: &[u8]) -> Packet {
     let axis = |high, low| i32::from(i16::from_be_bytes([high, low]));
     use InputEvent::*;
@@ -114,7 +119,7 @@ pub fn decode(kind: u32, data: &[u8]) -> Packet {
                 },
             }
         }
-        (0x55000005, [pad @ 0..=15, phase, 0, 0, ..]) if data.len() == 20 => {
+        (0x55000005, [pad @ 0..=15, phase, 0, surface @ 0..=1, ..]) if data.len() == 20 => {
             let phase = match phase {
                 1 => TouchPhase::Down,
                 2 | 4 => TouchPhase::Up,
@@ -134,9 +139,14 @@ pub fn decode(kind: u32, data: &[u8]) -> Packet {
             } else {
                 (0, 0)
             };
+            let pointer = u32::from_le_bytes(data[4..8].try_into().unwrap());
             GamepadTouch {
                 pad: *pad,
-                contact: u32::from_le_bytes(data[4..8].try_into().unwrap()),
+                contact: if *surface == 1 {
+                    pointer | SECOND_TOUCHPAD
+                } else {
+                    pointer
+                },
                 phase,
                 x,
                 y,

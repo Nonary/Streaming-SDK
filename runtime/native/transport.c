@@ -293,7 +293,7 @@ int ml_pad_arrive(int family, int touchpad, uint16_t output, uint64_t speaker_ow
   if (pad_descriptor_size(family, output) != length || (length && !attributes)) return -1;
   (void)speaker_owner;
   return LiSendControllerArrivalEvent(PLAYER_ONE, PLAYER_ONE_MASK, (uint8_t)family,
-      (buttons ? buttons : 0xf3ff) | (touchpad ? TOUCHPAD_FLAG : 0),
+      buttons,
       LI_CCAP_ANALOG_TRIGGERS | (touchpad ? LI_CCAP_TOUCHPAD : 0) | (output & 0x1ff));
 }
 int ml_pad_touch(uint8_t surface, uint8_t event, uint32_t finger, float x, float y, float pressure) {

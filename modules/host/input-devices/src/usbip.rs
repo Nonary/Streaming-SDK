@@ -1,6 +1,8 @@
-//! Emulate a wired DualSense from ordinary SDK controller events.
+//! Emulate a wired USB gamepad from ordinary SDK controller events.
 //! The application retains control over authorization and the USB/IP transport.
-use crate::dualsense_report::{DESCRIPTOR, DualSenseReport, accepts_sensor_command};
+mod reports;
+pub use reports::GamepadProfile;
+use reports::{Identity, Reports};
 use std::{
     collections::VecDeque,
     io,
@@ -20,19 +22,18 @@ const STALL: i32 = -32;
 const DEVICE: [u8; 18] = [
     18, 1, 0, 2, 0, 0, 0, 64, 0x4c, 0x05, 0xe6, 0x0c, 0, 1, 1, 2, 3, 1,
 ];
-const REPORT_LEN: [u8; 2] = (DESCRIPTOR.len() as u16).to_le_bytes();
 // Full speed, one HID interface, interrupt IN and OUT. Optional audio follows these descriptors.
 #[rustfmt::skip]
 const CONFIG: [u8; 41] = [
     9, 2, 41, 0, 1, 1, 0, 0x80, 100, // configuration
     9, 4, 0, 0, 2, 3, 0, 0, 0,       // interface
-    9, 0x21, 0x11, 1, 0, 1, 0x22, REPORT_LEN[0], REPORT_LEN[1],
+    9, 0x21, 0x11, 1, 0, 1, 0x22, 0, 0,
     7, 5, 0x81, 3, 64, 0, 1,         // IN
     7, 5, 0x02, 3, 64, 0, 1,         // OUT
 ];
 
 struct State {
-    codec: DualSenseReport,
+    codec: Box<dyn Reports>,
     feedback: Vec<GamepadEffect>,
     reads: u64,
     edges: VecDeque<[u8; 64]>,
@@ -77,9 +78,7 @@ impl PadHandle {
         let after = state.codec.current();
         // Preserve short button presses and touch contacts between USB polls.
         // Coalesce analog updates and avoid replaying input from enumeration.
-        if state.reads != 0
-            && (before[8..11] != after[8..11] || before[33] != after[33] || before[37] != after[37])
-        {
+        if state.reads != 0 && state.codec.edge(&before, &after) {
             if state.unsent_edge {
                 if state.edges.len() == 8 {
                     state.edges.pop_front();
@@ -100,7 +99,9 @@ impl PadHandle {
 }
 
 /// One virtual device for use with streaming_usbip::serve.
-pub struct DualSenseDevice {
+pub struct GamepadDevice {
+    profile: GamepadProfile,
+    identity: Identity,
     info: DeviceInfo,
     serial: String,
     state: Arc<Mutex<State>>,
@@ -110,8 +111,27 @@ pub struct DualSenseDevice {
     descriptors: Vec<u8>,
     audio: Option<Box<audio::Playback>>,
 }
-impl DualSenseDevice {
+/// Compatibility name for existing DualSense-only callers.
+pub type DualSenseDevice = GamepadDevice;
+impl GamepadDevice {
+    /// Create a DualSense. Use with_profile to select another USB layout.
     pub fn new(
+        pad: u8,
+        bus_id: &str,
+        address: [u8; 6],
+        caps: GamepadCapabilities,
+    ) -> io::Result<(Self, PadHandle)> {
+        Self::with_profile(GamepadProfile::DualSense, pad, bus_id, address, caps)
+    }
+
+    pub fn profile(&self) -> GamepadProfile {
+        self.profile
+    }
+
+    /// Attach one device. For a local SDL source use GamepadProfile::from_sdl
+    /// and feed each mapped snapshot into PadHandle::apply_sdl.
+    pub fn with_profile(
+        profile: GamepadProfile,
         pad: u8,
         bus_id: &str,
         address: [u8; 6],
@@ -126,14 +146,18 @@ impl DualSenseDevice {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let caps = profile.capabilities(caps);
+        let codec = profile.create(address, caps);
+        let identity = codec.identity();
         let state = Arc::new(Mutex::new(State {
-            codec: DualSenseReport::new(address, caps),
+            codec,
             feedback: Vec::new(),
             reads: 0,
             edges: VecDeque::new(),
             unsent_edge: false,
         }));
         let mut descriptors = CONFIG.to_vec();
+        descriptors[25..27].copy_from_slice(&(identity.descriptor.len() as u16).to_le_bytes());
         let mut interfaces = vec![[3, 0, 0]];
         let audio = caps.pcm_haptics.then(|| {
             descriptors.extend_from_slice(audio::FUNCTION);
@@ -149,9 +173,9 @@ impl DualSenseDevice {
             bus: 1,
             number: u16::from(pad) + 1,
             speed: 2,
-            vendor: 0x054c,
-            product: 0x0ce6,
-            revision: 0x0100,
+            vendor: identity.vendor,
+            product: identity.product,
+            revision: identity.revision,
             class: if audio.is_some() {
                 [0xef, 2, 1]
             } else {
@@ -165,6 +189,8 @@ impl DualSenseDevice {
         Ok((
             Self {
                 info,
+                profile,
+                identity,
                 descriptors,
                 audio,
                 serial,
@@ -177,11 +203,11 @@ impl DualSenseDevice {
         ))
     }
     fn output(&mut self, data: &[u8]) -> Result<usize, i32> {
-        if data.len() < 48 || data.len() > 64 || data[0] != 2 {
+        if data.is_empty() || data.len() > 64 {
             return Err(STALL);
         }
         let mut s = self.state.lock().unwrap();
-        let effects = s.codec.output(data);
+        let effects = s.codec.output(data).ok_or(STALL)?;
         if s.feedback.len() + effects.len() > 128 {
             return Err(-16);
         }
@@ -200,14 +226,17 @@ impl DualSenseDevice {
             (0x80, 6, 1, 0) => {
                 let mut device = DEVICE;
                 device[4..7].copy_from_slice(&self.info.class);
+                device[8..10].copy_from_slice(&self.info.vendor.to_le_bytes());
+                device[10..12].copy_from_slice(&self.info.product.to_le_bytes());
+                device[12..14].copy_from_slice(&self.info.revision.to_le_bytes());
                 copy(buf, &device)
             }
             (0x80, 6, 2, 0) => copy(buf, &self.descriptors),
             (0x80, 6, 3, 0) => copy(buf, &[4, 3, 9, 4]),
             (0x80, 6, 3, n) => {
                 let text = match n {
-                    1 => "Sony Interactive Entertainment",
-                    2 => "Wireless Controller",
+                    1 => self.identity.maker,
+                    2 => self.identity.name,
                     3 => &self.serial,
                     _ => return Err(STALL),
                 };
@@ -215,8 +244,8 @@ impl DualSenseDevice {
                 bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
                 copy(buf, &bytes)
             }
-            (0x81, 6, 0x21, 0) if index == 0 => copy(buf, &CONFIG[18..27]),
-            (0x81, 6, 0x22, 0) if index == 0 => copy(buf, DESCRIPTOR),
+            (0x81, 6, 0x21, 0) if index == 0 => copy(buf, &self.descriptors[18..27]),
+            (0x81, 6, 0x22, 0) if index == 0 => copy(buf, self.identity.descriptor),
             (0x80..=0x82, 0, 0, 0) => copy(buf, &[0, 0]),
             (0x80, 8, 0, 0) => copy(buf, &[self.configuration]),
             (0, 9, 0, n @ 0..=1) => {
@@ -248,9 +277,19 @@ impl DualSenseDevice {
                 buf,
                 &self.state.lock().unwrap().codec.feature(id).ok_or(STALL)?,
             ),
-            (0xa1, 1, 1, 1) => copy(buf, &self.state.lock().unwrap().codec.input()),
-            (0x21, 9, 2, 2) => self.output(r.data),
-            (0x21, 9, 3, 8) if accepts_sensor_command(r.data) => Ok(r.data.len()),
+            (0xa1, 1, 1, id) if id == self.identity.input_id => {
+                let mut state = self.state.lock().unwrap();
+                let mut report = state.codec.current();
+                state.codec.stamp(&mut report);
+                copy(buf, &report[..self.identity.length])
+            }
+            (0x21, 9, 2, id) if r.data.first() == Some(&id) => self.output(r.data),
+            (0x21, 9, 3, id)
+                if r.data.first() == Some(&id)
+                    && self.state.lock().unwrap().codec.set_feature(r.data) =>
+            {
+                Ok(r.data.len())
+            }
             (0x21, 10, rate, _) => {
                 self.idle = rate;
                 Ok(0)
@@ -265,7 +304,7 @@ fn copy(buf: &mut [u8], data: &[u8]) -> Result<usize, i32> {
     buf[..n].copy_from_slice(&data[..n]);
     Ok(n)
 }
-impl Device for DualSenseDevice {
+impl Device for GamepadDevice {
     fn info(&self) -> DeviceInfo {
         self.info.clone()
     }
@@ -283,16 +322,15 @@ impl Device for DualSenseDevice {
                 self.last = Some(Instant::now());
                 let mut s = self.state.lock().unwrap();
                 s.reads = s.reads.saturating_add(1);
-                let latest = s.codec.input();
-                if let Some(mut edge) = s.edges.pop_front() {
-                    // Sequence and timestamp always reflect the current poll.
-                    edge[7] = latest[7];
-                    edge[28..32].copy_from_slice(&latest[28..32]);
-                    copy(buf, &edge)
-                } else {
-                    s.unsent_edge = false;
-                    copy(buf, &latest)
+                if let Some((reply, length)) = s.codec.reply() {
+                    return copy(buf, &reply[..length]);
                 }
+                let mut report = s.edges.pop_front().unwrap_or_else(|| {
+                    s.unsent_edge = false;
+                    s.codec.current()
+                });
+                s.codec.stamp(&mut report);
+                copy(buf, &report[..self.identity.length])
             }
             (2, false) if self.configuration == 1 => self.output(r.data),
             (3, false) if self.configuration == 1 && r.length == r.data.len() => {

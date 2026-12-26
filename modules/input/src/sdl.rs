@@ -1,6 +1,105 @@
 //! SDL2 GameController and SDL3 Gamepad input, independent of the SDL library.
 //! Read one coherent mapped snapshot per controller in the caller's event loop.
 
+/// Physical controller model, independent of the application's SDL bindings.
+/// The Moonlight arrival packet carries a family, not this finer distinction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SdlModel {
+    #[default]
+    Unknown,
+    Xbox360,
+    XboxOne,
+    XboxSeries,
+    DualShock3,
+    DualShock4,
+    DualSense,
+    SwitchPro,
+    JoyCon,
+    Steam,
+}
+
+impl SdlModel {
+    /// Use SDL_GameControllerGetType, GetVendor and GetProduct from SDL2.
+    /// Pass zero for missing IDs. SDL2 and SDL3 type numbers are different.
+    pub const fn from_sdl2(kind: i32, vid: u16, pid: u16) -> Self {
+        let model = match kind {
+            1 => Self::Xbox360,
+            2 => Self::XboxOne,
+            3 => Self::DualShock3,
+            4 => Self::DualShock4,
+            5 => Self::SwitchPro,
+            7 => Self::DualSense,
+            11..=13 => Self::JoyCon,
+            _ => Self::Unknown,
+        };
+        model.with_ids(vid, pid)
+    }
+
+    /// Use SDL_GetGamepadType, SDL_GetGamepadVendor and SDL_GetGamepadProduct
+    /// from SDL3. Pass zero for missing IDs.
+    pub const fn from_sdl3(kind: i32, vid: u16, pid: u16) -> Self {
+        let model = match kind {
+            2 => Self::Xbox360,
+            3 => Self::XboxOne,
+            4 => Self::DualShock3,
+            5 => Self::DualShock4,
+            6 => Self::DualSense,
+            7 => Self::SwitchPro,
+            8..=10 => Self::JoyCon,
+            12 => Self::Steam,
+            _ => Self::Unknown,
+        };
+        model.with_ids(vid, pid)
+    }
+
+    // SDL's src/joystick/{usb_ids.h,controller_list.h}. Some drivers expose
+    // only a generic mapping. Never infer a model from the vendor alone.
+    const fn with_ids(self, vid: u16, pid: u16) -> Self {
+        match (vid, pid) {
+            // SDL groups Series controllers with Xbox One. Older mappings
+            // can also identify a DualSense as an earlier PlayStation pad.
+            (0x045e, 0x0b12 | 0x0b13) => Self::XboxSeries,
+            (0x054c, 0x0ce6 | 0x0df2) => Self::DualSense,
+            // SDL2 has no Steam type. Exclude Steam Input's virtual 0x11ff,
+            // which can represent a different physical controller.
+            (
+                0x28de,
+                0x1101
+                | 0x1102
+                | 0x1105
+                | 0x1106
+                | 0x1142
+                | 0x1201
+                | 0x1202
+                | 0x1205
+                | 0x1302..=0x1305,
+            ) => Self::Steam,
+            _ if !matches!(self, Self::Unknown) => self,
+            (0x045e, 0x028e | 0x02a1 | 0x0719) => Self::Xbox360,
+            (
+                0x045e,
+                0x02d1
+                | 0x02dd
+                | 0x02e0
+                | 0x02e3
+                | 0x02ea
+                | 0x02fd
+                | 0x02ff
+                | 0x0b00
+                | 0x0b05
+                | 0x0b0a
+                | 0x0b0c
+                | 0x0b20..=0x0b22,
+            ) => Self::XboxOne,
+            (0x054c, 0x0268) => Self::DualShock3,
+            (0x054c, 0x05c4 | 0x05c5 | 0x09cc | 0x0ba0) => Self::DualShock4,
+            (0x057e, 0x2009 | 0x2069) => Self::SwitchPro,
+            (0x057e, 0x2006..=0x2008 | 0x200e | 0x2066..=0x2068) => Self::JoyCon,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// A snapshot in SDL's logical ordering. Raw joystick indices are device specific.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SdlGamepad {
@@ -91,6 +190,58 @@ impl SdlGamepad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdl_type_numbers_are_version_specific() {
+        use SdlModel::*;
+        for (sdl2, sdl3, model) in [
+            (1, 2, Xbox360),
+            (2, 3, XboxOne),
+            (3, 4, DualShock3),
+            (4, 5, DualShock4),
+            (5, 7, SwitchPro),
+            (7, 6, DualSense),
+            (11, 8, JoyCon),
+            (12, 9, JoyCon),
+            (13, 10, JoyCon),
+        ] {
+            assert_eq!(SdlModel::from_sdl2(sdl2, 0, 0), model);
+            assert_eq!(SdlModel::from_sdl3(sdl3, 0, 0), model);
+        }
+        assert_eq!(SdlModel::from_sdl3(12, 0, 0), Steam);
+        assert_eq!(SdlModel::from_sdl2(6, 0, 0), Unknown); // virtual
+        assert_eq!(SdlModel::from_sdl3(11, 0, 0), Unknown); // GameCube
+    }
+
+    #[test]
+    fn device_ids_resolve_generic_mappings_and_refine_shared_types() {
+        use SdlModel::*;
+        for (vid, pid, model) in [
+            (0x045e, 0x028e, Xbox360),
+            (0x045e, 0x02d1, XboxOne),
+            (0x045e, 0x0b12, XboxSeries),
+            (0x054c, 0x0268, DualShock3),
+            (0x054c, 0x09cc, DualShock4),
+            (0x054c, 0x0df2, DualSense),
+            (0x057e, 0x2009, SwitchPro),
+            (0x057e, 0x2006, JoyCon),
+            (0x28de, 0x1205, Steam),
+            (0x28de, 0x1302, Steam),
+            (0x28de, 0x1303, Steam),
+            (0x28de, 0x11ff, Unknown),
+            (0x054c, 0x1302, Unknown),
+            (0x28de, 0, Unknown),
+        ] {
+            assert_eq!(SdlModel::from_sdl2(0, vid, pid), model);
+            assert_eq!(SdlModel::from_sdl3(1, vid, pid), model);
+        }
+        assert_eq!(SdlModel::from_sdl2(2, 0x045e, 0x0b13), XboxSeries);
+        assert_eq!(SdlModel::from_sdl3(3, 0x045e, 0x0b12), XboxSeries);
+        assert_eq!(SdlModel::from_sdl2(4, 0x054c, 0x0ce6), DualSense);
+        assert_eq!(SdlModel::from_sdl2(6, 0x28de, 0x1302), Steam);
+        assert_eq!(SdlModel::from_sdl2(-1, 0, 0), Unknown);
+        assert_eq!(SdlModel::from_sdl3(i32::MAX, 0, 0), Unknown);
+    }
 
     #[test]
     fn wire_layout_matches_moonlight_with_extended_buttons_and_extreme_axes() {

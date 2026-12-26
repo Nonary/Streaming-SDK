@@ -1,4 +1,4 @@
-use super::{DualSenseDevice, PadHandle, SessionPcm, pcm_input::Routes};
+use super::{GamepadDevice, GamepadProfile, PadHandle, SessionPcm, pcm_input::Routes};
 use std::{
     collections::BTreeMap,
     io,
@@ -26,6 +26,8 @@ struct Slot<A> {
     playback: Option<super::native_pcm::Worker>,
     attachment: A,
     handle: PadHandle,
+    profile: GamepadProfile,
+    snapshot: Option<InputEvent>,
     caps: GamepadCapabilities,
     started: Instant,
     pending: Option<Decision>,
@@ -40,7 +42,8 @@ pub struct UsbIpGamepads<P, F, A> {
     slots: BTreeMap<u8, Slot<A>>,
     failed: BTreeMap<u8, (Option<Instant>, Decision)>,
     feedback: Vec<GamepadFeedback>,
-    capabilities: BTreeMap<u8, GamepadCapabilities>,
+    fixed: Option<GamepadProfile>,
+    announced: BTreeMap<u8, (GamepadProfile, GamepadCapabilities)>,
     pcm_negotiated: bool,
     routes: Option<Routes>,
     #[cfg(target_os = "macos")]
@@ -50,7 +53,7 @@ pub struct UsbIpGamepads<P, F, A> {
 
 impl<P, F, A> UsbIpGamepads<P, F, A>
 where
-    F: FnMut(DualSenseDevice) -> io::Result<A>,
+    F: FnMut(GamepadDevice) -> io::Result<A>,
     A: Attachment,
 {
     pub fn new(desktop: P, logger: Logger, attach: F) -> Self {
@@ -61,7 +64,8 @@ where
             slots: BTreeMap::new(),
             failed: BTreeMap::new(),
             feedback: Vec::new(),
-            capabilities: BTreeMap::new(),
+            fixed: None,
+            announced: BTreeMap::new(),
             pcm_negotiated: false,
             routes: None,
             #[cfg(target_os = "macos")]
@@ -69,6 +73,12 @@ where
             closed: false,
         }
     }
+    /// Override automatic per-slot family selection for this session.
+    pub fn with_profile(mut self, profile: GamepadProfile) -> Self {
+        self.fixed = Some(profile);
+        self
+    }
+
     /// Allow waveform haptics on this session only after transport negotiation.
     /// Each controller must independently advertise its own PCM capability.
     pub fn with_pcm(mut self, negotiated: bool) -> Self {
@@ -134,7 +144,12 @@ where
         self.failed.insert(pad, (Some(Instant::now()), d.clone()));
         d
     }
-    fn open(&mut self, pad: u8, caps: GamepadCapabilities) -> io::Result<()> {
+    fn open(
+        &mut self,
+        pad: u8,
+        profile: GamepadProfile,
+        caps: GamepadCapabilities,
+    ) -> io::Result<()> {
         let mut bytes = [0u8; 18];
         getrandom::fill(&mut bytes).map_err(|_| io::Error::other("device identity unavailable"))?;
         let nonce = u128::from_le_bytes(bytes[..16].try_into().unwrap());
@@ -143,7 +158,7 @@ where
         address[5] = (address[5] & 0xfc) | 2;
         let mut native = caps;
         native.pcm_haptics &= self.routes.is_none();
-        let (dev, handle) = DualSenseDevice::new(pad, &bus_id, address, native)?;
+        let (dev, handle) = GamepadDevice::with_profile(profile, pad, &bus_id, address, native)?;
         let route = self
             .routes
             .as_ref()
@@ -177,6 +192,8 @@ where
                 playback,
                 attachment,
                 handle,
+                profile,
+                snapshot: None,
                 caps,
                 started: Instant::now(),
                 pending: None,
@@ -201,31 +218,46 @@ where
         }
         if matches!(event, InputEvent::GamepadState { active_mask, .. } if active_mask & (1 << pad) == 0)
         {
-            self.capabilities.remove(&pad);
+            self.announced.remove(&pad);
             return match self.remove(pad) {
                 Ok(()) => Decision::fulfilled(),
                 Err(_) => self.skipped("The receiver stopped before controller detach"),
             };
         }
+        let prior = self.announced.get(&pad).copied();
         if let InputEvent::GamepadConnected {
-            mut capabilities, ..
+            family,
+            mut capabilities,
+            ..
         } = event
         {
             capabilities.pcm_haptics &= self.pcm_negotiated;
-            self.capabilities.insert(pad, capabilities);
+            let profile = self
+                .fixed
+                .unwrap_or_else(|| GamepadProfile::from_family(family));
+            self.announced
+                .insert(pad, (profile, profile.capabilities(capabilities)));
         }
-        let announced = self.capabilities.get(&pad).copied();
+        let announced = self.announced.get(&pad).copied();
         if let Some((Some(since), d)) = self.failed.get(&pad)
             && since.elapsed() < Duration::from_secs(5)
         {
             return d.clone();
         }
+        let mut replay = None;
         if let Some(slot) = self.slots.get(&pad) {
             if slot.attachment.finished() {
                 return self.failure(pad);
             }
-            if announced.is_some_and(|caps| slot.caps != caps) && self.remove(pad).is_err() {
-                return self.failure(pad);
+            if announced.is_some_and(|pair| (slot.profile, slot.caps) != pair) {
+                // A state packet can precede the first announcement. Never
+                // replay an old controller's held buttons on a replacement.
+                if prior.is_none() {
+                    replay = slot.snapshot;
+                }
+                if self.remove(pad).is_err() {
+                    return self.failure(pad);
+                }
             }
         }
         if !self.slots.contains_key(&pad) {
@@ -255,22 +287,31 @@ where
                     .1
                     .clone();
             }
-            if self
-                .open(
-                    pad,
-                    announced.unwrap_or(GamepadCapabilities {
+            let (profile, caps) = announced.unwrap_or_else(|| {
+                (
+                    self.fixed.unwrap_or_default(),
+                    GamepadCapabilities {
                         rumble: true,
                         ..Default::default()
-                    }),
+                    },
                 )
-                .is_err()
-            {
+            });
+            if self.open(pad, profile, caps).is_err() {
                 return self.failure(pad);
             }
         }
         let slot = self.slots.get_mut(&pad).unwrap();
+        if let Some(sample) = replay {
+            if slot.handle.apply(sample).is_err() {
+                return self.failure(pad);
+            }
+            slot.snapshot = Some(sample);
+        }
         if slot.handle.apply(event).is_err() {
             return self.skipped("Unsupported controller event");
+        }
+        if matches!(event, InputEvent::GamepadState { .. }) {
+            slot.snapshot = Some(event);
         }
         if slot.handle.reads() == 0 {
             return slot
@@ -304,7 +345,7 @@ where
 
 impl<P: InputProvider, F, A> InputProvider for UsbIpGamepads<P, F, A>
 where
-    F: FnMut(DualSenseDevice) -> io::Result<A>,
+    F: FnMut(GamepadDevice) -> io::Result<A>,
     A: Attachment,
 {
     fn apply(&mut self, event: InputEvent, decision: &mut Decision) -> ProviderResult<()> {
@@ -371,7 +412,7 @@ where
         }
         self.feedback.clear();
         self.failed.clear();
-        self.capabilities.clear();
+        self.announced.clear();
         let result = self.desktop.cleanup();
         if failed {
             return Err(CleanupFailure::new(
@@ -433,8 +474,24 @@ pub fn with_macusbip_source<P: InputProvider>(
     negotiated: bool,
     on_pcm: Option<&(dyn Fn(SessionPcm) + Send + Sync)>,
 ) -> impl InputProvider + use<P> {
+    with_macusbip_profile(desktop, logger, negotiated, on_pcm, None)
+}
+
+/// Attach the selected HID model, or use the family announced for each slot.
+#[cfg(target_os = "macos")]
+pub fn with_macusbip_profile<P: InputProvider>(
+    desktop: P,
+    logger: Logger,
+    negotiated: bool,
+    on_pcm: Option<&(dyn Fn(SessionPcm) + Send + Sync)>,
+    profile: Option<GamepadProfile>,
+) -> impl InputProvider + use<P> {
     let receiver = streaming_usbip::macos::MacUsbIp::default();
     let provider = UsbIpGamepads::new(desktop, logger, move |dev| receiver.attach(dev));
+    let provider = match profile {
+        Some(p) => provider.with_profile(p),
+        None => provider,
+    };
     if let Some(callback) = on_pcm.filter(|_| negotiated) {
         let (provider, wave) = provider.with_pcm_input(negotiated);
         callback(wave);

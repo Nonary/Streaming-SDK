@@ -569,3 +569,160 @@ fn detached_playback_usb_device_cannot_access_hid_and_keeps_newest_pcm() {
     p.cleanup().unwrap();
     assert_eq!(sink.transfer(audio_out(&[1; 384]), &mut []), Err(-19));
 }
+
+#[test]
+fn sdl_models_select_usb_descriptors_and_short_taps_survive_every_profile() {
+    use streaming_input::sdl::SdlModel;
+    use streaming_usbip::Device;
+    use vibeshine_input_devices::usbip::{GamepadDevice, GamepadProfile as Profile};
+    // SDL3 type, product, layout, report ID, length, South byte and bit.
+    let mut cases = [
+        (3, 0x045e, 0x02ea, Profile::XboxOne, 1, 16, 14, 1),
+        (3, 0x045e, 0x0b12, Profile::XboxSeries, 1, 17, 14, 1),
+        (5, 0x054c, 0x09cc, Profile::DualShock4, 1, 64, 5, 0x20),
+        (6, 0x054c, 0x0ce6, Profile::DualSense, 1, 64, 8, 0x20),
+        (7, 0x057e, 0x2009, Profile::SwitchPro, 0x30, 64, 3, 4),
+        (12, 0x28de, 0x1302, Profile::Steam, 0x42, 54, 2, 1),
+    ];
+    if cfg!(target_os = "macos") {
+        for case in &mut cases[..2] {
+            (case.4, case.5, case.6, case.7) = (0x20, 36, 4, 0x10);
+        }
+    }
+    for (kind, vendor, product, profile, id, length, offset, bit) in cases {
+        assert_eq!(
+            Profile::from_sdl(SdlModel::from_sdl3(kind, vendor, product)),
+            profile
+        );
+        let (mut dev, handle) = GamepadDevice::with_profile(
+            profile,
+            0,
+            "1-1",
+            [1, 2, 3, 4, 5, 6],
+            GamepadCapabilities {
+                pcm_haptics: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((dev.info().vendor, dev.info().product), (vendor, product));
+        assert_eq!(
+            dev.info().interfaces.len(),
+            if profile == Profile::DualSense { 3 } else { 1 }
+        );
+        let mut buf = [0; 1024];
+        let mut get = |kind, descriptor| {
+            let n = dev
+                .transfer(
+                    input(0, 1024, [kind, 6, 0, descriptor, 0, 0, 0, 4]),
+                    &mut buf,
+                )
+                .unwrap();
+            buf[..n].to_vec()
+        };
+        let device = get(0x80, 1);
+        assert_eq!(&device[8..10], &vendor.to_le_bytes());
+        assert_eq!(&device[10..12], &product.to_le_bytes());
+        let config = get(0x80, 2);
+        let hid = get(0x81, 0x21);
+        assert_eq!(&config[18..27], hid);
+        let report = get(0x81, 0x22);
+        assert_eq!(
+            report.len(),
+            usize::from(u16::from_le_bytes([hid[7], hid[8]]))
+        );
+        let mut poll = || {
+            assert_eq!(
+                dev.transfer(input(1, 64, [0; 8]), &mut buf[..64]),
+                Ok(length)
+            );
+            assert_eq!(buf[0], id);
+            buf[offset] & bit != 0
+        };
+        assert!(!poll());
+        handle
+            .apply_sdl(SdlGamepad {
+                buttons: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        handle.apply_sdl(SdlGamepad::default()).unwrap();
+        assert!(poll(), "{profile:?}");
+        assert!(!poll(), "{profile:?}");
+        assert!(dev.transfer(output(&[0xff]), &mut buf).is_err());
+    }
+    assert_eq!(Profile::from_sdl(SdlModel::Xbox360), Profile::XboxOne);
+    assert_eq!(Profile::from_sdl(SdlModel::DualShock3), Profile::DualShock4);
+    assert_eq!(Profile::from_sdl(SdlModel::JoyCon), Profile::SwitchPro);
+}
+
+#[test]
+fn wire_arrivals_change_model_per_slot_even_when_capabilities_match() {
+    use streaming_usbip::Device;
+    use vibeshine_input_devices::usbip::GamepadProfile as Profile;
+    let devices = std::cell::RefCell::new(Vec::new());
+    let mut provider = UsbIpGamepads::new(Desktop::default(), Logger::new(|_| Ok(())), |dev| {
+        let d = Arc::new(Mutex::new(Some(dev)));
+        devices.borrow_mut().push(d.clone());
+        Ok(Receiver(d))
+    })
+    .with_pcm(true);
+    let mut decision = Decision::default();
+    provider.apply(state(0, 1), &mut decision).unwrap();
+    for (slot, family, expected) in [
+        (0, 3, Profile::SwitchPro),
+        (1, 1, Profile::XboxSeries),
+        (1, 4, Profile::Steam),
+        (1, 2, Profile::DualSense),
+    ] {
+        let Packet::Event(arrival) = decode(0x55000004, &[slot, family, 2, 0, 0, 0, 0, 0]) else {
+            panic!("failed to decode arrival")
+        };
+        provider.apply(arrival, &mut decision).unwrap();
+        let count = devices.borrow().len();
+        provider.apply(arrival, &mut decision).unwrap();
+        let list = devices.borrow();
+        assert_eq!(list.len(), count);
+        let mut last = list.last().unwrap().lock().unwrap();
+        let dev = last.as_mut().unwrap();
+        assert_eq!(dev.profile(), expected);
+        if slot == 0 {
+            let mut buf = [0; 64];
+            dev.transfer(input(1, 64, [0; 8]), &mut buf).unwrap();
+            assert_eq!(buf[3] & 4, 4, "first state arrived before the announcement");
+        }
+    }
+    let list = devices.borrow();
+    assert_eq!(list.len(), 5);
+    assert!(list[0].lock().unwrap().is_none());
+    assert!(list[1].lock().unwrap().is_some());
+    assert!(list[2..4].iter().all(|d| d.lock().unwrap().is_none()));
+    provider.cleanup().unwrap();
+    assert!(list.iter().all(|d| d.lock().unwrap().is_none()));
+}
+
+#[test]
+fn explicit_model_wins_and_only_dualsense_gets_a_pcm_route() {
+    use vibeshine_input_devices::usbip::GamepadProfile;
+    let provider = UsbIpGamepads::new(Desktop::default(), Logger::new(|_| Ok(())), |dev| {
+        assert_eq!(dev.profile(), GamepadProfile::DualShock4);
+        hid_only(dev)
+    })
+    .with_profile(GamepadProfile::DualShock4);
+    let (mut provider, pcm) = provider.with_pcm_input(true);
+    provider
+        .apply(
+            InputEvent::GamepadConnected {
+                pad: 0,
+                family: GamepadFamily::Xbox,
+                capabilities: GamepadCapabilities {
+                    pcm_haptics: true,
+                    ..Default::default()
+                },
+            },
+            &mut Decision::default(),
+        )
+        .unwrap();
+    assert!(pcm.open(0).is_err());
+    provider.cleanup().unwrap();
+}

@@ -106,7 +106,9 @@ pub enum Family {
     Steam,
 }
 
-// Matches TOUCHPAD_FLAG in Limelight.h; this is not an XInput bit.
+// GameStream button flags and controller capability from Limelight.h.
+const STANDARD_BUTTONS: u32 = 0xf3ff;
+const DUAL_TOUCHPAD: u16 = 0x100;
 const TOUCHPAD_CLICK: u32 = 0x10_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,6 +142,7 @@ struct Attributes {
 #[derive(Clone, Copy, Default)]
 pub struct Feedback {
     caps: u16,
+    buttons: u32,
     attributes: Option<Attributes>,
     details: Option<crate::plugins::native::extra::Details>,
     speaker_owner: u64,
@@ -265,7 +268,8 @@ pub struct Route<S, T> {
     sink: T,
     live: bool,
     last: Option<Pad>,
-    touchpad_announced: bool,
+    announced_surfaces: u8,
+    touchpad_click_announced: bool,
     surfaces: [Option<Touchpad>; 2],
     touch_failed: bool,
     last_motion: [Option<[f32; 3]>; 2],
@@ -284,7 +288,8 @@ impl<S: Source, T: Sink> Route<S, T> {
             sink,
             live: false,
             last: None,
-            touchpad_announced: false,
+            announced_surfaces: 0,
+            touchpad_click_announced: false,
             surfaces: [None; 2],
             touch_failed: false,
             last_motion: [None; 2],
@@ -312,11 +317,14 @@ impl<S: Source, T: Sink> Route<S, T> {
         // neutral while keeping that player attached.
         let state = sample.primary.map(|p| if sample.forward { p } else { Pad::default() });
         let touchpad = sample.touchpad.filter(|_| !self.intent.force_xbox());
-        let feedback = if self.intent.force_xbox() && sample.family == Family::PlayStation {
+        let mut feedback = if self.intent.force_xbox() && sample.family == Family::PlayStation {
             Feedback::default()
         } else {
             sample.feedback
         };
+        if family == Family::Steam && touchpad.is_some() && sample.second.is_some() {
+            feedback.caps |= DUAL_TOUCHPAD;
+        }
         const STATS: u32 = 0x0020 | 0x0100 | 0x0200 | 0x4000; // Back+LB+RB+X
         if state.is_some_and(|p| p.buttons & STATS == STATS) {
             self.start = None;
@@ -369,10 +377,10 @@ impl<S: Source, T: Sink> Route<S, T> {
             state = Some(Pad::default());
         }
         self.update(state, family, touchpad.is_some(), feedback);
-        let forwarding = self.touchpad_announced && self.last.is_some()
+        let forwarding = self.announced_surfaces > 0 && self.last.is_some()
             && sample.forward && !self.mouse_mode;
         self.update_touch(0, touchpad.filter(|_| forwarding));
-        self.update_touch(1, sample.second.filter(|_| forwarding));
+        self.update_touch(1, sample.second.filter(|_| forwarding && self.announced_surfaces > 1));
         if self.live {
             self.sink.slots(&sample.additional, sample.forward && !self.mouse_mode);
         }
@@ -384,18 +392,31 @@ impl<S: Source, T: Sink> Route<S, T> {
     pub fn take_stats_toggle(&mut self) -> bool {
         std::mem::take(&mut self.stats_toggle)
     }
-    fn update(&mut self, state: Option<Pad>, family: Family, touchpad: bool, feedback: Feedback) {
+    fn update(&mut self, state: Option<Pad>, family: Family, touchpad: bool, mut feedback: Feedback) {
         let ok = match state {
             Some(mut p) => {
                 if !self.live {
+                    // A mapped click can exist without finger tracking. Steam's
+                    // two touch surfaces do not imply a Sony touchpad button.
+                    if feedback.buttons == 0 {
+                        feedback.buttons = STANDARD_BUTTONS;
+                    }
+                    if touchpad && family != Family::Steam {
+                        feedback.buttons |= TOUCHPAD_CLICK;
+                    }
                     if !self.sink.arrive(family, touchpad, feedback) {
                         self.warn();
                         return;
                     }
                     self.live = true;
-                    self.touchpad_announced = touchpad;
+                    self.announced_surfaces = if touchpad {
+                        1 + u8::from(feedback.caps & DUAL_TOUCHPAD != 0)
+                    } else {
+                        0
+                    };
+                    self.touchpad_click_announced = feedback.buttons & TOUCHPAD_CLICK != 0;
                 }
-                if !self.touchpad_announced {
+                if !self.touchpad_click_announced {
                     p.buttons &= !TOUCHPAD_CLICK;
                 }
                 if self.last == Some(p) {
@@ -673,6 +694,7 @@ mod session_pads {
                             sample.feedback.attributes = Some(attr);
                         }
                         sample.feedback.caps |= d.capabilities;
+                        sample.feedback.buttons = d.buttons;
                         sample.feedback.details = Some(d);
                         if d.capabilities & 0x108 == 0x108 && let Some(s) = source.surface()? {
                             sample.second = Some(Touchpad {
@@ -795,11 +817,10 @@ mod session_pads {
                 Family::Nintendo => 3,
                 Family::Steam => 4,
             };
-            let buttons = feedback.details.map_or(0, |v| v.buttons);
+            let buttons = feedback.buttons;
             let (attributes, length) = feedback.attributes.as_ref()
                 .map_or((std::ptr::null(), 0), |v| (v.bytes.as_ptr(), v.len));
             if extended::active() {
-                let buttons = (if buttons==0 {0xf3ff} else {buttons}) | if touchpad { TOUCHPAD_CLICK } else {0};
                 let caps = feedback.caps | if touchpad {8} else {0};
                 let descriptor = feedback.attributes.as_ref().and_then(|a|a.bytes.get(..a.len as usize));
                 return ext_pad::arrive(0,self.mask|1,wire as u8,buttons,caps,feedback.speaker_owner,descriptor);
@@ -1027,6 +1048,8 @@ mod tests {
     #[derive(Default)]
     struct TouchRecorder {
         arrival: Vec<(Family, bool)>,
+        caps: u16,
+        buttons: u32,
         events: Vec<(u32, Touch)>,
         second: Vec<(u32, Touch)>,
         reports: Vec<(Pad, bool)>,
@@ -1035,7 +1058,9 @@ mod tests {
         fail_next_touch: bool,
     }
     impl Sink for TouchRecorder {
-        fn arrive(&mut self, family: Family, touchpad: bool, _feedback: Feedback) -> bool {
+        fn arrive(&mut self, family: Family, touchpad: bool, feedback: Feedback) -> bool {
+            self.caps = feedback.caps;
+            self.buttons = feedback.buttons;
             self.arrival.push((family, touchpad));
             true
         }
@@ -1148,6 +1173,9 @@ mod tests {
         let feed = PadFeed::new(mixed);
         let mut route = Route::new(feed.clone(), TouchRecorder::default());
         route.poll();
+        assert_eq!(route.sink.arrival, [(Family::Steam, true)]);
+        assert_eq!(route.sink.caps & DUAL_TOUCHPAD, DUAL_TOUCHPAD);
+        assert_eq!(route.sink.buttons, STANDARD_BUTTONS);
         assert_eq!(route.sink.reports.last().unwrap().0.buttons, 0x3000);
         sample.second = None;
         sample.contribute(false, 0x1000);
@@ -1188,6 +1216,50 @@ mod tests {
         feed.publish(sample);
         route.poll();
         assert_eq!(route.sink.motion, [(1, still), (1, moving)]);
+    }
+
+    #[test]
+    fn mapped_click_and_paddles_work_without_touch_tracking() {
+        let buttons = TOUCHPAD_CLICK | 0x21_0000;
+        let mut sample = Sample {
+            primary: Some(Pad { buttons, ..Default::default() }),
+            family: Family::PlayStation,
+            feedback: Feedback { buttons: STANDARD_BUTTONS | buttons, ..Default::default() },
+            forward: true,
+            ..Default::default()
+        };
+        sample.contribute(true, 0x1000);
+        let mut route = Route::new(PadFeed::new(sample), TouchRecorder::default());
+        route.intent.face_map = Some(FaceMap::SWAP);
+        route.poll();
+        assert_eq!(route.sink.arrival, [(Family::PlayStation, false)]);
+        assert_eq!(route.sink.buttons, STANDARD_BUTTONS | buttons);
+        assert_eq!(route.sink.reports[0].0.buttons, buttons | 0x2000);
+        assert!(route.sink.events.is_empty());
+    }
+
+    #[test]
+    fn switching_pads_does_not_add_unannounced_touch_controls() {
+        let contact = Contact { x: 0.3, y: 0.4, pressure: 0.5 };
+        let surface = Touchpad { device: 9, fingers: [Some(contact), None] };
+        let mut sample = Sample {
+            primary: Some(Pad::default()),
+            family: Family::Steam,
+            forward: true,
+            touchpad: Some(surface),
+            ..Default::default()
+        };
+        let feed = PadFeed::new(sample);
+        let mut route = Route::new(feed.clone(), TouchRecorder::default());
+        route.poll();
+        sample.primary.as_mut().unwrap().buttons = TOUCHPAD_CLICK | 0x1000;
+        sample.feedback.buttons = STANDARD_BUTTONS | TOUCHPAD_CLICK;
+        sample.second = Some(surface);
+        feed.publish(sample);
+        route.poll();
+        assert_eq!(route.sink.events, [(0, Touch::Down(contact))]);
+        assert!(route.sink.second.is_empty());
+        assert_eq!(route.sink.reports.last().unwrap().0.buttons, 0x1000);
     }
 
     #[test]

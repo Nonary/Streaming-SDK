@@ -1,0 +1,54 @@
+#!/bin/bash
+# Use on an idle Mac. Send only synthetic gamepad input through the signed receiver.
+set -euo pipefail
+sdl=0
+if [[ "${1:-}" == --sdl ]]; then
+    sdl=1
+    shift
+fi
+[[ $# -le 1 ]] || { echo "Usage: bash test-profiles.sh [--sdl] [ABSOLUTE_PATH_TO_RECEIVER.app]" >&2; exit 2; }
+src=$(cd "$(dirname "$0")" && pwd -P)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sdk-gamepads.XXXXXXXX")
+watcher=
+cleanup() {
+    if [[ -n "$watcher" ]]; then
+        kill "$watcher" 2>/dev/null || true
+        wait "$watcher" 2>/dev/null || true
+    fi
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+if [[ $sdl == 1 ]]; then
+    # SDL3 with support for the native Steam Controller (tested with 3.4.18).
+    pkg-config --exists sdl3
+    xcrun clang -Wall "$src/sdl-profiles.c" $(pkg-config --cflags --libs sdl3) -o "$tmp/observe"
+else
+    xcrun clang -Wall "$src/profiles.c" -framework IOKit -framework CoreFoundation -o "$tmp/observe"
+fi
+cargo build --locked --manifest-path "$src/../../../Cargo.toml" -p vibeshine-input-devices \
+    --example usbip_profiles --message-format=json-render-diagnostics > "$tmp/build.jsonl"
+example=$(python3 - "$tmp/build.jsonl" <<'PY'
+import json, sys
+with open(sys.argv[1]) as lines:
+    for line in lines:
+        msg = json.loads(line)
+        if msg.get("executable") and msg["target"]["name"] == "usbip_profiles":
+            print(msg["executable"])
+            break
+    else:
+        sys.exit("No example binary found")
+PY
+)
+"$tmp/observe" &
+watcher=$!
+sleep 1
+kill -0 "$watcher"
+if [[ $sdl == 1 ]]; then
+    "$example" "$@"
+else
+    SDK_TEST_HID_OUTPUT=1 "$example" "$@"
+fi
+result=0
+wait "$watcher" || result=$?
+watcher=
+exit "$result"

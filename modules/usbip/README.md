@@ -19,23 +19,44 @@ let body = pad.moonlight_body(0, 1).unwrap(); // alternatively send kind 0x0c
 
 Use one of those outputs. The 26-byte body excludes the packet header and encryption. Use the existing session's protected control channel. Assign a stable slot from 0 through 15 per connection. Send a final body for that slot with its bit cleared on removal. The receiver ignores unrelated mask bits because slots can arrive out of order. Send controller capabilities, touch, motion and battery separately when available.
 
+## Choose the virtual controller
+
+Use `SdlModel::from_sdl2(type_id, vendor, product)` or `SdlModel::from_sdl3(type_id, vendor, product)` with the mapped controller's type and USB IDs. Both functions take an integer type and two 16-bit IDs. Pass zero for unknown values. The SDK also uses this mapping in its desktop SDL client. The client can keep sending ordinary GameStream packets.
+
+| Client source | Direct SDL translation | Automatic GameStream selection |
+| --- | --- | --- |
+| Xbox 360 or One | Xbox One | Xbox Series |
+| Xbox Series | Xbox Series | Xbox Series |
+| DualShock 3 or 4 | DualShock 4 | DualSense |
+| DualSense | DualSense | DualSense |
+| Switch Pro or Joy-Con | Switch Pro | Switch Pro |
+| Steam controller | Steam Controller (2026) | Steam Controller (2026) |
+| Unknown or no arrival | DualSense | DualSense |
+
+A GameStream arrival (kind `0x55000004`) identifies a family and capabilities. It cannot distinguish generations within a family. Decode arrivals as well as state packets. Use `UsbIpGamepads::with_profile` to pin a particular model for the session. On macOS, `with_macusbip_profile` accepts this override together with negotiated waveform support. Changing the announced family replaces only the affected USB slot. Existing `DualSenseDevice::new` callers retain the DualSense layout.
+
+Xbox uses wired Xbox input frames on macOS and standard HID reports elsewhere. Xbox 360 uses a compatible model without XUSB. Xbox trigger motors are separate from the supported body motors. Switch Pro has digital triggers and maps HD rumble to two motors. The Steam profile emits native gamepad reports only. It supports two touch surfaces, mapped paddles and rumble. Finite pulse effects and haptic scripts are omitted. Only DualSense exposes waveform playback. Motion, touch and output effects depend on both the controller and the client's capabilities.
+
 ## Host with its own streaming code
 
 Depend on `vibeshine-input-devices` from `sdk/modules/host/input-devices`. For Moonlight, decode with `decode(0x0c, &body)`. An existing input loop can also construct SDK `InputEvent` values directly. Confirm the current controller grant after any input transforms.
 
 On macOS, wrap the existing desktop input provider with `usbip::with_macusbip(desktop, logger)`. Create one provider per connection. Apply authorized events, poll feedback and call `InputProvider::cleanup` on revocation or disconnect. Forward feedback only to its originating session and slot. A new attachment is pending until the receiver polls its interrupt endpoint. A missing receiver degrades controller input independently of desktop input.
 
-For a different receiver use `UsbIpGamepads::new(desktop, logger, attach)`. The callback receives a `DualSenseDevice` and returns an owner implementing `Attachment`. Close must end the export and release the OS device. Drop should provide the same guarantee. The stock Linux and Windows host routes remain available.
+For a different receiver use `UsbIpGamepads::new(desktop, logger, attach)`. The callback receives a `GamepadDevice` and returns an owner implementing `Attachment`. Close must end the export and release the OS device. Drop should provide the same guarantee. The stock Linux and Windows host routes remain available.
 
 For local SDL input without a Moonlight connection:
 
 ```rust
 use streaming_usbip::macos::MacUsbIp;
-use vibeshine_input_devices::usbip::DualSenseDevice;
+use streaming_input::sdl::SdlModel;
+use vibeshine_input_devices::usbip::{GamepadDevice, GamepadProfile};
 use vibeshine_sdk::stream::GamepadCapabilities;
 
 // Allocate a fresh bus ID and a distinct six-byte device address per attachment.
-let (device, handle) = DualSenseDevice::new(0, &bus_id, address,
+let model = SdlModel::from_sdl3(type_id, vendor, product);
+let (device, handle) = GamepadDevice::with_profile(
+    GamepadProfile::from_sdl(model), 0, &bus_id, address,
     GamepadCapabilities { rumble: true, ..Default::default() })?;
 let mut attachment = MacUsbIp::default().attach(device)?;
 handle.apply_sdl(pad)?; // repeat on each change
@@ -43,11 +64,11 @@ let effects = handle.feedback(); // drain regularly, even when idle
 attachment.close()?; // on disconnect or loss of authorization
 ```
 
-The device emulates a wired DualSense HID interface. It accepts buttons, sticks, triggers, touch, motion and battery reports and decodes motor, adaptive trigger and lightbar output. The client's hardware and feedback route determine which effects it can reproduce. Extra paddle buttons have no dedicated standard DualSense controls. For waveform haptics, negotiate support on the session and controller and supply [native CoreAudio playback](../host/input-devices/macos/hal/README.md), [composite USB playback or application PCM](../host/input-devices/README.md#dualsense-audio-haptics-over-usbip). Before the first interrupt read the latest state wins. After enumeration, a bounded queue preserves up to eight prior button and touch transitions between reads.
+The DualSense profile accepts buttons, sticks, triggers, touch, motion and battery reports and decodes motor, adaptive trigger and lightbar output. The client's hardware and feedback route determine which effects it can reproduce. Extra paddle buttons have no dedicated standard DualSense controls. For waveform haptics, negotiate support on the session and controller and supply [native CoreAudio playback](../host/input-devices/macos/hal/README.md), [composite USB playback or application PCM](../host/input-devices/README.md#dualsense-audio-haptics-over-usbip). Before the first interrupt read the latest state wins. After enumeration, a bounded queue preserves up to eight prior button and touch transitions between reads.
 
 ## Signed macOS receiver
 
-Use the signed app ZIP from [MacUSBIP releases](https://github.com/tarekwasfy01/MacUSBIP/releases) (tested with 0.1.58). Packaged hosts can include the original signed app under `Contents/Helpers/USBIP Client.app`. The SDK checks that location first, then `/Applications/USBIP Client.app` if the bundled executable is absent. The example accepts another absolute bundle path. The SDK checks the signing team, application identifier and entitlement before starting the CLI. Keep the original signed app intact. The receiver runs unprivileged and attaches only to a session-owned IPv4 loopback socket. Emulated controllers need no sharing daemon. Forwarding an existing physical device uses the separate bridge below.
+The [SDK bundle step](../host/input-devices/macos/README.md) stages the pinned receiver, optional CoreAudio driver, diagnostic and open-source notices. For a standalone receiver use the signed app ZIP from [MacUSBIP releases](https://github.com/tarekwasfy01/MacUSBIP/releases) (tested with 0.1.58). Packaged hosts can include the original signed app under `Contents/Helpers/USBIP Client.app`. The SDK checks that location first, then `/Applications/USBIP Client.app` if the bundled executable is absent. The example accepts another absolute bundle path. The SDK checks the signing team, application identifier and entitlement before starting the CLI. Keep the original signed app intact. The receiver runs unprivileged and attaches only to a session-owned IPv4 loopback socket. Emulated controllers need no sharing daemon. Forwarding an existing physical device uses the separate bridge below.
 
 Run this in an idle macOS login session from the SDK checkout. It creates a controller for about eight seconds and sends synthetic button, stick and trigger input. It reports feedback and checks that the receiver read the device. For independent verification, observe the input in a separate gamepad application, request rumble and check for a nonzero motor response.
 

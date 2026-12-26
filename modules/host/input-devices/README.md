@@ -39,6 +39,15 @@ and pen injection remain unavailable on macOS.
 The Mac unit tests use a recording device and inspect unposted Quartz events.
 They never request permission, send keys to an application or move the cursor.
 
+## Virtual gamepads
+
+Use the [SDL and GameStream profile guide](../../usbip/README.md#choose-the-virtual-controller)
+for Xbox One, Xbox Series, DualShock 4, DualSense, Switch Pro and Steam Controller.
+The [macOS bundle step](macos/README.md) supplies the signed receiver and controller
+components for any host application. A local SDL loop can call `PadHandle::apply_sdl`
+without an SDK player or session. For two Steam surfaces, reserve bit 31 of the
+contact ID for `SECOND_TOUCHPAD` and use the lower 31 bits for the finger.
+
 ## DualSense audio haptics over USB/IP
 
 For native macOS playback, [build and install the SDK output driver](macos/hal/README.md).
