@@ -360,11 +360,11 @@ pub fn stage(name: &'static str) {
             false
         }
     });
-    #[cfg(all(target_os = "linux", feature = "worker"))]
+    #[cfg(all(any(target_os = "linux", windows), feature = "worker"))]
     if !recorded {
         crate::logging::worker::stage(name);
     }
-    #[cfg(not(all(target_os = "linux", feature = "worker")))]
+    #[cfg(not(all(any(target_os = "linux", windows), feature = "worker")))]
     let _ = recorded;
 }
 

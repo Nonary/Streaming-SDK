@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(all(feature = "worker", target_os = "linux"))]
+#[cfg(all(feature = "worker", any(target_os = "linux", windows)))]
 pub mod worker;
 
 const MAX_FIELDS: usize = 64;

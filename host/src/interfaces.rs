@@ -10,6 +10,7 @@ pub mod worker;
 
 pub mod capture_observer;
 pub mod catalog;
+pub mod display;
 pub mod extensions;
 mod method;
 pub use method::Method;

@@ -58,11 +58,11 @@ fn router(store: &'static dyn StateStore) -> Result<Router<'static>, InterfaceEr
     Ok(router)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     router(vibeshine_sdk::state::worker::private()?)?.publish()?;
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() {}

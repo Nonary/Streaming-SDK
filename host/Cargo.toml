@@ -17,7 +17,7 @@ unsafe_code = "deny"
 lifecycle-tests = []
 json = ["dep:serde", "serde/derive", "dep:serde_json"]
 interfaces = ["json", "serde/rc"]
-worker = ["interfaces", "dep:rustix"]
+worker = ["interfaces", "dep:rustix", "dep:windows-sys"]
 
 [dependencies]
 serde = { version = "1", optional = true }
@@ -25,6 +25,11 @@ serde_json = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", features = ["event", "net"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading",
+] }
 
 [[example]]
 name = "state_worker"
@@ -69,4 +74,8 @@ required-features = ["worker"]
 
 [[example]]
 name = "client_menu"
+required-features = ["worker"]
+
+[[example]]
+name = "admin_display"
 required-features = ["worker"]

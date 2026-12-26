@@ -2,7 +2,7 @@
 use super::{Diagnostic, Logger};
 use std::io::{self, BufRead, Read, Write};
 use std::sync::{Arc, Mutex, mpsc};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::sync::{
     OnceLock,
     atomic::{AtomicU64, Ordering},
@@ -107,7 +107,7 @@ struct StageRecord {
     omitted: u32,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn stage(name: &'static str) {
     static QUEUE: OnceLock<Option<mpsc::SyncSender<&'static str>>> = OnceLock::new();
     static DROPPED: AtomicU64 = AtomicU64::new(0);

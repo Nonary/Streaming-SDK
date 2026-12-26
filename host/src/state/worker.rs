@@ -15,13 +15,25 @@ const MAX_FRAME: usize = 4 * MAX_BATCH_BYTES + 256 * 1024;
 
 /// Advertised on the private capability channel for serving workers.
 pub const PRIVATE_RPC_ENV: &str = "VIBESHINE_PRIVATE_RPC";
+/// Windows launcher handoff. Decimal inherited handle for reading broker replies.
+#[cfg(windows)]
+pub const PRIVATE_READ_ENV: &str = "VIBESHINE_WORKER_READ";
+/// Windows launcher handoff. Decimal inherited handle for writing broker requests.
+#[cfg(windows)]
+pub const PRIVATE_WRITE_ENV: &str = "VIBESHINE_WORKER_WRITE";
+
+/// Transport shared by the private service, settings and state connection.
+#[cfg(target_os = "linux")]
+pub type PrivateChannel = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+pub use crate::worker_channels::PrivateChannel;
 
 /// Private, host-granted RPC for a provider or layer. Stdio stays reserved
 /// for serving. Shares the connection and exchange lock with worker settings.
 /// Ordinary state and each interface operation are granted independently.
 /// A host without this capability fails locally, before touching any channel.
-#[cfg(target_os = "linux")]
-pub fn private() -> StateResult<&'static StateConnection<std::os::unix::net::UnixStream>> {
+#[cfg(any(target_os = "linux", windows))]
+pub fn private() -> StateResult<&'static StateConnection<PrivateChannel>> {
     if std::env::var_os(PRIVATE_RPC_ENV).as_deref() != Some("1".as_ref()) {
         return Err(StateError::Unavailable);
     }
@@ -155,11 +167,11 @@ impl WorkerState {
         if stdio_settings_available() {
             return self.publish_settings(schema);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             crate::settings::worker::register(schema)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             Err(settings::Error::Unavailable)
         }
@@ -170,11 +182,11 @@ impl WorkerState {
         if stdio_settings_available() {
             return Reader::new(|| Self::stdio().read_settings());
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             crate::settings::worker::reader()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             Reader::new(|| Err(settings::Error::Unavailable))
         }
@@ -208,12 +220,12 @@ impl<S: Read + Write + Send> StateConnection<S> {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn publish_settings(&self, schema: Schema) -> Result<(), settings::Error> {
         Rpc::publish_settings(self, schema)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn settings_snapshot(&self) -> Result<Snapshot, settings::Error> {
         self.read_settings()
     }

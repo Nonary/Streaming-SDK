@@ -25,7 +25,8 @@ pub mod trace;
 
 #[cfg(feature = "interfaces")]
 pub mod interfaces;
-#[cfg(all(feature = "worker", target_os = "linux"))]
+#[cfg(all(feature = "worker", any(target_os = "linux", windows)))]
+#[cfg_attr(windows, path = "worker_channels/windows.rs")]
 mod worker_channels;
 #[cfg(feature = "worker")]
 mod worker_frame;

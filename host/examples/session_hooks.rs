@@ -1,8 +1,8 @@
-//! Sign this Linux worker as example.controller. Configure prepare and event
+//! Sign this worker as example.controller. Configure prepare and event
 //! under session.prepare.v1 and session.event.v1. Grant private_state for the
 //! optional counter and vibeshine.session/current for planning. Edit the
 //! profile in the Plugins page. Each PLAY reads one committed snapshot.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use vibeshine_sdk::{
     lifecycle::ProviderContext,
     logging::{FailureAction, Warning},
@@ -13,10 +13,10 @@ use vibeshine_sdk::{
     stream::ProviderResult,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 struct ControllerProfile(Option<Reader>);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl SessionHooks for ControllerProfile {
     fn prepare(
         &mut self,
@@ -98,7 +98,7 @@ impl SessionHooks for ControllerProfile {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn main() -> std::io::Result<()> {
     let settings = Schema::from_fields(
         "Controller profile",
@@ -127,7 +127,7 @@ pub fn main() -> std::io::Result<()> {
     vibeshine_sdk::session::worker::publish("example.controller", ControllerProfile(settings))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() {
-    eprintln!("This example requires the Linux signed worker host.");
+    eprintln!("This example requires the Linux or Windows signed worker host.");
 }

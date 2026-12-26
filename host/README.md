@@ -93,7 +93,7 @@ SDK 0.4 changes the serialized client request, manifest, plan and response contr
 
 ### Customize a Moonlight session
 
-An embedding host registers a `session::SessionHooks` implementation with `Pairing::with_session_hooks`. A signed Linux worker can publish the same implementation with `session::worker::publish`. The [controller example](examples/session_hooks.rs) includes a read-only session query, editable profile settings, a connection counter and explanations for unavailable features. Its [operator configuration](examples/session_hooks.json) selects both methods. Build it with `cargo build --locked --features worker --example session_hooks`.
+An embedding host registers a `session::SessionHooks` implementation with `Pairing::with_session_hooks`. A signed Linux or Windows worker can publish the same implementation with `session::worker::publish`. The [controller example](examples/session_hooks.rs) includes a read-only session query, editable profile settings, a connection counter and explanations for unavailable features. Its [operator configuration](examples/session_hooks.json) selects both methods. Build it with `cargo build --locked --features worker --example session_hooks`.
 
 ```rust
 use vibeshine_sdk::{
@@ -221,7 +221,7 @@ fn report_ready(logger: &Logger) {
 }
 ```
 
-The default base SDK includes the logging API. A loader can supply `Logger::stderr(plugin_id)` or use `Logger::with_diagnostics` to receive structured events. Workers use `logging::worker::logger()`. The Linux host declares support for structured warnings with `VIBESHINE_STRUCTURED_WARNINGS=1` and for leveled records with `VIBESHINE_LOG_LEVELS=1` in its isolated worker environment. Older hosts and existing `Logger::new` sinks receive one readable failure record containing all three warning facts. Older hosts drop generic leveled records. The summary, reason and outcome together must fit the existing 512-byte single-line reason limit including separators. Logging errors leave the original operation result intact.
+The default base SDK includes the logging API. A loader can supply `Logger::stderr(plugin_id)` or use `Logger::with_diagnostics` to receive structured events. Workers use `logging::worker::logger()`. The host declares support for structured warnings with `VIBESHINE_STRUCTURED_WARNINGS=1` and for leveled records with `VIBESHINE_LOG_LEVELS=1` in its isolated worker environment. Older hosts and existing `Logger::new` sinks receive one readable failure record containing all three warning facts. Older hosts drop generic leveled records. The summary, reason and outcome together must fit the existing 512-byte single-line reason limit including separators. Logging errors leave the original operation result intact.
 
 Embedders upgrading the SDK must update exhaustive matches on `Diagnostic` to handle the new `Diagnostic::Log(record)` variant. Its `LogRecord` carries a `Level` and message. A structured sink can forward that record to its logging backend or choose how to filter it. `Logger::new` continues to accept its existing failure-only sink and drops generic leveled records.
 
@@ -333,7 +333,13 @@ existing `call` and `invoke` methods continue to return the ordinary result.
 Check support before choosing the call method so a transport error does not
 cause a second invocation.
 
-A one-shot consumer uses `Worker::stdio()` for interface calls and its private state store. A provider or layer reserves stdio for serving. On Linux, when explicitly granted outbound calls or ordinary state, use `state::worker::private()?` inside that worker. This second channel shares an exchange lock with worker settings. Each call carries up to 64 KiB of serialized application data in each direction. The host activates outbound routes after assembling the complete graph. Call dependencies from handlers after startup.
+A one-shot consumer uses `Worker::stdio()` for interface calls and its private state store. A provider or layer reserves stdio for serving. On Linux and Windows, when explicitly granted outbound calls or ordinary state, use `state::worker::private()?` inside that worker. This second channel shares an exchange lock with worker settings. Each call carries up to 64 KiB of serialized application data in each direction. The host activates outbound routes after assembling the complete graph. Call dependencies from handlers after startup.
+
+The SDK opens the private channel once, on first use. Linux workers receive an authorized Unix socket. Windows workers use two inherited pipe handles that the launcher assigns to the AppContainer process. The same broker protocol applies on both platforms. Use the SDK helpers instead of reading or writing the handles. Missing grants or a lost channel leave the operation unavailable. The worker can explain the loss and continue serving other requests. Network streaming and direct encoder channels remain Linux-only.
+
+### Request an assigned display
+
+The [Admin consumer](examples/admin_display.rs) requests `interfaces::display::PREPARE` and returns the resulting lease with `RELEASE`. Declare both operations on `vibeshine.display` major 1 as required in the signed Admin manifest. The operator assigns one output and mode, grants both operations and approves the package locally. The worker stays isolated on Linux and Windows. It passes no selector and receives no access to pixels. Only the original service channel can release its lease. Closing that channel also initiates cleanup.
 
 ### Share a typed method
 
@@ -480,7 +486,7 @@ assert_eq!(schema.effective_values(&Default::default()).unwrap()["rumble_percent
 # }
 ```
 
-On Linux, a signed provider can call `settings::worker::register(schema)` during initialization and `settings::worker::reader().snapshot()?.decode::<MySettings>()` on a later request. The [controller worker](examples/session_hooks.rs) reads the form directly into a `StreamPlan` for each new PLAY.
+On Linux and Windows, a signed provider can call `settings::worker::register(schema)` during initialization and `settings::worker::reader().snapshot()?.decode::<MySettings>()` on a later request. The [controller worker](examples/session_hooks.rs) reads the form directly into a `StreamPlan` for each new PLAY.
 
 Declare each field's type, default and constraints with `settings::Schema`. To arrange those fields using Vue single-file syntax, compile a settings template during packaging and supply the resulting component array in the schema. The host validates the field bindings and renders the console controls. [Vue settings authoring](tools/settings-vue/README.md)
 
