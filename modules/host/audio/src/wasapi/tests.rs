@@ -93,6 +93,12 @@ fn windows_loopback_decodes_left_and_right_tones_at_both_durations() {
 }
 
 fn decode_loopback(stream: &mut dyn AudioStream, duration_ms: u32) -> Vec<i16> {
+    let samples = decode_window(stream, duration_ms, Duration::from_secs(5));
+    assert_eq!(samples.len(), 48_000);
+    samples
+}
+
+fn decode_window(stream: &mut dyn AudioStream, duration_ms: u32, timeout: Duration) -> Vec<i16> {
     let mut decision = Decision::default();
     let mut samples = Vec::with_capacity(48_000);
     let mut previous_sequence = None;
@@ -115,7 +121,7 @@ fn decode_loopback(stream: &mut dyn AudioStream, duration_ms: u32) -> Vec<i16> {
         let mut error = 0;
         let decoder = create(48_000, 2, &mut error);
         assert_eq!(error, 0);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + timeout;
         while samples.len() < 48_000 && Instant::now() < deadline {
             let packet = stream
                 .next_packet(Duration::from_millis(50), &mut decision)
@@ -144,7 +150,6 @@ fn decode_loopback(stream: &mut dyn AudioStream, duration_ms: u32) -> Vec<i16> {
         }
         destroy(decoder);
     }
-    assert_eq!(samples.len(), 48_000);
     samples
 }
 
@@ -158,4 +163,50 @@ fn tone_magnitude(samples: &[i16], channel: usize, frequency: f32) -> f32 {
         cosine += f32::from(frame[channel]) * phase_cosine;
     }
     sine.hypot(cosine) / (samples.len() / CHANNELS) as f32
+}
+
+// Start a copy on each otherwise quiet desktop with the same future UTC
+// start time. The wave file is local to the test and may differ by seat.
+// Report only levels, never retain a recording. Reopen after every leg.
+#[test]
+#[ignore = "requires two reserved Windows desktops, libopus and a short local notification WAV"]
+fn paired_session_loopback() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let wav = std::env::var_os("VIBESHINE_TEST_WASAPI_WAVE").expect("notification WAV");
+    let start = std::env::var("VIBESHINE_TEST_START_MS")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let remote = WindowsDesktopAudioProvider::inspect_desktop_endpoint().unwrap();
+    let mut failed = false;
+    for (i, play) in [!remote, remote, true, false].into_iter().enumerate() {
+        let t = UNIX_EPOCH + Duration::from_millis(start + 4000 * i as u64);
+        let wait = t.duration_since(SystemTime::now()).unwrap();
+        assert!(wait < Duration::from_secs(60));
+        thread::sleep(wait);
+        let mut stream = WindowsDesktopAudioProvider {
+            duration_ms: 10,
+            sink: None,
+        }
+        .open_for_desktop(
+            &Logger::stderr("session-test"),
+            &mut Decision::default(),
+            true,
+        )
+        .unwrap();
+        let _sound = play.then(|| Playback::start(&wav));
+        let samples = decode_window(&mut *stream, 10, Duration::from_millis(1800));
+        stream.cleanup().unwrap();
+        let peak = samples.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0);
+        eprintln!(
+            "leg={i} remote={remote} play={play} decoded={} peak={peak}",
+            samples.len()
+        );
+        failed |= if play {
+            peak <= 256 || samples.len() != 48_000
+        } else {
+            peak > 256
+        };
+    }
+    assert!(!failed, "missing audio or sound on a quiet seat");
 }

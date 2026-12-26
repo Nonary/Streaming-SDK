@@ -11,6 +11,8 @@ Build plugins for [Amaterasu](https://github.com/Nonary/Amaterasu) and [Tsuki](h
 
 The two Rust packages have independent manifests and lockfiles. The host crate retains its `vibeshine-sdk` name for compatibility. A host plugin that handles a client request runs on Amaterasu. A viewer plugin runs on Tsuki. Paired extensions should document their wire format and test both ends together.
 
+See [linked launch targets](launch-targets.md) for a paired provider, local actions and optional resource claims.
+
 Choose individual built-ins and publish signed updates for a single module with the [module guide](modules/README.md).
 
 ## Development

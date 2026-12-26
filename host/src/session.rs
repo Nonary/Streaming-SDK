@@ -291,3 +291,62 @@ mod tests {
         );
     }
 }
+
+/// A read-only local probe. Return the currently available opaque key, or
+/// None to withdraw it. Called outside locks on discovery and before admission
+/// and commit. Do not allocate a device or contact a peer in this callback.
+#[derive(Clone, Copy)]
+pub struct LaunchTarget {
+    pub contract: crate::launch::Contract,
+    pub resolve: fn() -> Option<&'static str>,
+}
+
+impl LaunchTarget {
+    pub fn current(self) -> Option<&'static str> {
+        std::panic::catch_unwind(self.resolve)
+            .ok()
+            .flatten()
+            .filter(|key| crate::launch::identifier(key))
+    }
+}
+
+/// Explicit requests from a linked provider. The host must grant them before
+/// any device is opened. Ordinary StreamHooks are filters and claim nothing.
+/// Verified capture says nothing about muting or isolating host playback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Resources {
+    pub exclusive_controller: bool,
+    pub verified_audio_capture: bool,
+}
+
+/// Read-only observation for a managed application. The host keeps the job
+/// and launch worker private. External handoffs have no owned workload.
+/// A generation is valid only while connected. Compare again before publishing.
+#[derive(Clone)]
+pub struct Workload {
+    active: std::sync::Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    member: std::sync::Arc<dyn Fn(u32, u64) -> bool + Send + Sync>,
+}
+
+impl Workload {
+    /// For trusted adapters. Bind both queries to this application's lifetime.
+    pub fn new(
+        active: impl Fn() -> Option<u64> + Send + Sync + 'static,
+        member: impl Fn(u32, u64) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            active: std::sync::Arc::new(active),
+            member: std::sync::Arc::new(member),
+        }
+    }
+    pub fn generation(&self) -> Option<u64> {
+        (self.active)()
+    }
+    /// Check a candidate by process ID and platform creation stamp. Reject
+    /// recycled IDs, pauses and generation changes during inspection.
+    pub fn owns(&self, generation: u64, pid: u32, created: u64) -> bool {
+        self.generation() == Some(generation)
+            && (self.member)(pid, created)
+            && self.generation() == Some(generation)
+    }
+}

@@ -1,6 +1,7 @@
 // Each COM interface and WASAPI buffer is confined to the capture worker.
 #![allow(unsafe_code)]
 
+mod seat;
 use super::{CHANNELS, opus::Encoder};
 use std::{
     io, ptr,
@@ -60,12 +61,41 @@ impl AudioProvider for WindowsDesktopAudioProvider {
 }
 
 impl WindowsDesktopAudioProvider {
+    /// Resolve the default candidate in a fresh diagnostic worker without
+    /// opening a capture client or reading any samples.
+    #[cfg(test)]
+    fn inspect_desktop_endpoint() -> io::Result<bool> {
+        let _apartment = Apartment::enter()?;
+        // SAFETY: The enumerator and endpoint stay on this initialized worker.
+        let devices: IMMDeviceEnumerator = checked("WASAPI device enumeration", unsafe {
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        })?;
+        let (_, owner) = seat::select(&devices, None, true)?;
+        let owner = owner.ok_or_else(|| io::Error::other("Missing audio session guard"))?;
+        owner.check()?;
+        Ok(matches!(owner, seat::Owner::Remote { .. }))
+    }
+
     pub fn open_with_logger(
         &self,
         logger: &Logger,
         decision: &mut Decision,
     ) -> io::Result<Box<dyn AudioStream>> {
-        match WindowsDesktopAudio::start(self.duration_ms, self.sink.as_deref(), logger) {
+        self.open_for_desktop(logger, decision, false)
+    }
+
+    pub fn open_for_desktop(
+        &self,
+        logger: &Logger,
+        decision: &mut Decision,
+        require_session_audio: bool,
+    ) -> io::Result<Box<dyn AudioStream>> {
+        match WindowsDesktopAudio::start(
+            self.duration_ms,
+            self.sink.as_deref(),
+            logger,
+            require_session_audio,
+        ) {
             Ok(stream) => {
                 *decision = Decision::fulfilled();
                 Ok(Box::new(stream))
@@ -95,7 +125,12 @@ struct WindowsDesktopAudio {
 }
 
 impl WindowsDesktopAudio {
-    fn start(duration_ms: u32, sink: Option<&str>, logger: &Logger) -> io::Result<Self> {
+    fn start(
+        duration_ms: u32,
+        sink: Option<&str>,
+        logger: &Logger,
+        isolated: bool,
+    ) -> io::Result<Self> {
         let samples = match duration_ms {
             5 => 240 * CHANNELS,
             10 => MAX_SAMPLES,
@@ -118,6 +153,7 @@ impl WindowsDesktopAudio {
             .spawn(move || {
                 let result = run_capture(
                     sink.as_deref(),
+                    isolated,
                     samples,
                     ready_tx,
                     &packet_tx,
@@ -229,6 +265,7 @@ fn endpoint_id(sink: &str) -> io::Result<Vec<u16>> {
 
 fn run_capture(
     sink: Option<&[u16]>,
+    isolated: bool,
     samples: usize,
     ready: SyncSender<io::Result<()>>,
     packets: &SyncSender<AudioPacket>,
@@ -238,7 +275,7 @@ fn run_capture(
     let initialize = || {
         let apartment = Apartment::enter()?;
         let encoder = Encoder::new()?;
-        let capture = Loopback::start(sink, logger.clone(), cancelled)?;
+        let capture = Loopback::start(sink, logger.clone(), cancelled, isolated)?;
         Ok::<_, io::Error>((apartment, encoder, capture))
     };
     let (_apartment, mut encoder, capture) = match initialize() {
@@ -356,6 +393,7 @@ impl Drop for Event {
 }
 
 struct Loopback {
+    owner: Option<seat::Owner>,
     capture: IAudioCaptureClient,
     client: IAudioClient,
     event: Event,
@@ -369,7 +407,12 @@ struct CaptureBuffer {
 }
 
 impl Loopback {
-    fn start(sink: Option<&[u16]>, logger: Logger, cancelled: &AtomicBool) -> io::Result<Self> {
+    fn start(
+        sink: Option<&[u16]>,
+        logger: Logger,
+        cancelled: &AtomicBool,
+        isolated: bool,
+    ) -> io::Result<Self> {
         // COM API objects and the event handle are created, used and released
         // on this initialized apartment. The requested PCM layout is fixed.
         unsafe {
@@ -377,16 +420,7 @@ impl Loopback {
                 "WASAPI device enumeration",
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL),
             )?;
-            let device = match sink {
-                Some(sink) => checked(
-                    "WASAPI render endpoint selection",
-                    devices.GetDevice(PCWSTR(sink.as_ptr())),
-                )?,
-                None => checked(
-                    "WASAPI default render endpoint selection",
-                    devices.GetDefaultAudioEndpoint(eRender, eConsole),
-                )?,
-            };
+            let (device, owner) = seat::select(&devices, sink, isolated)?;
             let endpoint: IMMEndpoint = checked("WASAPI endpoint interface query", device.cast())?;
             let flow = checked("WASAPI endpoint direction query", endpoint.GetDataFlow())?;
             if flow != eRender {
@@ -438,6 +472,7 @@ impl Loopback {
             }
             checked("WASAPI loopback start", client.Start())?;
             Ok(Self {
+                owner,
                 capture,
                 client,
                 event,
@@ -459,6 +494,9 @@ impl Loopback {
             let frames = checked("WASAPI packet size query", self.capture.GetNextPacketSize())?;
             if frames == 0 {
                 return Ok(None);
+            }
+            if let Some(owner) = &self.owner {
+                owner.check()?;
             }
             let mut data = ptr::null_mut();
             let mut frames = 0;

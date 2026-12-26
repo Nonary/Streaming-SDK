@@ -8,6 +8,9 @@ pub mod drivers;
 pub mod encoder;
 pub mod frame_limiter;
 pub mod hooks;
+#[path = "../../launch.rs"]
+pub mod launch;
+
 pub mod library;
 pub mod lifecycle;
 pub mod logging;
