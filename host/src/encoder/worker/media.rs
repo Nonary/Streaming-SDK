@@ -23,13 +23,13 @@ const MARKER: [u8; 1] = *b"M";
 pub(super) const MAX_CPU_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const MAX_ACCESS_UNIT_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) struct Packet<T> {
+pub(crate) struct Packet<T> {
     pub metadata: T,
     pub bytes: Vec<u8>,
     pub fds: Vec<OwnedFd>,
 }
 
-pub(super) struct Media(UnixStream);
+pub(crate) struct Media(UnixStream);
 impl Media {
     pub fn new(socket: UnixStream) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
@@ -77,26 +77,41 @@ impl Media {
         if header.len() > MAX_METADATA || bytes.len() > limit || fds.len() > MAX_FDS {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        // Keep the existing byte stream, including the one-byte SCM_RIGHTS
+        // marker. A small record now enters the socket with a single sendmsg.
+        // On a partial write the descriptors have already transferred. Only
+        // the trailing bytes may be retried, under the original deadline.
+        let header_len = (header.len() as u32).to_be_bytes();
+        let bytes_len = (bytes.len() as u32).to_be_bytes();
+        let mut record = [
+            IoSlice::new(&MARKER),
+            IoSlice::new(&header_len),
+            IoSlice::new(&bytes_len),
+            IoSlice::new(&header),
+            IoSlice::new(bytes),
+        ];
         let size = self.transfer(deadline, PollFlags::OUT, |socket| {
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
             let mut control = SendAncillaryBuffer::new(&mut space);
             if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(fds)) {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
-            Ok(sendmsg(
-                socket,
-                &[IoSlice::new(&MARKER)],
-                &mut control,
-                SendFlags::NOSIGNAL,
-            )?)
+            Ok(sendmsg(socket, &record, &mut control, SendFlags::NOSIGNAL)?)
         })?;
-        if size != 1 {
-            return Err(io::ErrorKind::WriteZero.into());
+        let mut pending = &mut record[..];
+        let mut written = size;
+        loop {
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            IoSlice::advance_slices(&mut pending, written);
+            if pending.is_empty() {
+                return Ok(());
+            }
+            written = self.transfer(deadline, PollFlags::OUT, |mut socket| {
+                socket.write_vectored(pending)
+            })?;
         }
-        self.write_all(&(header.len() as u32).to_be_bytes(), deadline)?;
-        self.write_all(&(bytes.len() as u32).to_be_bytes(), deadline)?;
-        self.write_all(&header, deadline)?;
-        self.write_all(bytes, deadline)
     }
 
     pub fn receive<T: DeserializeOwned>(
@@ -140,12 +155,11 @@ impl Media {
             }
             Ok(fds)
         })?;
-        let mut header_len = [0; 4];
-        let mut bytes_len = [0; 4];
-        self.read_exact(&mut header_len, deadline)?;
-        self.read_exact(&mut bytes_len, deadline)?;
-        let header_len = u32::from_be_bytes(header_len) as usize;
-        let bytes_len = u32::from_be_bytes(bytes_len) as usize;
+        let mut lengths = [0; 8];
+        self.read_exact(&mut lengths, deadline)?;
+        let (header_len, bytes_len) = lengths.split_at(4);
+        let header_len = u32::from_be_bytes(header_len.try_into().unwrap()) as usize;
+        let bytes_len = u32::from_be_bytes(bytes_len.try_into().unwrap()) as usize;
         if !(1..=MAX_METADATA).contains(&header_len) || bytes_len > limit {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -174,16 +188,50 @@ impl Media {
         }
         Ok(())
     }
+}
 
-    fn write_all(&self, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
-        while !bytes.is_empty() {
-            let count =
-                self.transfer(deadline, PollFlags::OUT, |mut socket| socket.write(bytes))?;
-            if count == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            bytes = &bytes[count..];
-        }
-        Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::File, os::fd::AsFd, thread, time::Duration};
+
+    #[test]
+    fn vectored_records_keep_the_old_wire_format() {
+        let (sender, mut reader) = UnixStream::pair().unwrap();
+        let media = Media::new(sender).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        media.send(&42, b"abc", &[], 3, deadline).unwrap();
+        media.send(&7, &[], &[], 0, deadline).unwrap();
+        let mut wire = [0; 24];
+        reader.read_exact(&mut wire).unwrap();
+        assert_eq!(&wire, b"M\0\0\0\x02\0\0\0\x0342abcM\0\0\0\x01\0\0\0\x007");
+    }
+
+    #[test]
+    fn partial_writes_preserve_payload_descriptor_and_next_record() {
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        // Force many short writes even when the receiver drains promptly.
+        rustix::net::sockopt::set_socket_send_buffer_size(&sender, 4096).unwrap();
+        let receiver = Media::new(receiver).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let payload = (0u8..=255).cycle().take(512 * 1024).collect::<Vec<_>>();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let sender = Media::new(sender).unwrap();
+                let file = File::open("/dev/null").unwrap();
+                sender
+                    .send(&9, &payload, &[file.as_fd()], payload.len(), deadline)
+                    .unwrap();
+                sender.send(&10, b"done", &[], 4, deadline).unwrap();
+            });
+            let packet = receiver.receive::<u8>(payload.len(), 1, deadline).unwrap();
+            assert_eq!(packet.metadata, 9);
+            assert_eq!(packet.fds.len(), 1);
+            assert_eq!(packet.bytes, payload);
+            let next = receiver.receive::<u8>(4, 0, deadline).unwrap();
+            assert_eq!(next.metadata, 10);
+            assert!(next.fds.is_empty());
+            assert_eq!(next.bytes, b"done");
+        });
     }
 }

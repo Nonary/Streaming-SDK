@@ -7,6 +7,8 @@ pub mod client;
 pub mod drivers;
 pub mod encoder;
 pub mod frame_limiter;
+#[cfg(all(feature = "worker", target_os = "linux"))]
+pub mod frame_processor;
 pub mod hooks;
 pub mod library;
 pub mod lifecycle;

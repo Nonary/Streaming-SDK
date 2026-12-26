@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "drivers": [],
+  "privileges": {
+    "level": "user",
+    "required": [{"interface":"vibeshine.worker","major":1,"operation":"frame_plan"}]
+  }
+}

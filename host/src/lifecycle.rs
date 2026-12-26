@@ -206,6 +206,14 @@ impl ProviderScope {
     pub fn finish(&mut self) {
         self.finish_with(|| Ok(()));
     }
+
+    /// A failed release only prevents reusing this worker. The completed
+    /// operation keeps its original result, and Drop still owns the claims.
+    #[cfg(all(feature = "worker", target_os = "linux"))]
+    pub(crate) fn finish_for_handoff(mut self) -> bool {
+        self.finish();
+        !self.local.stop.release_failed.load(Ordering::Acquire)
+    }
 }
 
 fn join_helpers(

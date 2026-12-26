@@ -174,7 +174,7 @@ List each operation once. A required operation must be available and approved fo
 }
 ```
 
-Use the reserved `vibeshine.worker` major 1 interface to request `state`, `settings`, `protected` (Admin only in the sandbox), `network`, `encoder` or `observe`. The host controls concrete resources such as network peers and encoder devices. For outbound service calls, use the actual service identifier, major version and operation.
+Use the reserved `vibeshine.worker` major 1 interface to request `state`, `settings`, `protected` (Admin only in the sandbox), `network`, `encoder`, `observe`, `frame_plan` or `process`. The host controls concrete resources such as network peers and encoder devices. For outbound service calls, use the actual service identifier, major version and operation.
 
 With the `worker` feature, read the launch snapshot once. Older worker contracts return `None`. An invalid snapshot returns an error.
 
@@ -396,7 +396,17 @@ Use `SCALE.method("example.math", 1, 0, "double")` to declare a matching partici
 
 `Topic::publish` returns the broker's sequence number. `latest` reads the newest event. For ordered delivery, use a separate `Cursor::default()` per topic and registry, or resume with `Cursor::after(sequence)`. `Delivery::missed` counts evicted records. A schema error advances past that record. Publishers and readers need separate grants. The broker supplies the publisher identity and retains up to 64 events of 8,192 bytes each in memory. A registry can span multiple PLAY attempts, so include the generation in a session-specific payload.
 
+## Propose a frame effect
+
+Build [frame_plan](examples/frame_plan.rs) with the `worker` feature, use its [signed User request](examples/frame_plan.manifest.json) and give the operator the matching [session graph](examples/frame_plan.json). The `session::worker::publish_frame_plan` callback receives negotiated stream information once per PLAY. Return a validated `session::ColorMatrix` with `decision.fulfill(Ok(matrix))`. Each row contains red, green, blue and bias in thousandths. Nonnegative values must sum to at most 1000 per row. The example blends halfway to red. It requires no access to pixels, storage or a device.
+
+The host selects at most one plan and owns execution, timing and fallback. Treat this as an optional cosmetic change. Unsupported surfaces and HDR can keep the original picture. Existing `StreamPlan` publishers need no changes. A plan grant cannot authorize receiving frames.
+
+For experiments with custom GPU code, Linux `frame_processor::serve` requires a separate signed User `process` grant. Protocol v1 accepts one pair of disposable linear XRGB8888 sRGB DMA-BUFs at the approved size. The host checks the acquire fences. Return a native completion fence covering the last input read and output write. The host retires unusable sessions. Never export a shared capture pool to this protocol.
+
 ## Provide a video encoder
+
+Linux playback workers run `encoder::worker::publish` with an `EncoderProvider`. Require `vibeshine.worker/1` operation `encoder` in a signed User v2 package. Playback approval is separate from diagnostic approval. The host can reuse a compatible worker from discovery through the matching probe and open for a single PLAY. Release probe resources before open. Keep each session independent and expect a new worker for a different configuration or later PLAY.
 
 Implement `encoder::EncoderProvider` to register candidate IDs, supported codecs and input kinds. The host resolves provider and backend preferences. A candidate is usable for a request when its `probe` confirms that the requested configuration and device can produce valid coded output. Release the probe's resources before returning. The host opens the selected candidate with the same `EncoderConfig` on its video layer thread. Use the scoped `ProviderContext` to register releases during open and to log failures and feature degradation.
 

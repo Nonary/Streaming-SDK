@@ -69,3 +69,28 @@ pub fn publish(interface: &'static str, hooks: impl SessionHooks) -> io::Result<
         Ok(())
     })
 }
+
+/// Publish one cosmetic RGB plan without requesting a frame or a device.
+/// The operator selects this operation in the session.frame_plan.v1 hook.
+/// The host independently checks the approval at dispatch.
+pub fn publish_frame_plan(
+    interface: &'static str,
+    mut plan: impl FnMut(
+        &super::StreamInfo,
+        &ProviderContext,
+        &mut Decision,
+    ) -> Result<super::ColorMatrix, InterfaceError>
+    + 'static,
+) -> io::Result<()> {
+    let mut router = Router::new(interface, 1, 0);
+    router
+        .add_with_context(
+            super::FRAME_PLAN.method(interface, 1, 0, "plan"),
+            move |caller, info, context, decision| {
+                authorize(caller, context, decision)?;
+                plan(&info, context, decision)
+            },
+        )
+        .map_err(io::Error::other)?;
+    router.publish()
+}

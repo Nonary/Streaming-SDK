@@ -39,6 +39,7 @@ impl Operation {
         if self.interface == WORKER_INTERFACE {
             let valid = match self.operation.as_str() {
                 "state" | "settings" | "network" | "encoder" | "observe" => true,
+                "frame_plan" | "process" => level == Level::User,
                 "protected" => level != Level::User,
                 _ => false,
             };
@@ -196,6 +197,17 @@ mod tests {
             interface: WORKER_INTERFACE.into(),
             major: WORKER_MAJOR,
             operation: operation.into(),
+        }
+    }
+
+    #[test]
+    fn user_frame_operations_reject_elevated_contexts() {
+        for name in ["process", "frame_plan"] {
+            let op = worker(name);
+            assert!(op.validate(Level::User).is_ok());
+            for level in [Level::Admin, Level::Root] {
+                assert_eq!(op.validate(level), Err(InterfaceError::InvalidContract));
+            }
         }
     }
 

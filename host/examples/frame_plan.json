@@ -1,0 +1,17 @@
+{
+  "providers": [{
+    "package": {
+      "id": "example.color",
+      "pinned_key": "plugin.pem",
+      "signature": "plugin.sig",
+      "executable": "worker"
+    },
+    "interface": "example.color",
+    "major": 1
+  }],
+  "hooks": [{
+    "name": "session.frame_plan.v1",
+    "timeout_ms": 60,
+    "participants": [{"interface":"example.color","major":1,"operation":"plan"}]
+  }]
+}

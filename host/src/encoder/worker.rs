@@ -1,6 +1,6 @@
 //! Isolated Linux encoder provider. Control uses the versioned interface. A
 //! private media channel carries owned frames and encoded access units.
-mod media;
+pub(crate) mod media;
 
 use self::media::{MAX_ACCESS_UNIT_BYTES, MAX_CPU_BYTES, Media, Packet};
 use super::*;
@@ -24,6 +24,9 @@ pub const RTX_HDR_CONTROL_MINOR: u16 = 1;
 pub const GAMMA_LUT_MINOR: u16 = 2;
 pub const OUTPUT_DUE_MINOR: u16 = 3;
 pub const CONTROL_OUTCOME_MINOR: u16 = 4;
+/// The worker accepts sequential enumeration, a candidate probe and one
+/// matching open on a single connection. Earlier workers start separately.
+pub const STARTUP_HANDOFF_MINOR: u16 = 5;
 const CALLER: &str = "vibeshine-core";
 const REQUIRED_OPERATIONS: [&str; 7] = [
     "enumerate",
@@ -34,7 +37,7 @@ const REQUIRED_OPERATIONS: [&str; 7] = [
     "control",
     "drain",
 ];
-const OPERATIONS: [&str; 7] = REQUIRED_OPERATIONS;
+const HANDOFF: &str = "handoff";
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn validate_descriptor(descriptor: &Descriptor) -> io::Result<()> {
@@ -51,14 +54,22 @@ pub fn validate_descriptor(descriptor: &Descriptor) -> io::Result<()> {
     }
 }
 
+/// Only opt into process reuse when the worker can acknowledge that the
+/// probe scope has retired before the host sends the open request.
+pub fn supports_startup_handoff(descriptor: &Descriptor) -> bool {
+    descriptor.minor >= STARTUP_HANDOFF_MINOR
+        && descriptor.operations.iter().any(|op| op == HANDOFF)
+}
+
 fn encoder_descriptor() -> Descriptor {
     Descriptor {
         id: INTERFACE.into(),
         major: MAJOR,
-        minor: CONTROL_OUTCOME_MINOR,
+        minor: STARTUP_HANDOFF_MINOR,
         client_crate: Some("vibeshine-sdk".into()),
-        operations: OPERATIONS
+        operations: REQUIRED_OPERATIONS
             .iter()
+            .chain([&HANDOFF])
             .map(|operation| (*operation).into())
             .collect(),
     }
@@ -418,6 +429,14 @@ impl Client {
             .map(|reply| reply.result)
     }
 
+    /// After a successful probe, wait for the worker to finish its scope's
+    /// cleanup. Hosts should bound this separately from opening a session.
+    pub fn handoff(&self, stream: &mut (impl Read + Write)) -> io::Result<EncoderResult<()>> {
+        begin(stream, HANDOFF, &())?;
+        self.finish(stream, "encoder.handoff", false)
+            .map(|reply| reply.result)
+    }
+
     pub fn open(
         &self,
         stream: &mut (impl Read + Write),
@@ -644,12 +663,17 @@ struct Service<P> {
     media: Media,
     active: Option<Active>,
     retiring: Option<ProviderScope>,
+    handoff_ready: bool,
 }
 impl<P: EncoderProvider> Service<P> {
     fn settle(&mut self) {
         // Release transient or partially acquired resources only after the
         // original result was sent. The host bounds retirement independently.
-        self.retiring.take();
+        self.handoff_ready = self
+            .retiring
+            .take()
+            .is_some_and(ProviderScope::finish_for_handoff)
+            && self.handoff_ready;
     }
 
     fn handle(
@@ -657,7 +681,10 @@ impl<P: EncoderProvider> Service<P> {
         request: worker::Invocation,
         decision: &mut Decision,
     ) -> Result<String, InterfaceError> {
-        if request.caller != CALLER || !OPERATIONS.contains(&request.operation.as_str()) {
+        if request.caller != CALLER
+            || (request.operation != HANDOFF
+                && !REQUIRED_OPERATIONS.contains(&request.operation.as_str()))
+        {
             *decision = Decision::explained(
                 &self.logger,
                 Warning::new(
@@ -702,10 +729,25 @@ impl<P: EncoderProvider> Service<P> {
                     .reserve(self.provider.resource_reuse(&candidate, &config))
                     .map_err(EncoderError::from)
                     .and_then(|()| self.provider.probe(&candidate, &config, &context));
+                self.handoff_ready = result.is_ok();
                 self.retiring = Some(scope);
                 self.reply(decision, result, "encoder.probe")
             }
+            HANDOFF => {
+                request.decode::<()>()?;
+                if self.active.is_some() || self.retiring.is_some() {
+                    return Err(InterfaceError::InvalidContract);
+                }
+                let ready = self.handoff_ready.then_some(()).ok_or_else(|| {
+                    EncoderError::new(
+                        EncoderErrorKind::Unavailable,
+                        "The encoder probe did not confirm release of its resources",
+                    )
+                });
+                self.reply(decision, ready, "encoder.handoff")
+            }
             "open" => {
+                self.handoff_ready = false;
                 let OpenRequest { candidate, config } = request.decode()?;
                 if self.active.is_some() {
                     return Err(InterfaceError::InvalidContract);
@@ -892,6 +934,7 @@ pub fn publish(provider: impl EncoderProvider) -> io::Result<()> {
             media,
             active: None,
             retiring: None,
+            handoff_ready: false,
         };
         worker::publish_service(
             encoder_descriptor(),
@@ -992,6 +1035,7 @@ mod tests {
                 media: Media::new(worker).unwrap(),
                 active: None,
                 retiring: None,
+                handoff_ready: false,
             };
             while let Some(request) = receive(&mut remote, 8192).unwrap() {
                 let reply = Completion::run(|decision| service.handle(request, decision));
@@ -1317,12 +1361,15 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_advertises_reported_control_without_adding_operations() {
-        let descriptor = encoder_descriptor();
-
-        assert_eq!(descriptor.minor, CONTROL_OUTCOME_MINOR);
-        assert_eq!(descriptor.operations.len(), REQUIRED_OPERATIONS.len());
+    fn startup_handoff_is_negotiated_and_older_workers_stay_compatible() {
+        let mut descriptor = encoder_descriptor();
+        assert!(supports_startup_handoff(&descriptor));
         assert!(validate_descriptor(&descriptor).is_ok());
+        descriptor.operations.retain(|op| op != HANDOFF);
+        assert!(!supports_startup_handoff(&descriptor));
+        descriptor.minor = CONTROL_OUTCOME_MINOR;
+        assert!(validate_descriptor(&descriptor).is_ok());
+        assert!(!supports_startup_handoff(&descriptor));
     }
 
     #[test]

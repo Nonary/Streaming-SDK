@@ -3,6 +3,14 @@
 //! subscribe to session events and contribute preferences before PLAY.
 //! Neither interface grants authority to refuse or terminate a stream.
 
+mod color;
+pub use color::ColorMatrix;
+/// An explicitly authorized cosmetic plan, separate from v1 preferences.
+/// A host requests it once per PLAY. No pixels cross this channel.
+#[cfg(feature = "interfaces")]
+pub const FRAME_PLAN: crate::interfaces::extensions::Hook<StreamInfo, ColorMatrix> =
+    crate::interfaces::extensions::Hook::new("session.frame_plan.v1");
+
 pub mod desktop;
 pub mod screens;
 #[cfg(feature = "worker")]
