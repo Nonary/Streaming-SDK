@@ -91,3 +91,7 @@ required-features = ["worker"]
 [[example]]
 name = "native_provider"
 required-features = ["worker"]
+
+[[example]]
+name = "qualification_prepare"
+required-features = ["worker"]

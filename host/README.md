@@ -209,6 +209,10 @@ To test a layer, sign the same bytes separately as `example.native.layer`. Regis
 
 Read `privileges::NativeApproval::from_env()` once in the provider. Its [startup snapshot](src/privileges/native.rs) reports the verified owner, complete artifact digest, approval revision and broker operations. The sandbox's `EffectiveGrants` type continues to reject Root. Treat missing or malformed native metadata as an initialization failure for a Root-only provider. The environment is for discovery only and cannot prove approval or OS privileges. Keep cleanup bounded and handle revocation even after successful startup.
 
+### Compare the three privilege levels
+
+Build [qualification_prepare](examples/qualification_prepare.rs) with `cargo build --locked --release --features worker --example qualification_prepare`. The Windows host's `mixed_authorities` test signs the same image separately for User, Admin and Root. It checks the startup metadata, reads the approved session snapshot only on the Admin resume probe, and returns the same stick deadzone on every timed call. The host runner in `scripts/qualify_windows_plugins.ps1` also checks that an ordinary desktop user cannot approve Root. Use the fixture only in a disposable test deployment.
+
 ## Log a plugin failure
 
 When a decision removes, skips or reduces a requested feature, log it where the decision is made. Tell the user what happened, what caused it and what they will experience. This applies even when the operation returns success. For example, a display plugin that has established a lookup timeout and decided to continue without a screen can report the following warning.
