@@ -699,6 +699,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-usbip"
+version = "0.1.0"
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -881,10 +885,12 @@ dependencies = [
 name = "vibeshine-input-devices"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "libc",
  "rustix",
  "streaming-input",
  "streaming-layers",
+ "streaming-usbip",
  "vibeshine-sdk",
  "windows",
 ]

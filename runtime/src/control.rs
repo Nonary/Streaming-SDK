@@ -1,4 +1,5 @@
 pub(crate) mod routes;
+pub(crate) mod usbip;
 use crate::plugins::client_protocol::Protocol;
 use openssl::{
     asn1::Asn1Time,
@@ -1257,6 +1258,34 @@ enum HttpOp<'a> {
     ConfirmedSleep,
     UdpProbe(&'a mut dyn FnMut(u16) -> Result<()>),
 }
+
+fn pinned_tls(
+    tcp: TcpStream,
+    addr: SocketAddr,
+    identity: &Identity,
+    pinned: &X509,
+) -> Result<openssl::ssl::SslStream<TcpStream>> {
+    let mut builder = SslConnector::builder(SslMethod::tls_client())?;
+    builder.set_certificate(&identity.cert)?;
+    builder.set_private_key(&identity.key)?;
+    builder.set_min_proto_version(Some(openssl::ssl::SslVersion::TLS1_2))?;
+    let expected = pinned.to_der()?;
+    // GameStream uses a self-issued server certificate. Its complete DER
+    // identity, approved during pairing, is our trust anchor.
+    builder.set_verify_callback(SslVerifyMode::PEER, move |_, ctx| {
+        ctx.error_depth() == 0
+            && ctx
+                .current_cert()
+                .and_then(|cert| cert.to_der().ok())
+                .is_some_and(|der| der == expected)
+    });
+    let mut configuration = builder.build().configure()?;
+    configuration.set_verify_hostname(false);
+    configuration
+        .connect(&addr.ip().to_string(), tcp)
+        .map_err(|_| "pinned TLS handshake failed (certificate mismatch or connectivity)".into())
+}
+
 fn http_bytes<'a>(
     addr: SocketAddr,
     tls: Option<(&Identity, &X509)>,
@@ -1306,25 +1335,7 @@ fn http_bytes<'a>(
         random_hex::<16>()?
     );
     if let Some((identity, pinned)) = tls {
-        let mut builder = SslConnector::builder(SslMethod::tls_client())?;
-        builder.set_certificate(&identity.cert)?;
-        builder.set_private_key(&identity.key)?;
-        builder.set_min_proto_version(Some(openssl::ssl::SslVersion::TLS1_2))?;
-        let expected = pinned.to_der()?;
-        // GameStream uses a self-issued server certificate. Its complete DER
-        // identity, approved during pairing, is our trust anchor.
-        builder.set_verify_callback(SslVerifyMode::PEER, move |_, ctx| {
-            ctx.error_depth() == 0
-                && ctx
-                    .current_cert()
-                    .and_then(|cert| cert.to_der().ok())
-                    .is_some_and(|der| der == expected)
-        });
-        let mut configuration = builder.build().configure()?;
-        configuration.set_verify_hostname(false);
-        let mut connection = configuration
-            .connect(&addr.ip().to_string(), tcp)
-            .map_err(|_| "pinned TLS handshake failed (certificate mismatch or connectivity)")?;
+        let mut connection = pinned_tls(tcp, addr, identity, pinned)?;
         connection.write_all(raw.as_bytes())?;
         match operation {
             HttpOp::Extension(mut x) => {

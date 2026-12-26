@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 streaming-plugins = { path = "../plugins", features = ["player-modules"] }
 streaming-redirection = { path = "../modules/redirection", features = ["client"] }
+streaming-usbip = { path = "../modules/usbip" }
 streaming-decode = { path = "../modules/decode" }
 streaming-input = { path = "../modules/input", features = ["updates"] }
 tsuki-sdk = { path = "../client" }

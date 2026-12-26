@@ -10,8 +10,11 @@ use std::{
     },
 };
 
+#[cfg(sdl_controllers)]
+pub use crate::input::haptics::HapticsOutput;
 pub use crate::{desktop::Intent as DesktopOptions, input::ControllerOptions};
 pub use control::{Activity, App, Result, Server, SessionAction};
+pub use stream_compat::controller::HapticsPcm;
 pub use video::{DecoderPolicy, Mode, Presentation, Ullm, WindowMode};
 
 #[derive(Clone, Copy)]
@@ -19,6 +22,8 @@ pub struct Application {
     pub(crate) version: &'static str,
     pub(crate) name: &'static str,
     pub(crate) id: &'static str,
+    pub(crate) usbip_env: Option<&'static str>,
+    pub(crate) haptics_probe_env: Option<&'static str>,
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) launcher: Option<&'static str>,
 }
@@ -63,6 +68,8 @@ impl Application {
             id,
             version: crate::RUNTIME_VERSION,
             launcher: None,
+            usbip_env: None,
+            haptics_probe_env: None,
         }
     }
 
@@ -80,6 +87,24 @@ impl Application {
         self
     }
 
+    /// Allow a local user to select one USB/IP export for a paired GameStream
+    /// endpoint. Set the named variable to `IPv4:port,local_port,bus_id,vid:pid`
+    /// with four hexadecimal digits per ID. The first port is the GameStream
+    /// HTTP port. The exporter must already be running on IPv4 loopback.
+    /// Unset by default. No forwarding starts before a matching live session.
+    pub const fn usbip_from_env(mut self, name: &'static str) -> Self {
+        self.usbip_env = Some(name);
+        self
+    }
+
+    /// Enable a local, hardware-free waveform diagnostic when the named
+    /// variable equals 1. Uses a synthetic controller and prints counts only.
+    /// A stream's explicit haptics output always takes precedence.
+    pub const fn haptics_probe_from_env(mut self, name: &'static str) -> Self {
+        self.haptics_probe_env = Some(name);
+        self
+    }
+
     fn validate(self) -> Result<()> {
         semver::Version::parse(self.version)?;
         if self.name.is_empty()
@@ -87,6 +112,18 @@ impl Application {
             || !streaming_plugins::storage::valid_id(self.id)
         {
             return Err("invalid application name or storage ID".into());
+        }
+        if self
+            .usbip_env
+            .is_some_and(|key| key.is_empty() || key.contains(['=', '\0']))
+        {
+            return Err("invalid USB/IP environment variable name".into());
+        }
+        if self
+            .haptics_probe_env
+            .is_some_and(|key| key.is_empty() || key.contains(['=', '\0']))
+        {
+            return Err("invalid haptics probe environment variable name".into());
         }
         if let Some(path) = self.launcher
             && (path.is_empty()
@@ -297,4 +334,32 @@ fn application_paths_stay_inside_their_root() {
         .validate()
         .is_err()
     );
+}
+
+#[test]
+fn usbip_requires_a_valid_opt_in() {
+    let app = Application::new("Example", "org.example.client");
+    assert!(app.usbip_env.is_none());
+    assert!(
+        app.usbip_from_env("EXAMPLE_USBIP_DEVICE")
+            .validate()
+            .is_ok()
+    );
+    for key in ["", "FOO=1", "FOO\0"] {
+        assert!(app.usbip_from_env(key).validate().is_err());
+    }
+}
+
+#[test]
+fn haptics_probe_requires_a_valid_opt_in() {
+    let app = Application::new("Example", "org.example.client");
+    assert!(app.haptics_probe_env.is_none());
+    assert!(
+        app.haptics_probe_from_env("EXAMPLE_HAPTICS")
+            .validate()
+            .is_ok()
+    );
+    for key in ["", "FOO=1", "FOO\0"] {
+        assert!(app.haptics_probe_from_env(key).validate().is_err());
+    }
 }

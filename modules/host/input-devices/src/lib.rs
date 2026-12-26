@@ -1,12 +1,14 @@
 #[cfg(target_os = "linux")]
 mod dualsense;
-#[cfg(target_os = "linux")]
+mod dualsense_pcm;
+pub mod dualsense_report;
 mod dualsense_usb;
 #[cfg(target_os = "linux")]
 mod gamepad;
 #[cfg(target_os = "linux")]
 mod player_one;
 pub mod snapshot;
+pub mod usbip;
 #[cfg(target_os = "linux")]
 pub use player_one::{PlayerOne, PlayerOneRoute};
 #[cfg(any(target_os = "macos", test))]

@@ -389,3 +389,32 @@ fn controller_slots_are_checked_before_narrowing_and_payloads_are_bounded() {
         assert_eq!(controller::feedback(0x5506, &output[..n]), None);
     }
 }
+
+#[test]
+fn haptics_pcm_validates_the_entire_packet_and_borrows_samples() {
+    use controller::HapticsPcm;
+    let mut data = vec![1, 1, 15, 0, 0x78, 0x56, 0x34, 0x12, 240, 0, 0, 0];
+    data.extend([0, 128, 255, 127].repeat(240));
+    let packet = HapticsPcm::decode(&data).unwrap();
+    assert_eq!(packet.controller, 15);
+    assert_eq!(packet.sequence, 0x1234_5678);
+    assert!(std::ptr::eq(packet.samples, &data[12..]));
+    assert_eq!(controller::feedback(0x5601, &data), Some(15));
+    for n in 0..data.len() {
+        assert!(HapticsPcm::decode(&data[..n]).is_none());
+    }
+    for (offset, bad) in [(0, 2), (1, 0), (2, 16), (3, 1), (8, 0), (10, 1), (11, 1)] {
+        let mut invalid = data.clone();
+        invalid[offset] = bad;
+        assert!(HapticsPcm::decode(&invalid).is_none());
+    }
+    data.extend([0; 4]);
+    assert!(HapticsPcm::decode(&data).is_none());
+    data[8] = 241;
+    assert!(HapticsPcm::decode(&data).is_none());
+    data[8] = 1;
+    assert_eq!(
+        HapticsPcm::decode(&data[..16]).unwrap().samples,
+        &[0, 128, 255, 127]
+    );
+}

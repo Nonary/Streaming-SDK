@@ -54,6 +54,36 @@ The standalone client accepts `sample`, `play FILE`, `browse`, `browse --resolve
 
 For modular Linux packages, the [distribution builder](../modules/README.md) exports the callbacks on your executable. An ordinary Cargo consumer needs no build script.
 
+## Receive DualSense waveform haptics
+
+GameStream negotiates waveform feedback when the primary controller has a PCM output. For automatic USB playback, connect the controller before starting the stream. Windows uses WASAPI and Linux uses ALSA when available. The native renderer sends the left and right actuator samples to channels 3 and 4 of the selected controller's audio device. Ordinary controller feedback remains available when the PCM endpoint cannot open.
+
+To handle the samples in your app, set the stream's `haptics` field. The default callback mode requires a primary PlayStation-family controller. Use `.virtual_pad()` on the output to select a neutral synthetic controller instead. This also works without a native PCM backend. A virtual controller takes the place of physical controller capture for that stream.
+
+```rust
+use streaming_client::{HapticsOutput, Stream};
+
+let request = Stream {
+    haptics: Some(HapticsOutput::new(|packet| {
+        // Copy the borrowed stereo S16LE samples to your output queue.
+        let _ = (packet.sequence, packet.samples);
+    }).virtual_pad()),
+    ..Stream::default()
+};
+```
+
+The viewer calls the output with up to 240 stereo frames at 48 kHz. Return promptly. Only the newest eight blocks are queued, and blocks older than 40 ms expire. Sequence numbers wrap at 32 bits. For a custom transport, `HapticsPcm::decode` validates a complete `0x5601` payload without the control header. Hosts require both session feature `0x04` and controller capability `0x8000`.
+
+An application can opt into a local diagnostic with `Application::haptics_probe_from_env("MY_APP_HAPTICS_PROBE")`. Setting that variable to `1` selects the virtual pad and prints packet, nonzero packet and frame counts. Explicit stream outputs take precedence. The diagnostic measures delivery to the viewer. It does not exercise physical actuators.
+
+## Forward a selected USB device
+
+`Application::usbip_from_env("MY_APP_USBIP_DEVICE")` enables a local opt-in for the built-in GameStream session. Leave the variable unset to keep forwarding off. Set it only for the intended process. A value applies to every matching session in that process.
+
+Use exactly `IPv4:port,local_port,bus_id,vid:pid`, for example `192.0.2.3:47989,3240,1-2.3,054c:0ce6`. The first address must match the paired host's GameStream **HTTP** endpoint including its port. Both ports are decimal numbers from 1 to 65535. The local exporter must already serve the selected device on IPv4 loopback. Use its exact bus ID (1–31 ASCII letters, digits, dots, underscores, colons or hyphens) and four hexadecimal digits per USB vendor and product ID. No spaces or wildcards.
+
+After the session connects, the SDK asks the paired host to accept the IDs over a separate pinned mutual TLS connection. The [USB/IP forwarder](../modules/usbip/README.md) connects only to the local exporter. A refused or failed export leaves playback running. Disconnecting closes the tunnel. The SDK does not bind devices to OS drivers or change SDL controller mappings. When exporting a gamepad, give the exporter exclusive access before launching the client and leave forced virtual controllers off to avoid duplicate input.
+
 ## Presentation and providers
 
 The built-in player handles H.264, HEVC and AV1 when enabled in FFmpeg. `--decoder=software` selects CPU decoding. `--decoder=hardware` requires a compatible hardware decoder, including when a packaged decoder is selected. Automatic selection allows software recovery on a fresh keyframe.

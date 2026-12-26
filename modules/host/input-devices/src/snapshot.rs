@@ -30,7 +30,6 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    #[cfg(target_os = "linux")]
     pub fn hat(self) -> (i32, i32) {
         (
             i32::from(self.buttons & 8 != 0) - i32::from(self.buttons & 4 != 0),

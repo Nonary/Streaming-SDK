@@ -1,9 +1,10 @@
-//! SDL scancode → virtual key and virtual key → HID/evdev mappings.
+//! SDL gamepad snapshots and SDL scancode → virtual key → HID/evdev mappings.
 //! Hold one immutable snapshot so key releases match their presses.
 mod client;
 mod host;
 #[cfg(feature = "updates")]
 pub mod package;
+pub mod sdl;
 pub use host::KEYS as BUNDLED_KEYS;
 
 pub fn bundled_client() -> Vec<(u32, u8)> {

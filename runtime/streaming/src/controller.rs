@@ -42,6 +42,43 @@ pub fn attributes(id: i32, descriptor: &[u8]) -> Option<Vec<u8>> {
     a.extend_from_slice(&descriptor[4..]);
     Some(input(0x55000008, &a))
 }
+/// DualSense actuator data from a 0x5601 GameStream control message.
+/// Each frame contains left and right signed 16-bit little-endian samples.
+#[derive(Clone, Copy)]
+pub struct HapticsPcm<'a> {
+    pub controller: u16,
+    pub sequence: u32,
+    pub samples: &'a [u8],
+}
+
+impl<'a> HapticsPcm<'a> {
+    pub const RATE: u32 = 48_000;
+    pub const FRAME_BYTES: usize = 4;
+    pub const MAX_FRAMES: u16 = 240;
+    pub const CAPABILITY: u16 = 0x8000;
+    pub const PACKET: u16 = 0x5601;
+
+    /// Validate the complete payload before exposing any borrowed samples.
+    pub fn decode(payload: &'a [u8]) -> Option<Self> {
+        let (header, samples) = payload.split_at_checked(12)?;
+        let controller = u16::from_le_bytes(header[2..4].try_into().ok()?);
+        let frames = u16::from_le_bytes(header[8..10].try_into().ok()?);
+        if header[..2] != [1, 1]
+            || controller >= 16
+            || header[10..] != [0, 0]
+            || !(1..=Self::MAX_FRAMES).contains(&frames)
+            || samples.len() != usize::from(frames) * Self::FRAME_BYTES
+        {
+            return None;
+        }
+        Some(Self {
+            controller,
+            sequence: u32::from_le_bytes(header[4..8].try_into().ok()?),
+            samples,
+        })
+    }
+}
+
 pub fn feedback(kind: u16, p: &[u8]) -> Option<u16> {
     let word = |n: usize| u16::from_le_bytes([p[n], p[n + 1]]);
     let id = match kind {
@@ -63,15 +100,7 @@ pub fn feedback(kind: u16, p: &[u8]) -> Option<u16> {
         {
             word(2)
         }
-        0x5601
-            if p.len() >= 12
-                && p[..2] == [1, 1]
-                && word(10) == 0
-                && (1..=240).contains(&word(8))
-                && p.len() == 12 + 4 * word(8) as usize =>
-        {
-            word(2)
-        }
+        HapticsPcm::PACKET => return Some(HapticsPcm::decode(p)?.controller),
         0x5602
             if p.len() >= 32
                 && p[..2] == [2, 1]

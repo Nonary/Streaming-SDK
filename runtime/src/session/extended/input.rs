@@ -217,6 +217,25 @@ unsafe extern "C" {
     fn m7_pad_effect(kind: u32, low: u16, high: u16, seq: u32, data: *const u8, len: u16) -> i32;
 }
 pub(super) fn feedback(kind: u16, p: &[u8]) {
+    if kind == pad::HapticsPcm::PACKET {
+        #[cfg(sdl_controllers)]
+        if let Some(packet) = pad::HapticsPcm::decode(p)
+            && packet.controller == 0
+            && !crate::input::haptics::deliver(packet)
+        {
+            // SAFETY: decode bounds the borrowed stereo samples to 240 frames.
+            // The native endpoint copies them synchronously before returning.
+            unsafe {
+                ml_waveform(
+                    packet.controller,
+                    packet.sequence,
+                    packet.samples.as_ptr(),
+                    (packet.samples.len() / pad::HapticsPcm::FRAME_BYTES) as u16,
+                );
+            }
+        }
+        return;
+    }
     let Some(id) = pad::feedback(kind, p) else {
         return;
     };
@@ -245,7 +264,6 @@ pub(super) fn feedback(kind: u16, p: &[u8]) {
                 );
             }
             0x5506 => ml_pad_output(id, u16at(4), p[6..].as_ptr()),
-            0x5601 => ml_waveform(id, u32at(4), p[12..].as_ptr(), u16at(8)),
             0x5602 => ml_pad_speaker(
                 id,
                 u64at(24),
@@ -259,4 +277,41 @@ pub(super) fn feedback(kind: u16, p: &[u8]) {
             _ => (),
         }
     }
+}
+
+#[cfg(all(test, sdl_controllers))]
+#[test]
+fn virtual_haptics_receives_only_valid_primary_pcm_on_the_viewer_thread() {
+    use crate::input::Capture;
+    use std::sync::{Arc, Mutex};
+
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let record = received.clone();
+    let output = crate::HapticsOutput::new(move |pcm| {
+        record
+            .lock()
+            .unwrap()
+            .push((pcm.sequence, pcm.samples.to_vec()));
+    })
+    .virtual_pad();
+    let (mut capture, _, _, launch) =
+        Capture::open(Default::default(), true, None, None, Some(output)).unwrap();
+    assert_eq!(
+        (launch.connected, launch.playstation, launch.haptics_pcm),
+        (1, 1, true)
+    );
+    let mut packet = [1, 1, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3, 4];
+    feedback(0x5601, &packet[..15]);
+    feedback(0x5601, &packet);
+    feedback(0x5601, &packet);
+    packet[2] = 1;
+    packet[4] = 8;
+    feedback(0x5601, &packet);
+    assert!(received.lock().unwrap().is_empty());
+    capture.refresh(true, 0).unwrap();
+    assert_eq!(*received.lock().unwrap(), [(7, vec![1, 2, 3, 4])]);
+    drop(capture);
+    assert!(!crate::input::haptics::deliver(
+        pad::HapticsPcm::decode(&packet).unwrap()
+    ));
 }

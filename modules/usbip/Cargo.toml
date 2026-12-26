@@ -1,0 +1,9 @@
+[package]
+name = "streaming-usbip"
+version = "0.1.0"
+edition = "2024"
+description = "Stream-based USB/IP exporter and importer for SDK hosts and clients"
+publish = false
+
+[lints]
+workspace = true

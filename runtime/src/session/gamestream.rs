@@ -505,6 +505,7 @@ impl SessionProvider for Session {
             || server.paired_session_control
             || protocol.transport().requires_transport()
             || audio_route.pad.force
+            || pads.haptics_pcm
             || std::env::var_os("MOONLIGHT_CAPTURE_TIMING").as_deref() == Some("1".as_ref())
             || std::env::var_os("M7_EXTENDED_GAMESTREAM").as_deref() == Some("1".as_ref());
         let version = CString::new(server.version)?;
@@ -625,6 +626,7 @@ impl SessionProvider for Session {
         "prepared":lease.as_ref().map(|l|&l.reply),
     }))?;
         let _capture = io.connected()?;
+        let _usbip = control::usbip::start(host, cancellation);
         while !cancellation.stopped() {
             let reason = NATIVE_TERMINATION.load(Ordering::Acquire);
             if reason != NO_TERMINATION {

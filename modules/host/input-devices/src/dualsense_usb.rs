@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 // USB descriptor and feature replies from Nonary/inputtino cd8f39fb, ds5_usb.hpp.
 
-pub(super) const DESCRIPTOR: &[u8] = &[
+/// USB HID report descriptor shared by all DualSense transports.
+pub const DESCRIPTOR: &[u8] = &[
     0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35,
     0x09, 0x33, 0x09, 0x34, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x06, 0x81, 0x02, 0x06,
     0x00, 0xff, 0x09, 0x20, 0x95, 0x01, 0x81, 0x02, 0x05, 0x01, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07,
@@ -55,6 +56,7 @@ pub(super) fn get_feature(id: u8, address: [u8; 6], out: &mut [u8]) -> usize {
     }
 }
 
-pub(super) fn accepts_sensor_command(data: &[u8]) -> bool {
+/// Validate a HID SET_REPORT for feature ID 8 including its report ID.
+pub fn accepts_sensor_command(data: &[u8]) -> bool {
     data.len() >= 48 && data[..2] == [8, 2] && data[2..48].iter().all(|&byte| byte == 0)
 }

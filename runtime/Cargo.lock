@@ -1000,6 +1000,7 @@ dependencies = [
  "streaming-input",
  "streaming-plugins",
  "streaming-redirection",
+ "streaming-usbip",
  "tempfile",
  "tsuki-sdk",
  "windows",
@@ -1067,6 +1068,10 @@ dependencies = [
  "tempfile",
  "ureq",
 ]
+
+[[package]]
+name = "streaming-usbip"
+version = "0.1.0"
 
 [[package]]
 name = "subtle"

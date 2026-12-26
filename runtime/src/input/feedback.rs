@@ -6,13 +6,54 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+use stream_compat::controller::HapticsPcm;
 
+#[derive(Default)]
 struct Mailbox {
     device: Option<(u32, u16)>,
     queue: VecDeque<Effect>,
     remote_motors: bool,
+    waveform_sequence: Option<u32>,
     reset: bool,
 }
+impl Mailbox {
+    fn enqueue(&mut self, effect: Effect) {
+        let kind = effect.kind;
+        if kind == 3 {
+            if self
+                .waveform_sequence
+                .is_some_and(|last| effect.sequence.wrapping_sub(last) as i32 <= 0)
+            {
+                return;
+            }
+            self.waveform_sequence = Some(effect.sequence);
+        }
+        if kind == 1 {
+            self.remote_motors = effect.low != 0 || effect.high != 0;
+        }
+        if matches!(kind, 1 | 2 | 6) {
+            self.queue
+                .retain(|v| v.kind != kind || (kind == 6 && v.low != effect.low));
+        }
+        // Bursts of 5 ms actuator blocks must never reset the controller
+        // or displace a pending stop, LED or trigger update.
+        if self.queue.len() == 16
+            || (kind == 3 && self.queue.iter().filter(|v| v.kind == 3).count() >= 8)
+        {
+            if let Some(index) = self.queue.iter().position(|v| v.kind == 3) {
+                self.queue.remove(index);
+            } else if kind == 3 {
+                return;
+            } else {
+                self.queue.clear();
+                self.reset = true;
+                self.remote_motors = kind == 1 && (effect.low != 0 || effect.high != 0);
+            }
+        }
+        self.queue.push_back(effect);
+    }
+}
+
 static BOX: Mutex<Option<Mailbox>> = Mutex::new(None);
 pub(super) fn select(device: Option<(u32, u16)>, provider: &mut Instance<Controllers>) {
     let changed = {
@@ -23,8 +64,7 @@ pub(super) fn select(device: Option<(u32, u16)>, provider: &mut Instance<Control
             *slot = Some(Mailbox {
                 device,
                 queue: VecDeque::with_capacity(16),
-                remote_motors: false,
-                reset: false,
+                ..Default::default()
             });
             true
         }
@@ -71,7 +111,7 @@ extern "C" fn m7_pad_effect(
     let required = match kind {
         1 => 0x2,
         2 => 0x4,
-        3 => 0x8000,
+        3 => HapticsPcm::CAPABILITY,
         4 => 0x800,
         7 => 0x2000,
         6 if low == 1 => 0x10,
@@ -87,16 +127,19 @@ extern "C" fn m7_pad_effect(
     effect.sequence = seq;
     if kind == 3 {
         // ControllerHaptics.h wire format 1 is interleaved little-endian S16.
-        if len == 0 || !len.is_multiple_of(4) {
+        if len == 0
+            || usize::from(len) > usize::from(HapticsPcm::MAX_FRAMES) * HapticsPcm::FRAME_BYTES
+            || !usize::from(len).is_multiple_of(HapticsPcm::FRAME_BYTES)
+        {
             return 1;
         }
         effect.waveform = Some((
             crate::local_audio::Format {
                 channels: 2,
-                rate: 48_000,
+                rate: HapticsPcm::RATE,
                 speaker_mask: 0,
             },
-            4,
+            HapticsPcm::FRAME_BYTES,
             c"pcm_s16le",
         ));
     }
@@ -105,19 +148,7 @@ extern "C" fn m7_pad_effect(
         // both the count of outstanding copies and each native u16 length.
         effect.data = unsafe { std::slice::from_raw_parts(data, len.into()) }.to_vec();
     }
-    if kind == 1 {
-        s.remote_motors = low != 0 || high != 0
-    }
-    if matches!(kind, 1 | 2 | 6) {
-        s.queue
-            .retain(|v| v.kind != kind || (kind == 6 && v.low != low))
-    }
-    if s.queue.len() == 16 {
-        s.queue.clear();
-        s.reset = true;
-        s.remote_motors = kind == 1 && (low != 0 || high != 0);
-    }
-    s.queue.push_back(effect);
+    s.enqueue(effect);
     1
 }
 
@@ -215,4 +246,33 @@ fn owner_drains_only_selected_feedback_and_arbitrates_motors() -> crate::control
         "open\nreset\nmotors\nwave\ndevice\nwide\nlocal\nreset\nreset\nreset\nclose\n"
     );
     Ok(())
+}
+
+#[test]
+fn haptics_overflow_preserves_control_feedback_and_ignores_stale_blocks() {
+    let mut mailbox = Mailbox::default();
+    mailbox.enqueue(Effect::new(1)); // Pending motor stop.
+    for sequence in 0..32 {
+        mailbox.enqueue(Effect {
+            sequence,
+            ..Effect::new(3)
+        });
+    }
+    mailbox.enqueue(Effect {
+        sequence: 3,
+        ..Effect::new(3)
+    });
+    assert_eq!(mailbox.queue[0].kind, 1);
+    assert!(mailbox.queue.iter().skip(1).map(|v| v.sequence).eq(24..32));
+    for _ in 0..15 {
+        mailbox.enqueue(Effect::new(4));
+    }
+    mailbox.enqueue(Effect {
+        sequence: 32,
+        ..Effect::new(3)
+    });
+    assert!(!mailbox.reset);
+    assert_eq!(mailbox.queue.len(), 16);
+    assert_eq!(mailbox.queue[0].kind, 1);
+    assert!(mailbox.queue.iter().skip(1).all(|v| v.kind == 4));
 }

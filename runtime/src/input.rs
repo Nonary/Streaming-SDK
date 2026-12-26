@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 #[cfg(sdl_controllers)]
 mod feedback;
 #[cfg(sdl_controllers)]
+pub(crate) mod haptics;
+#[cfg(sdl_controllers)]
 mod session_output;
 #[cfg(sdl_controllers)]
 pub(crate) use session_output::protocol_route;
@@ -190,6 +192,7 @@ impl Sample {
 pub struct LaunchPads {
     pub connected: u16,
     pub playstation: u16,
+    pub haptics_pcm: bool,
 }
 
 #[cfg(any(sdl_controllers, test))]
@@ -205,6 +208,7 @@ impl Sample {
         let mut pads = LaunchPads {
             connected: u16::from(intent.force || self.primary.is_some()),
             playstation: u16::from(self.family == Family::PlayStation),
+            haptics_pcm: self.feedback.caps & stream_compat::controller::HapticsPcm::CAPABILITY != 0,
         };
         for (i, pad) in self.additional.iter().enumerate() {
             if let Some(pad) = pad {
@@ -550,6 +554,7 @@ mod session_pads {
     pub(crate) const SDL_MODULE: crate::plugins::Descriptor = sdl::Pads::MODULE;
 
     enum Devices {
+        Virtual,
         Local(Option<sdl::Pads>),
         Package(Instance<Controllers>),
     }
@@ -567,8 +572,9 @@ mod session_pads {
         battery_failed: bool,
     }
     impl LocalPads {
-        fn new(background: bool, factory: Option<Factory<Controllers>>, attributes:Option<AttributeSize>) -> Result<Self> {
+        fn new(background: bool, factory: Option<Factory<Controllers>>, attributes:Option<AttributeSize>, synthetic: bool) -> Result<Self> {
             let devices = match factory {
+                _ if synthetic => Devices::Virtual,
                 Some(factory) => Devices::Package(factory.controllers()?),
                 None => Devices::Local(
                     sdl::Pads::open()
@@ -600,6 +606,11 @@ mod session_pads {
         }
         fn read(&mut self) -> Result<(Sample, Option<&'static str>)> {
             let result = match &mut self.devices {
+                Devices::Virtual => return Ok((Sample {
+                    primary: Some(Pad::default()),
+                    family: Family::PlayStation,
+                    ..Default::default()
+                }, Some("synthetic haptics controller"))),
                 Devices::Local(mapped) => mapped.as_mut().map(sdl::Pads::read).unwrap_or_default(),
                 Devices::Package(source) => {
                     let mut devices = [Controller::default(); 16];
@@ -873,11 +884,12 @@ mod session_pads {
     }
     pub fn status() -> Result<Option<&'static str>> {
         let factory = Factory::<Controllers>::select(&mut crate::plugins::preferences())?;
-        Ok(LocalPads::new(true, factory, Some(gamestream_attributes))?.read()?.1)
+        Ok(LocalPads::new(true, factory, Some(gamestream_attributes), false)?.read()?.1)
     }
     pub struct Capture {
         pads: LocalPads,
         feed: PadFeed,
+        haptics: Option<haptics::Endpoint>,
     }
     impl Capture {
         pub fn open(
@@ -885,10 +897,13 @@ mod session_pads {
             focused: bool,
             factory: Option<Factory<Controllers>>,
             attributes: Option<AttributeSize>,
+            output: Option<haptics::HapticsOutput>,
         ) -> Result<(Self, PadFeed, Intent, LaunchPads)> {
-            let mut pads = LocalPads::new(intent.background, factory, attributes)?;
+            let synthetic = output.as_ref().is_some_and(haptics::HapticsOutput::synthetic);
+            let mut pads = LocalPads::new(intent.background, factory, attributes, synthetic)?;
             pads.focused = focused;
-            let initial = pads.sample()?;
+            let mut initial = pads.sample()?;
+            let haptics = output.map(|o| haptics::Endpoint::attach(o, &mut initial)).transpose()?;
             if let Devices::Package(p) = &mut pads.devices {
                 feedback::select(
                     initial
@@ -905,6 +920,7 @@ mod session_pads {
                 Self {
                     pads,
                     feed: feed.clone(),
+                    haptics,
                 },
                 feed,
                 intent,
@@ -915,6 +931,12 @@ mod session_pads {
             self.pads.focused = focused;
             let mut sample = self.pads.sample()?;
             sample.contribute(focused, buttons);
+            if let Some(output) = &mut self.haptics {
+                if sample.family == Family::PlayStation {
+                    sample.feedback.caps |= stream_compat::controller::HapticsPcm::CAPABILITY;
+                }
+                output.drain();
+            }
             if let Devices::Package(p) = &mut self.pads.devices {
                 feedback::select(
                     sample
@@ -934,6 +956,7 @@ mod session_pads {
             }
             let provider = match &mut self.pads.devices {
                 Devices::Package(p) => Some(p),
+                Devices::Virtual => return,
                 Devices::Local(_) => None,
             };
             feedback::local(provider, at, r.low, r.high, r.duration_ms)
@@ -1069,7 +1092,7 @@ mod tests {
 
         let factory = Factory::<Controllers>::fixture(root.path()).unwrap();
         let intent = Intent { background: true, ..Default::default() };
-        let (mut capture, feed, _, _) = Capture::open(intent, true, Some(factory), Some(gamestream_attributes)).unwrap();
+        let (mut capture, feed, _, _) = Capture::open(intent, true, Some(factory), Some(gamestream_attributes), None).unwrap();
         assert_eq!(feed.clone().sample().feedback.caps, 0x40);
         let mut route = Route::new(feed, TouchRecorder::default());
         route.poll();

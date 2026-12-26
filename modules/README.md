@@ -18,6 +18,13 @@ streaming-redirection = { path = "sdk/modules/redirection", features = ["client"
 
 For a client, call `streaming_input::vk(scancode)`. For a host, iterate `streaming_input::KEYS`. Leave off the input crate's `updates` feature for a dependency-free built-in map. The [input-map example](input/examples/input-map.rs) is a standalone consumer including its update commands. Call `streaming_updates::command` only with an app-approved module descriptor. A custom module specifies its own ID, contract, target, bundled version, size limit and validator. Read the verified bytes or file path with `streaming_updates::selected` when creating the provider. Keep that provider alive for the entire session.
 
+### Gamepad and USB/IP integration
+
+The [USB/IP guide](usbip/README.md) covers SDL conversion, gamepad emulation,
+the signed MacUSBIP receiver and independent import and export over app-owned
+streams. Both hosts and clients can depend on `streaming-usbip` separately.
+Emulation keeps USB traffic local to the host. Forwarding carries the selected device over an authenticated stream.
+
 ## Release units
 
 The table describes the modular Linux distribution. Each ID has one signing pin, version and rollback history. Providers can remain separate source crates. Run `modules list` on the installed executable for its exact ID, signing contract, target and bundled version.
@@ -33,7 +40,7 @@ The table describes the modular Linux distribution. Each ID has one signing pin,
 | `client.render` | SDL HUD, OpenGL drawing and PyroWave Vulkan presentation when enabled. A regular build accepts an SDL or DXGI render provider. |
 | `client.input` | One package containing a keyboard map, desktop provider and SDL or Windows controller providers |
 | `client.audio` | One `audio-output/1` provider for both local Opus and stereo workers |
-| `client.redirection` | Clipboard paste limits. Both sides retain their existing authorization checks. USB/IP is not implemented. |
+| `client.redirection` | Clipboard paste limits. Both sides retain their existing authorization checks. See the separate [USB/IP bridge](usbip/README.md#forward-an-existing-usbip-export) for physical devices. |
 | `client.vrr`, `client.frame-repair`, `client.transport` | VRR, frame repair and Common-C with ENet, each independently replaceable |
 
 ### Migration

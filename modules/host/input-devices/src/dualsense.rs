@@ -1,5 +1,7 @@
 #![allow(unsafe_code)]
 
+use super::dualsense_pcm::Pcm;
+use super::dualsense_report::{DualSenseReport, output};
 use super::dualsense_usb as usb;
 use super::gamepad::Snapshot;
 use std::fs::{File, OpenOptions};
@@ -9,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use rustix::ioctl::{self, NoArg, Setter, opcode};
 use vibeshine_sdk::stream::{
-    BatteryStatus, GAMEPAD_HAPTICS_BYTES, GamepadCapabilities, GamepadEffect, MotionSensor,
-    TouchPhase,
+    BatteryStatus, GamepadCapabilities, GamepadEffect, MotionSensor, TouchPhase,
 };
 
 const GADGET_SLOTS: u8 = 4;
@@ -43,13 +44,8 @@ enum Transport {
 
 pub(super) struct DualSense {
     transport: Transport,
-    address: [u8; 6],
-    caps: GamepadCapabilities,
-    report: [u8; 64],
-    contacts: [Option<u32>; 2],
-    next_touch_id: u8,
+    hid: DualSenseReport,
     last_report: Instant,
-    started: Instant,
     pcm: Pcm,
 }
 
@@ -102,155 +98,48 @@ impl DualSense {
     }
 
     fn new(transport: Transport, address: [u8; 6], caps: GamepadCapabilities) -> Self {
-        let now = Instant::now();
-        let mut report = [0; 64];
-        report[0] = 1;
-        report[1..5].fill(128);
-        report[8] = 8;
-        report[22..24].copy_from_slice(&8192i16.to_le_bytes());
-        report[33] = 0x80;
-        report[37] = 0x80;
-        report[53] = 0x2a;
-        report[54] = 0x0c;
         Self {
             transport,
-            address,
-            caps,
-            report,
-            contacts: [None; 2],
-            next_touch_id: 0,
-            last_report: now - Duration::from_millis(10),
-            started: now,
+            hid: DualSenseReport::new(address, caps),
+            last_report: Instant::now() - Duration::from_millis(10),
             pcm: Pcm::default(),
         }
     }
 
     pub fn state(&mut self, state: Snapshot) -> io::Result<()> {
-        self.report[1] = stick(i32::from(state.x));
-        self.report[2] = stick(-i32::from(state.y));
-        self.report[3] = stick(i32::from(state.rx));
-        self.report[4] = stick(-i32::from(state.ry));
-        self.report[5] = state.lt;
-        self.report[6] = state.rt;
-        let (x, y) = state.hat();
-        self.report[8] = match (x, y) {
-            (0, -1) => 0,
-            (1, -1) => 1,
-            (1, 0) => 2,
-            (1, 1) => 3,
-            (0, 1) => 4,
-            (-1, 1) => 5,
-            (-1, 0) => 6,
-            (-1, -1) => 7,
-            _ => 8,
-        };
-        self.report[9] = u8::from(state.lt != 0) << 2 | u8::from(state.rt != 0) << 3;
-        self.report[10] = 0;
-        for (mask, index, flag) in [
-            (0x4000, 8, 0x10),
-            (0x1000, 8, 0x20),
-            (0x2000, 8, 0x40),
-            (0x8000, 8, 0x80),
-            (0x100, 9, 1),
-            (0x200, 9, 2),
-            (0x20, 9, 0x10),
-            (0x10, 9, 0x20),
-            (0x40, 9, 0x40),
-            (0x80, 9, 0x80),
-            (0x400, 10, 1),
-            (0x100000, 10, 2),
-            (0x200000, 10, 4),
-        ] {
-            if state.buttons & mask != 0 {
-                self.report[index] |= flag;
-            }
-        }
+        self.hid.state(state);
         self.send_input(Instant::now())
     }
 
     pub fn touch(&mut self, contact: u32, phase: TouchPhase, x: u16, y: u16) -> io::Result<()> {
-        let existing = self
-            .contacts
-            .iter()
-            .position(|&entry| entry == Some(contact));
-        match phase {
-            TouchPhase::CancelAll => {
-                self.contacts = [None; 2];
-                self.report[33] |= 0x80;
-                self.report[37] |= 0x80;
-            }
-            TouchPhase::Up => {
-                if let Some(index) = existing {
-                    self.contacts[index] = None;
-                    self.report[33 + 4 * index] |= 0x80;
-                }
-            }
-            TouchPhase::Down | TouchPhase::Move => {
-                let index = existing.or_else(|| {
-                    if phase == TouchPhase::Down {
-                        self.contacts.iter().position(Option::is_none)
-                    } else {
-                        None
-                    }
-                });
-                let Some(index) = index else { return Ok(()) };
-                let offset = 33 + 4 * index;
-                if existing.is_none() {
-                    self.contacts[index] = Some(contact);
-                    self.report[offset] = self.next_touch_id;
-                    self.next_touch_id = (self.next_touch_id + 1) & 0x7f;
-                }
-                let x = u32::from(x) * 1919 / 65535;
-                let y = u32::from(y) * 1079 / 65535;
-                self.report[offset + 1] = x as u8;
-                self.report[offset + 2] = ((x >> 8) | (y << 4)) as u8;
-                self.report[offset + 3] = (y >> 4) as u8;
-            }
+        if self.hid.touch(contact, phase, x, y) {
+            self.send_input(Instant::now())?;
         }
-        self.send_input(Instant::now())
+        Ok(())
     }
 
     pub fn motion(&mut self, sensor: MotionSensor, sample: [i32; 3]) -> io::Result<()> {
-        let (offset, scale) = match sensor {
-            MotionSensor::Accelerometer => (22, 8192.0 / 9806.65),
-            MotionSensor::Gyroscope => (16, 16.0 / 1000.0),
-        };
-        for (field, sample) in self.report[offset..offset + 6]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(sample)
-        {
-            let raw = (f64::from(sample) * scale).round() as i16;
-            field.copy_from_slice(&raw.to_le_bytes());
-        }
+        self.hid.motion(sensor, sample);
         self.send_input(Instant::now())
     }
 
     pub fn battery(&mut self, status: BatteryStatus, percent: Option<u8>) -> io::Result<()> {
-        let state = match status {
-            BatteryStatus::Unknown => return Ok(()),
-            BatteryStatus::Discharging => 0,
-            BatteryStatus::Charging => 1,
-            BatteryStatus::Full => 2,
-        };
-        let charge = percent.unwrap_or(100).min(100) / 10;
-        self.report[53] = (state << 4) | charge;
-        self.send_input(Instant::now())
+        if self.hid.battery(status, percent) {
+            self.send_input(Instant::now())?;
+        }
+        Ok(())
     }
 
     fn send_input(&mut self, now: Instant) -> io::Result<()> {
-        self.report[7] = self.report[7].wrapping_add(1);
-        let timestamp = (now.duration_since(self.started).as_nanos() / 333) as u32;
-        self.report[28..32].copy_from_slice(&timestamp.to_le_bytes());
+        let report = self.hid.input_at(now);
         self.last_report = now;
         match &mut self.transport {
-            Transport::Gadget(file) => write_record(file, &self.report),
+            Transport::Gadget(file) => write_record(file, &report),
             Transport::Uhid(file) => {
                 let mut packet = [0; 70];
                 packet[..4].copy_from_slice(&UHID_INPUT2.to_ne_bytes());
                 packet[4..6].copy_from_slice(&64u16.to_ne_bytes());
-                packet[6..].copy_from_slice(&self.report);
+                packet[6..].copy_from_slice(&report);
                 write_record(file, &packet)
             }
         }
@@ -271,8 +160,8 @@ impl DualSense {
                     let size = native_u32(&event[4..8]) as usize;
                     let data = event.get(8..8 + size).ok_or(io::ErrorKind::InvalidData)?;
                     match native_u32(&event[..4]) {
-                        1 => output(data, self.caps, out),
-                        2 if self.caps.pcm_haptics => self.pcm.push(data, now, out)?,
+                        1 => output(data, self.hid.caps, out),
+                        2 if self.hid.caps.pcm_haptics => self.pcm.push(data, now, out)?,
                         _ => {}
                     }
                 }
@@ -286,7 +175,7 @@ impl DualSense {
                     if count < 4 {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
-                    uhid_reply(file, &event, self.address, self.caps, out)?;
+                    uhid_reply(file, &event, self.hid.address, self.hid.caps, out)?;
                 }
             }
         }
@@ -359,76 +248,6 @@ fn uhid_reply(
         _ => {}
     }
     Ok(())
-}
-
-fn output(report: &[u8], caps: GamepadCapabilities, out: &mut Vec<GamepadEffect>) {
-    if report.len() < 48 || report[0] != 2 {
-        return;
-    }
-    let flags = report[1];
-    if caps.rumble && (flags & 1 != 0 || report[39] & 4 != 0) {
-        out.push(GamepadEffect::Rumble {
-            low: u16::from(report[4]) * 257,
-            high: u16::from(report[3]) * 257,
-        });
-    } else if caps.rumble && flags == 0 && report[2] == 0 && report[39] == 0 {
-        out.push(GamepadEffect::Rumble { low: 0, high: 0 });
-    }
-    if flags & 0x0c != 0 {
-        out.push(GamepadEffect::AdaptiveTriggers {
-            left: (flags & 8 != 0).then(|| report[22..33].try_into().unwrap()),
-            right: (flags & 4 != 0).then(|| report[11..22].try_into().unwrap()),
-        });
-    }
-    if caps.rgb && report[2] & 4 != 0 {
-        out.push(GamepadEffect::Lightbar(report[45..48].try_into().unwrap()));
-    }
-}
-
-struct Pcm {
-    samples: [u8; GAMEPAD_HAPTICS_BYTES],
-    used: usize,
-    last: Option<Instant>,
-}
-
-impl Default for Pcm {
-    fn default() -> Self {
-        Self {
-            samples: [0; GAMEPAD_HAPTICS_BYTES],
-            used: 0,
-            last: None,
-        }
-    }
-}
-
-impl Pcm {
-    fn push(&mut self, data: &[u8], now: Instant, out: &mut Vec<GamepadEffect>) -> io::Result<()> {
-        let (frames, tail) = data.as_chunks::<8>();
-        if !tail.is_empty() {
-            self.used = 0;
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        if self
-            .last
-            .is_some_and(|last| now.duration_since(last) > Duration::from_millis(20))
-        {
-            self.used = 0;
-        }
-        self.last = Some(now);
-        for frame in frames {
-            self.samples[self.used..self.used + 4].copy_from_slice(&frame[4..]);
-            self.used += 4;
-            if self.used == self.samples.len() {
-                out.push(GamepadEffect::HapticsPcm(Box::new(self.samples)));
-                self.used = 0;
-            }
-        }
-        Ok(())
-    }
-}
-
-fn stick(sample: i32) -> u8 {
-    ((sample.clamp(-32768, 32767) + 32768) >> 8) as u8
 }
 
 fn native_u32(field: &[u8]) -> u32 {
@@ -701,37 +520,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(effects.len(), 1);
-    }
-
-    #[test]
-    fn dualsense_usb_hid_report_separates_rumble_and_each_trigger() {
-        let caps = GamepadCapabilities {
-            rumble: true,
-            rgb: true,
-            ..Default::default()
-        };
-        let mut report = [0; 64];
-        report[..5].copy_from_slice(&[2, 5, 4, 1, 128]);
-        report[11..14].copy_from_slice(&[0x26, 0x11, 0x22]);
-        report[22] = 0x21; // Left trigger is absent from the validity mask.
-        report[45..48].copy_from_slice(&[2, 3, 4]);
-        let mut effects = Vec::new();
-        output(&report, caps, &mut effects);
-        let mut right = [0; 11];
-        right[..3].copy_from_slice(&[0x26, 0x11, 0x22]);
-        assert_eq!(
-            effects,
-            [
-                GamepadEffect::Rumble {
-                    low: 32896,
-                    high: 257
-                },
-                GamepadEffect::AdaptiveTriggers {
-                    left: None,
-                    right: Some(right)
-                },
-                GamepadEffect::Lightbar([2, 3, 4]),
-            ]
-        );
     }
 }

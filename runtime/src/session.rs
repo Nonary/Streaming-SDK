@@ -96,6 +96,8 @@ pub struct Options {
     pub verify_rgb: bool,
     pub stereo: bool,
     pub pad: crate::input::Intent,
+    #[cfg(sdl_controllers)]
+    pub haptics: Option<crate::HapticsOutput>,
     pub desktop: crate::desktop::Intent,
     pub stats: bool,
     pub host_speakers: bool,
@@ -194,6 +196,8 @@ pub fn stream(
     let desktop_mappers = Factories::<Desktop>::select(&mut preferences)?;
     let output = options.video_output(mode, providers);
     let mut reveal_on_connect = output.hide_until_connected;
+    #[cfg(sdl_controllers)]
+    let haptics = options.haptics.take().or_else(crate::HapticsOutput::probe);
     let result = with_output(false, signal, &options.decoder, output, |playback| {
         if playback.quit_requested(signal) {
             return Ok(());
@@ -308,6 +312,7 @@ pub fn stream(
             playback.input_focused(),
             controllers,
             plan.attributes,
+            haptics,
         )?;
         #[cfg(not(sdl_controllers))]
         let (pad_intent, pads) = (options.pad, crate::input::LaunchPads::default());

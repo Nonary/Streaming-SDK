@@ -1,6 +1,6 @@
 //! Quartz posts into one login session. One seat owns that destination,
 //! with independent held controls and wheel remainders per connection.
-//! No virtual HID driver is bundled, so controller input is unsupported.
+//! For gamepads, wrap this Quartz provider with usbip::with_macusbip.
 use super::Packet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;

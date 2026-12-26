@@ -1,6 +1,6 @@
 //! SDL2 is already shipped with the viewer. Use its mapped buttons (A/B/X/Y
 //! are positional) and let the existing GameStream sink present player one.
-use super::{Contact, Family, Pad, Sample, TOUCHPAD_CLICK, Touchpad};
+use super::{Contact, Family, Pad, Sample, Touchpad};
 use sdl2::sys::{self, SDL_GameControllerAxis as Axis, SDL_GameControllerButton as Button, SDL_GameControllerType as Type};
 use std::{ffi::CStr, ptr::NonNull};
 
@@ -112,43 +112,35 @@ fn identity(kind: Type, vendor: u16, product: u16) -> (Family, &'static str) {
 
 impl Controller {
     fn read(&self) -> Pad {
-        const BUTTONS: [(Button, u32); 15] = [
-            (Button::SDL_CONTROLLER_BUTTON_DPAD_UP, 0x0001),
-            (Button::SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0x0002),
-            (Button::SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0x0004),
-            (Button::SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 0x0008),
-            (Button::SDL_CONTROLLER_BUTTON_START, 0x0010),
-            (Button::SDL_CONTROLLER_BUTTON_BACK, 0x0020),
-            (Button::SDL_CONTROLLER_BUTTON_LEFTSTICK, 0x0040),
-            (Button::SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0x0080),
-            (Button::SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 0x0100),
-            (Button::SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 0x0200),
-            (Button::SDL_CONTROLLER_BUTTON_A, 0x1000),
-            (Button::SDL_CONTROLLER_BUTTON_B, 0x2000),
-            (Button::SDL_CONTROLLER_BUTTON_X, 0x4000),
-            (Button::SDL_CONTROLLER_BUTTON_Y, 0x8000),
-            (Button::SDL_CONTROLLER_BUTTON_TOUCHPAD, TOUCHPAD_CLICK),
+        use streaming_input::sdl::{MoonlightGamepad, SdlGamepad};
+        use Button::*;
+        // Preserve the viewer's button selection. The application owns Guide
+        // and extra buttons, while the SDK owns SDL-to-wire conversion.
+        let buttons = [
+            SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+            SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+            SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK,
+            SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+            SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+            SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X,
+            SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_TOUCHPAD,
         ];
-        let mut buttons = 0;
         let handle = self.handle.as_ptr();
-        // SAFETY: the handle is owned by this controller and remains open
-        // throughout the sample. SDL's joystick lock keeps the sample coherent.
-        for (button, bit) in BUTTONS {
+        let mut sample = SdlGamepad::default();
+        // SAFETY: the handle remains open and SDL's joystick lock keeps the sample coherent.
+        for button in buttons {
             if unsafe { sys::SDL_GameControllerGetButton(handle, button) } != 0 {
-                buttons |= bit;
+                sample.buttons |= 1 << (button as u32);
             }
         }
         let axis = |a| unsafe { sys::SDL_GameControllerGetAxis(handle, a) };
-        let trigger = |a| ((i32::from(axis(a)).max(0) * 255 + 16383) / 32767) as u8;
-        Pad {
-            buttons,
-            lt: trigger(Axis::SDL_CONTROLLER_AXIS_TRIGGERLEFT),
-            rt: trigger(Axis::SDL_CONTROLLER_AXIS_TRIGGERRIGHT),
-            lx: axis(Axis::SDL_CONTROLLER_AXIS_LEFTX),
-            ly: axis(Axis::SDL_CONTROLLER_AXIS_LEFTY).saturating_neg(),
-            rx: axis(Axis::SDL_CONTROLLER_AXIS_RIGHTX),
-            ry: axis(Axis::SDL_CONTROLLER_AXIS_RIGHTY).saturating_neg(),
-        }
+        sample.axes = [
+            axis(Axis::SDL_CONTROLLER_AXIS_LEFTX), axis(Axis::SDL_CONTROLLER_AXIS_LEFTY),
+            axis(Axis::SDL_CONTROLLER_AXIS_RIGHTX), axis(Axis::SDL_CONTROLLER_AXIS_RIGHTY),
+            axis(Axis::SDL_CONTROLLER_AXIS_TRIGGERLEFT), axis(Axis::SDL_CONTROLLER_AXIS_TRIGGERRIGHT),
+        ];
+        let MoonlightGamepad { buttons, triggers: [lt, rt], sticks: [lx, ly, rx, ry] } = sample.moonlight();
+        Pad { buttons, lt, rt, lx, ly, rx, ry }
     }
     fn touchpad(&self) -> Option<Touchpad> {
         let handle = self.handle.as_ptr();
@@ -450,7 +442,7 @@ mod tests {
         assert!(matches!(Pads::open(), Err(reason) if reason.contains("JVM")));
         // Desktop mappings can still supply virtual buttons without a local pad.
         let (mut capture, mut feed, _, launch) =
-            Capture::open(Default::default(), true, None, None).unwrap();
+            Capture::open(Default::default(), true, None, None, None).unwrap();
         assert_eq!(launch.connected, 0);
         capture.refresh(true, 0x1000).unwrap();
         assert_eq!(feed.sample().primary.unwrap().buttons, 0x1000);

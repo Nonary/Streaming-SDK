@@ -78,9 +78,22 @@ impl Error for NetworkError {
 }
 
 /// Byte I/O for a single connection to the authorized peer.
-pub trait TcpConnection: Read + Write + Send {}
+pub trait TcpConnection: Read + Write + Send {
+    /// Lets the accepting host adapter recognize its own concrete connection
+    /// after a protocol upgrade. Borrowed byte streams still implement this trait.
+    fn tcp_transport_mut(&mut self) -> &mut dyn std::any::Any
+    where
+        Self: 'static;
+}
 
-impl<T: Read + Write + Send> TcpConnection for T {}
+impl<T: Read + Write + Send> TcpConnection for T {
+    fn tcp_transport_mut(&mut self) -> &mut dyn std::any::Any
+    where
+        Self: 'static,
+    {
+        self
+    }
+}
 
 /// Datagram I/O to and from a single authorized peer.
 pub trait UdpConnection: Send {

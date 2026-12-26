@@ -94,6 +94,10 @@ pub struct Stream {
     /// Test the expected rotating RGB bars using the linked SDL renderer.
     pub verify_rgb: bool,
     pub controller: ControllerOptions,
+    /// Optional player-one waveform output for GameStream. Leave unset for
+    /// native DualSense playback. See [crate::HapticsOutput].
+    #[cfg(sdl_controllers)]
+    pub haptics: Option<crate::HapticsOutput>,
     /// Keyboard and pointer behavior. Set `grab` to 0 for off, 1 for
     /// fullscreen only or 2 for always.
     pub desktop: DesktopOptions,
@@ -207,6 +211,10 @@ impl Stream {
         };
         let mut options = session::Options::default();
         options.pad = self.controller.into();
+        #[cfg(sdl_controllers)]
+        {
+            options.haptics = self.haptics;
+        }
         options.desktop = self.desktop;
         options.mode = self.mode;
         options.profile_name = self.profile;
