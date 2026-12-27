@@ -1,5 +1,7 @@
 //! Session-local video layers. No plugin owns transport or pairing state.
 use super::*;
+#[cfg(target_os = "macos")]
+use super::bench;
 
 pub(super) trait PostProcess {
     fn apply(&mut self, frame: &mut Frame) -> Result<()>;
@@ -117,6 +119,9 @@ pub(super) trait Renderer {
     #[cfg(sdl_presenter)]
     fn configure_stats(&mut self, _: tsuki_sdk::timing_feed::StatsLayout, _: bool) -> Result<()> { Ok(()) }
     fn native_stats(&mut self, _: bool) -> bool { false }
+    // Takes decoded surfaces instead of the downloaded planes in Frame.
+    #[cfg(metal_direct)]
+    fn direct(&self) -> Option<&metal::Direct> { None }
     fn check_next_upload(&mut self) {}
     fn decoder_output(&mut self, _: &FrameMeta) -> u64 { 0 }
     #[cfg(windows)]
@@ -161,6 +166,8 @@ pub(super) struct SdlRenderer<'a> {
     #[cfg(sdl_presenter)]
     pub(super) drawing: Option<drawing::GlDrawing>,
     pub(super) overlay: SubmitGraph,
+    #[cfg(metal_direct)]
+    pub(super) metal: Option<metal::Direct>,
     pub(super) canvas: &'a mut Canvas<Window>,
     pub(super) texture: Texture<'a>,
     pub(super) feedback: Option<WaylandFeedback>,
@@ -195,6 +202,8 @@ impl Renderer for SdlRenderer<'_> {
     fn redraw(&mut self, now: u64) -> Result<bool> {
         Ok(self.drawing.as_mut().is_some_and(|d| d.plugins.redraw(now)))
     }
+    #[cfg(metal_direct)]
+    fn direct(&self) -> Option<&metal::Direct> { self.metal.as_ref() }
     #[cfg(sdl_presenter)]
     fn composition_active(&self) -> bool { self.scheduled }
     #[cfg(sdl_presenter)]
@@ -231,6 +240,8 @@ impl Renderer for SdlRenderer<'_> {
     }
     #[cfg(sdl_presenter)]
     fn reset_timing(&mut self) {
+        #[cfg(metal_direct)]
+        if let Some(direct) = &self.metal { direct.reset(); }
         self.hud.reset();
         if let Some(d) = &mut self.drawing { d.reset(); }
         if let Some(repair) = &mut self.repair {
@@ -248,10 +259,55 @@ impl Renderer for SdlRenderer<'_> {
         if let Some(sample) = &mut self.trace_sample {
             *sample = frame.trace_sample(id);
         }
-        self.texture
-            .update(None, &frame.0, frame.3.width as usize)?;
+        #[cfg(target_os = "macos")]
+        let mut bench = bench::Probe::start();
+        // The planes in frame.0 are stale while a surface is pending. They
+        // must never be uploaded, not even if it belongs to another frame.
+        #[cfg(metal_direct)]
+        let direct = self.metal.as_ref().filter(|direct| direct.pending());
+        #[cfg(metal_direct)]
+        let downloaded = direct.is_none();
+        #[cfg(not(metal_direct))]
+        let downloaded = true;
+        if downloaded {
+            #[cfg(target_os = "macos")]
+            let upload = bench.upload();
+            #[cfg(not(target_os = "macos"))]
+            let upload = true;
+            if upload {
+                self.texture
+                    .update(None, &frame.0, frame.3.width as usize)?;
+            }
+            #[cfg(target_os = "macos")]
+            bench.lap(bench::UPDATE);
+        }
+        #[cfg(target_os = "macos")]
+        bench.hold();
         self.canvas.clear();
-        self.canvas.copy(&self.texture, None, None)?;
+        #[cfg(target_os = "macos")]
+        let destination = bench.destination(self.canvas)?;
+        #[cfg(not(target_os = "macos"))]
+        let destination = None;
+        if downloaded {
+            self.canvas.copy(&self.texture, None, destination)?;
+        }
+        #[cfg(metal_direct)]
+        let mut drawn = true;
+        #[cfg(metal_direct)]
+        if let Some(direct) = direct {
+            match direct.draw(self.canvas, &frame.1, destination) {
+                Ok(metal::Drawn::Picture) => {}
+                // Presenting lets SDL finish its pass and find a new drawable.
+                Ok(metal::Drawn::NoPass) => drawn = false,
+                Err(error) => {
+                    // Leave the previous picture on screen.
+                    direct.fail(&error.to_string())?;
+                    return Ok(Submission::Skipped);
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        bench.lap(bench::DRAW);
         // A generated picture has no source time, so FSR must not see it.
         #[cfg(sdl_presenter)]
         let mut repair = self.repair.as_deref_mut().filter(|_| !frame.1.generated());
@@ -298,7 +354,16 @@ impl Renderer for SdlRenderer<'_> {
         }
         #[cfg(sdl_presenter)]
         let submit = unsafe { ml_frame_clock() };
+        #[cfg(target_os = "macos")]
+        bench.resume();
         self.canvas.present();
+        #[cfg(target_os = "macos")]
+        bench.presented();
+        #[cfg(metal_direct)]
+        if !drawn {
+            unsafe { sdl_hud::ml_stats_render(ml_frame_clock(), frame.4, start, submit, 0, -1) };
+            return Ok(Submission::Skipped);
+        }
         #[cfg(sdl_presenter)]
         {
             if let Some(sample) = &mut self.trace_sample {

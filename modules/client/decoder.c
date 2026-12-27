@@ -23,6 +23,42 @@
 
 enum { MAX_SURFACES = 32 };
 
+#ifdef __APPLE__
+// Benchmark only (bench-video). All zero for every other command, which keeps
+// the shipped path with no clock reads. Times are {wall, thread CPU} ns.
+// timers: 0 off, 1 both clocks, 2 wall only.
+typedef struct {
+  int stage, timers, source_format, output_format, source_stride[4];
+  uint64_t alloc[2], copy[2], send[2], receive[2], download[2], export_[2];
+  uint64_t hardware_frames, download_buffers;
+  const uint8_t *download_data;
+} M7Bench;
+enum { BENCH_FULL, BENCH_NO_DOWNLOAD, BENCH_NO_EXPORT, BENCH_REUSE };
+M7Bench ml_bench;
+const char *ml_bench_format(int format) { return av_get_pix_fmt_name(format); }
+static void bench_mark(uint64_t t[2]) {
+  if (!ml_bench.timers) return;
+  t[0] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  if (ml_bench.timers == 1) t[1] = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+}
+static void bench_lap(const uint64_t t[2], uint64_t sum[2]) {
+  if (!ml_bench.timers) return;
+  sum[0] += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t[0];
+  if (ml_bench.timers == 1) sum[1] += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t[1];
+}
+#define BENCH_STAGE(x) (ml_bench.stage == (x))
+#define BENCH_TIMED(field, statement)                \
+  do {                                               \
+    uint64_t bench_t[2] = {0, 0};                    \
+    bench_mark(bench_t);                             \
+    statement;                                       \
+    bench_lap(bench_t, ml_bench.field);              \
+  } while (0)
+#else
+#define BENCH_STAGE(x) 0
+#define BENCH_TIMED(field, statement) statement
+#endif
+
 typedef struct {
 #ifdef _WIN32
   HMODULE dll;
@@ -360,11 +396,12 @@ int ml_decoder_drain(void *handle) {
 
 int ml_decoder_send(Decoder *decoder, const uint8_t *data, int len,
                     const M7FrameMeta *input) {
-  int result = av_new_packet(decoder->packet, len);
+  int result;
+  BENCH_TIMED(alloc, result = av_new_packet(decoder->packet, len));
   if (result < 0) {
     return result;
   }
-  memcpy(decoder->packet->data, data, (size_t)len);
+  BENCH_TIMED(copy, memcpy(decoder->packet->data, data, (size_t)len));
   M7FrameMeta metadata = *input;
 #if defined(_WIN32) || defined(M7_STATIC_PYRO)
   if (decoder->pyro) {
@@ -401,7 +438,7 @@ int ml_decoder_send(Decoder *decoder, const uint8_t *data, int len,
   }
   metadata.decode_submit_us = ml_frame_clock();
   memcpy(decoder->packet->opaque_ref->data, &metadata, sizeof metadata);
-  result = avcodec_send_packet(decoder->codec, decoder->packet);
+  BENCH_TIMED(send, result = avcodec_send_packet(decoder->codec, decoder->packet));
   av_packet_unref(decoder->packet);
   return result;
 }
@@ -484,19 +521,41 @@ static int frame_metadata(Decoder *decoder, M7FrameMeta *meta) {
   return 0;
 }
 
-int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
-                       M7FrameMeta *meta, const M7PyroPacket *packets,
-                       size_t packet_count, uint32_t critical_packets) {
-#if defined(_WIN32) || defined(M7_STATIC_PYRO)
-  if (decoder->pyro)
-    return ml_decoder_receive_pyro(decoder, out, out_len, meta, packets,
-                                   packet_count, critical_packets, NULL);
-#else
-  (void)packets;
-  (void)packet_count;
-  (void)critical_packets;
+// Mirrors runtime/native/metal_direct.h. A callback keeps the renderer's
+// symbols out of the separately linked decoder.
+typedef int32_t (*MlSurfaceImport)(void *ctx, void *pixel_buffer, int32_t full_range);
+typedef struct {
+  MlSurfaceImport import;
+  void *ctx;
+  int *direct, *reason;
+} SurfaceOffer;
+
+#ifdef __APPLE__
+enum { SURFACE_METADATA = -16 }; // ML_METAL_METADATA
+// The direct shader is BT.709 SDR and shows the whole progressive picture.
+static int offer_surface(Decoder *decoder, const M7FrameMeta *meta, const SurfaceOffer *offer) {
+  const AVFrame *frame = decoder->frame;
+  if ((frame->colorspace != AVCOL_SPC_BT709 && frame->colorspace != AVCOL_SPC_UNSPECIFIED) ||
+      frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67 ||
+      frame->color_primaries == AVCOL_PRI_BT2020 || meta->tags[3] ||
+      frame->crop_top || frame->crop_bottom || frame->crop_left || frame->crop_right ||
+      (frame->flags & AV_FRAME_FLAG_INTERLACED))
+    return SURFACE_METADATA;
+  static _Atomic int assumed;
+  if (frame->colorspace == AVCOL_SPC_UNSPECIFIED && !assumed++) {
+    av_log(decoder->codec, AV_LOG_INFO, "Unspecified colour matrix, assuming BT.709\n");
+  }
+  // Negative lets the importer go by the surface's own pixel format.
+  const int full = frame->color_range == AVCOL_RANGE_JPEG ? 1
+                 : frame->color_range == AVCOL_RANGE_MPEG ? 0 : -1;
+  return offer->import(offer->ctx, frame->data[3], full);
+}
 #endif
-  int result = avcodec_receive_frame(decoder->codec, decoder->frame);
+
+static int receive_common(Decoder *decoder, uint8_t *out, int out_len,
+                          M7FrameMeta *meta, const SurfaceOffer *offer) {
+  int result;
+  BENCH_TIMED(receive, result = avcodec_receive_frame(decoder->codec, decoder->frame));
 #ifdef __ANDROID__
   if (decoder->draining) {
     // Output format and buffer changes can precede the final pictures.
@@ -526,15 +585,44 @@ int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
   // MediaCodec exports a copied CPU buffer. The other accelerators must
   // deliver their requested native surface for explicit download.
   const int surface = frame->format == decoder->hw;
+  int taken = 0;
   if (frame->width != decoder->width || frame->height != decoder->height ||
       surface != (decoder->download != NULL)) {
     result = AVERROR_INVALIDDATA;
   } else if (decoder->download) {
-    result = av_hwframe_transfer_data(decoder->download, frame, 0);
-    if (result >= 0) {
-      result = export_frame(decoder, decoder->download, out, out_len);
+#ifdef __APPLE__
+    ml_bench.hardware_frames += frame->format == AV_PIX_FMT_VIDEOTOOLBOX;
+    if (offer) {
+      *offer->reason = offer_surface(decoder, meta, offer);
+      *offer->direct = taken = *offer->reason == 0;
     }
-    av_frame_unref(decoder->download);
+#else
+    (void)offer;
+#endif
+    // A skipped stage still reports a picture: 0 would mean "no frame".
+    if (taken || BENCH_STAGE(BENCH_NO_DOWNLOAD)) {
+      result = out_len;
+    } else {
+      BENCH_TIMED(download, result = av_hwframe_transfer_data(decoder->download, frame, 0));
+#ifdef __APPLE__
+      if (result >= 0) {
+        AVFrame *d = decoder->download;
+        ml_bench.download_buffers += d->data[0] != ml_bench.download_data;
+        ml_bench.download_data = d->data[0];
+        ml_bench.source_format = d->format;
+        ml_bench.output_format = decoder->pixels;
+        memcpy(ml_bench.source_stride, d->linesize, sizeof ml_bench.source_stride);
+      }
+#endif
+      if (result >= 0) {
+        if (BENCH_STAGE(BENCH_NO_EXPORT) || BENCH_STAGE(BENCH_REUSE))
+          result = out_len;
+        else
+          BENCH_TIMED(export_, result = export_frame(decoder, decoder->download, out, out_len));
+      }
+      if (!BENCH_STAGE(BENCH_REUSE))
+        av_frame_unref(decoder->download);
+    }
   } else {
     result = export_frame(decoder, frame, out, out_len);
   }
@@ -544,6 +632,30 @@ int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
   }
   return result;
 }
+
+int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
+                       M7FrameMeta *meta, const M7PyroPacket *packets,
+                       size_t packet_count, uint32_t critical_packets) {
+#if defined(_WIN32) || defined(M7_STATIC_PYRO)
+  if (decoder->pyro)
+    return ml_decoder_receive_pyro(decoder, out, out_len, meta, packets,
+                                   packet_count, critical_packets, NULL);
+#else
+  (void)packets;
+  (void)packet_count;
+  (void)critical_packets;
+#endif
+  return receive_common(decoder, out, out_len, meta, NULL);
+}
+
+#ifdef __APPLE__
+int ml_decoder_receive_direct(void *handle, uint8_t *out, int out_len, void *meta,
+                              MlSurfaceImport import, void *ctx, int *direct, int *reason) {
+  const SurfaceOffer offer = {import, ctx, direct, reason};
+  *direct = *reason = 0;
+  return receive_common(handle, out, out_len, meta, import ? &offer : NULL);
+}
+#endif
 
 void ml_decoder_surface_counts(const Decoder *decoder, uint64_t *acquired,
                                uint64_t *released) {

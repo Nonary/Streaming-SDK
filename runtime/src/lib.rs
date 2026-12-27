@@ -261,6 +261,10 @@ fn run() -> control::Result<()> {
             }
             video::demo(&interrupt()?, config, check, stats, graph, sweep, trace_dir, timing_file)?;
         }
+        #[cfg(target_os = "macos")]
+        ["bench-video", path, flags @ ..] => {
+            video::bench::run(Path::new(path), flags, &interrupt()?)?;
+        }
         ["video-fixture", path, flags @ ..] => {
             let (request, selection) = FixtureOptions::cli(flags)?;
             request.play(Path::new(path), &interrupt()?, Some(selection))?;

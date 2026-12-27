@@ -31,6 +31,11 @@ zip = { version = "2.6.1", default-features = false }
 [dev-dependencies]
 streaming-plugins = { path = "../plugins", features = ["test-support"] }
 
+# Zero-copy Metal correctness tests: SDL needs the process main thread.
+[[test]]
+name = "metal_direct"
+harness = false
+
 [build-dependencies]
 cc = "1.13.0"
 cmake = "0.1.58"

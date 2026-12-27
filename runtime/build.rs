@@ -87,6 +87,21 @@ fn main() {
     if shared_transport.is_none() {
         bridge.file("../modules/client/decoder.c");
     }
+    // Direct VideoToolbox pictures need the linked decoder. Objective-C with
+    // ARC stays apart from the C bridge and its flags.
+    println!("cargo:rustc-check-cfg=cfg(metal_direct)");
+    if macos && shared_transport.is_none() {
+        println!("cargo:rustc-cfg=metal_direct");
+        cc::Build::new()
+            .files(["native/metal_direct.m", "native/bench_present.m"])
+            .flag("-fobjc-arc")
+            .includes(pkg_config::probe_library("sdl2").unwrap().include_paths)
+            .warnings_into_errors(true)
+            .compile("moonlight_metal_direct");
+        for framework in ["Foundation", "Metal", "QuartzCore", "CoreVideo", "IOSurface"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     if media {
         let ds = Path::new("native/dualsense");
         let qt = ds.join("qt/app/streaming/input");

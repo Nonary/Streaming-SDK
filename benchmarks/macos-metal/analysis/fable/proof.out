@@ -1,0 +1,304 @@
+====================================================================================================
+SECTION 1  identity checks on every row of every paced run (ns)
+rows 144000; max |L - (r + sum stages + o + u)| = 0 ns (o,u are the two remainders, so this is arithmetic only)
+o_i = frame_wall - timed stages: min 2292 max 258707 ns  (must be >= 0: timed stages are disjoint parts of the frame)
+u_i = L - r - frame_wall: min -6278458 max 131291 ns  (clock reads around the frame; bounded by code between them)
+release r_i: min 584 ns (must be >= 0); backlog column != floor(r/P) on 0 rows
+backlog rows (L[i-1] > P): 583; r_i - (L[i-1]-P) = h_i+w_i: min 21292 median 39540 p99 107090 max 6349542 ns; violations(<-1ns) 0
+elapsed_ns - sum_(i>=1)(P + dL_i) = implied first gap g_0: min 5.240 max 17.382 ms over 90 runs (independent clock check; includes <= N ns of due rounding)
+
+====================================================================================================
+SECTION 2  Var(g) terms, ms^2, mean over runs (sd over runs).  r=release s=send q=copies+import+draw+present z=rest
+           V_k = level (about 2*var), A_k = -2*lag-1 autocovariance, X_kl = all covariance between k and l (lag 0 and lag 1)
+           M-4k120 excludes the block5 run with the 90 ms stall; shown separately below
+--- 1440p120
+term                           F                     M                     X
+V_r             0.0338 (0.0013)       0.1969 (0.0058)       0.1827 (0.0239) 
+V_s             0.2864 (0.0013)       0.7177 (0.0916)       0.6633 (0.1285) 
+V_q             0.0839 (0.0072)       0.0068 (0.0014)       0.0052 (0.0019) 
+V_z             0.0001 (0.0002)       0.0017 (0.0016)       0.0007 (0.0011) 
+A_r             0.0016 (0.0006)       0.0091 (0.0080)       0.0106 (0.0064) 
+A_s            -0.0274 (0.0014)      -0.3576 (0.0953)      -0.3154 (0.1278) 
+A_q            -0.0635 (0.0059)      -0.0053 (0.0014)      -0.0039 (0.0018) 
+A_z            -0.0000 (0.0000)      -0.0000 (0.0000)      -0.0000 (0.0000) 
+X_rs            0.0517 (0.0027)       0.0810 (0.0120)       0.0538 (0.0092) 
+X_rq            0.0064 (0.0026)       0.0034 (0.0007)       0.0025 (0.0014) 
+X_rz            0.0003 (0.0000)       0.0008 (0.0007)       0.0005 (0.0001) 
+X_sq            0.0318 (0.0039)       0.0153 (0.0028)       0.0105 (0.0036) 
+X_sz            0.0023 (0.0000)       0.0048 (0.0013)       0.0042 (0.0007) 
+X_qz            0.0002 (0.0001)       0.0002 (0.0000)       0.0001 (0.0000) 
+sum             0.4075 (0.0082)       0.6746 (0.0095)       0.6147 (0.0159) 
+Var_g           0.4075 (0.0082)       0.6746 (0.0095)       0.6147 (0.0159) 
+resid          5.6e-17 (max abs)       1.1e-16 (max abs)       2.2e-16 (max abs)  
+--- 4k120
+term                           F                     M                     X
+V_r             0.1385 (0.0145)       0.1507 (0.0119)       0.1444 (0.0110) 
+V_s             0.8150 (0.0065)       1.4432 (0.1694)       1.2921 (0.1774) 
+V_q             0.0560 (0.0110)       0.0072 (0.0025)       0.0044 (0.0023) 
+V_z             0.0004 (0.0002)       0.0147 (0.0109)       0.0082 (0.0109) 
+A_r            -0.0212 (0.0143)       0.0116 (0.0124)       0.0149 (0.0137) 
+A_s             0.0474 (0.0021)      -0.2737 (0.1817)      -0.2275 (0.1938) 
+A_q            -0.0362 (0.0129)      -0.0050 (0.0024)      -0.0034 (0.0023) 
+A_z            -0.0001 (0.0001)      -0.0000 (0.0001)      -0.0000 (0.0000) 
+X_rs            0.0977 (0.0039)       0.2743 (0.0195)       0.2414 (0.0173) 
+X_rq            0.0008 (0.0016)       0.0076 (0.0015)       0.0018 (0.0006) 
+X_rz           -0.0036 (0.0005)      -0.0053 (0.0046)      -0.0043 (0.0055) 
+X_sq            0.0335 (0.0076)       0.0375 (0.0074)       0.0124 (0.0027) 
+X_sz            0.0040 (0.0014)       0.0097 (0.0046)       0.0142 (0.0100) 
+X_qz            0.0003 (0.0001)       0.0001 (0.0001)       0.0000 (0.0002) 
+sum             1.1324 (0.0115)       1.6725 (0.0403)       1.4986 (0.0458) 
+Var_g           1.1324 (0.0115)       1.6725 (0.0403)       1.4986 (0.0458) 
+resid          2.2e-16 (max abs)       2.2e-16 (max abs)       2.2e-16 (max abs)  
+--- 4k60
+term                           F                     M                     X
+V_r             0.1826 (0.0245)       0.7766 (0.0848)       0.7303 (0.0764) 
+V_s             1.0290 (0.0094)       1.5285 (0.1956)       1.6241 (0.3411) 
+V_q             0.1991 (0.1353)       0.0058 (0.0027)       0.0067 (0.0052) 
+V_z             0.0000 (0.0000)       0.0041 (0.0085)       0.0032 (0.0073) 
+A_r             0.0447 (0.0088)       0.0455 (0.0365)       0.0175 (0.0359) 
+A_s             0.2351 (0.0132)      -0.0286 (0.1933)      -0.1078 (0.3407) 
+A_q            -0.1470 (0.0963)      -0.0043 (0.0027)      -0.0054 (0.0049) 
+A_z             0.0000 (0.0000)      -0.0000 (0.0001)      -0.0000 (0.0000) 
+X_rs            0.4337 (0.0551)       0.0486 (0.0877)       0.0743 (0.0907) 
+X_rq            0.0409 (0.0464)       0.0037 (0.0019)       0.0018 (0.0029) 
+X_rz            0.0020 (0.0007)       0.0015 (0.0031)       0.0005 (0.0039) 
+X_sq            0.1310 (0.1050)       0.0185 (0.0029)       0.0188 (0.0076) 
+X_sz            0.0099 (0.0006)       0.0228 (0.0201)       0.0168 (0.0025) 
+X_qz            0.0006 (0.0006)       0.0002 (0.0001)       0.0001 (0.0002) 
+sum             2.1615 (0.2818)       2.4228 (0.1425)       2.3808 (0.1671) 
+Var_g           2.1615 (0.2818)       2.4228 (0.1425)       2.3808 (0.1671) 
+resid          4.4e-16 (max abs)       4.4e-16 (max abs)       4.4e-16 (max abs)  
+--- 1440p60
+term                           F                     M                     X
+V_r             0.6326 (0.1433)       0.7729 (0.0566)       0.7530 (0.0428) 
+V_s             0.4720 (0.0590)       0.6006 (0.1373)       0.7221 (0.1896) 
+V_q             0.7720 (0.2910)       0.0056 (0.0026)       0.0072 (0.0039) 
+V_z             0.0002 (0.0001)       0.0001 (0.0000)       0.0001 (0.0000) 
+A_r             0.0002 (0.0205)       0.0359 (0.0412)       0.0184 (0.0331) 
+A_s            -0.0309 (0.0477)      -0.1677 (0.1377)      -0.2762 (0.1659) 
+A_q            -0.6113 (0.2180)      -0.0042 (0.0025)      -0.0058 (0.0035) 
+A_z            -0.0001 (0.0000)      -0.0000 (0.0000)      -0.0000 (0.0000) 
+X_rs            0.1058 (0.0496)      -0.0150 (0.0366)      -0.0034 (0.0308) 
+X_rq            0.1104 (0.0612)       0.0040 (0.0018)       0.0036 (0.0026) 
+X_rz            0.0024 (0.0014)       0.0002 (0.0005)       0.0003 (0.0007) 
+X_sq            0.2022 (0.2154)       0.0127 (0.0018)       0.0139 (0.0061) 
+X_sz            0.0088 (0.0049)       0.0052 (0.0004)       0.0056 (0.0011) 
+X_qz            0.0050 (0.0062)       0.0002 (0.0000)       0.0002 (0.0001) 
+sum             1.6693 (0.4401)       1.2504 (0.0797)       1.2389 (0.0441) 
+Var_g           1.6693 (0.4401)       1.2504 (0.0797)       1.2389 (0.0441) 
+resid          4.4e-16 (max abs)       2.2e-16 (max abs)       2.2e-16 (max abs)  
+M-4k120 block5 (stall run): Var_g 4.687, sd 2.165; V_r=40.453 V_s=1.653 V_q=5.372 V_z=0.001 A_r=-37.221 A_s=-0.442 A_q=-0.005 A_z=-0.000 X_rs=0.230 X_rq=-5.549 X_rz=-0.004 X_sq=0.195 X_sz=0.004 X_qz=-0.000
+
+====================================================================================================
+SECTION 3  exact decomposition of Var(g_A)-Var(g_B), ms^2: mean of per-block differences +- standard error; * = |d| > 3 SE
+--- M - F
+term                      1440p120                   4k120                    4k60                 1440p60
+V_r          +0.1631 +-0.0029* n=5    +0.0179 +-0.0100  n=4    +0.5940 +-0.0258* n=10    +0.1403 +-0.0495  n=10 
+V_s          +0.4313 +-0.0407* n=5    +0.6277 +-0.0844* n=4    +0.4995 +-0.0611* n=10    +0.1286 +-0.0417* n=10 
+V_q          -0.0771 +-0.0032* n=5    -0.0453 +-0.0053* n=4    -0.1933 +-0.0426* n=10    -0.7663 +-0.0918* n=10 
+V_z          +0.0016 +-0.0006  n=5    +0.0144 +-0.0055  n=4    +0.0041 +-0.0027  n=10    -0.0001 +-0.0000* n=10 
+A_r          +0.0075 +-0.0034  n=5    +0.0272 +-0.0101  n=4    +0.0008 +-0.0129  n=10    +0.0356 +-0.0130  n=10 
+A_s          -0.3302 +-0.0425* n=5    -0.3212 +-0.0903* n=4    -0.2637 +-0.0625* n=10    -0.1368 +-0.0452* n=10 
+A_q          +0.0582 +-0.0027* n=5    +0.0270 +-0.0060* n=4    +0.1427 +-0.0303* n=10    +0.6071 +-0.0688* n=10 
+A_z          -0.0000 +-0.0000* n=5    -0.0000 +-0.0000  n=4    -0.0000 +-0.0000  n=10    +0.0000 +-0.0000* n=10 
+X_rs         +0.0293 +-0.0052* n=5    +0.1755 +-0.0101* n=4    -0.3851 +-0.0370* n=10    -0.1208 +-0.0145* n=10 
+X_rq         -0.0031 +-0.0009* n=5    +0.0066 +-0.0016* n=4    -0.0373 +-0.0148  n=10    -0.1064 +-0.0191* n=10 
+X_rz         +0.0006 +-0.0003  n=5    -0.0019 +-0.0022  n=4    -0.0005 +-0.0011  n=10    -0.0021 +-0.0005* n=10 
+X_sq         -0.0165 +-0.0012* n=5    +0.0010 +-0.0053  n=4    -0.1124 +-0.0334* n=10    -0.1896 +-0.0681  n=10 
+X_sz         +0.0025 +-0.0006* n=5    +0.0063 +-0.0027  n=4    +0.0130 +-0.0064  n=10    -0.0036 +-0.0016  n=10 
+X_qz         -0.0000 +-0.0000  n=5    -0.0001 +-0.0000* n=4    -0.0004 +-0.0002  n=10    -0.0048 +-0.0019  n=10 
+Var_g        +0.2671 +-0.0031* n=5    +0.5352 +-0.0217* n=4    +0.2613 +-0.1041  n=10    -0.4189 +-0.1406  n=10 
+--- M - X
+term                      1440p120                   4k120                    4k60                 1440p60
+V_r          +0.0142 +-0.0089  n=5    +0.0062 +-0.0123  n=4    +0.0463 +-0.0320  n=10    +0.0199 +-0.0268  n=10 
+V_s          +0.0544 +-0.0777  n=5    +0.1083 +-0.1592  n=4    -0.0956 +-0.0901  n=10    -0.1215 +-0.0405* n=10 
+V_q          +0.0016 +-0.0012  n=5    +0.0023 +-0.0022  n=4    -0.0009 +-0.0015  n=10    -0.0016 +-0.0008  n=10 
+V_z          +0.0010 +-0.0007  n=5    +0.0045 +-0.0059  n=4    +0.0009 +-0.0039  n=10    -0.0000 +-0.0000  n=10 
+A_r          -0.0015 +-0.0056  n=5    -0.0011 +-0.0119  n=4    +0.0280 +-0.0191  n=10    +0.0175 +-0.0183  n=10 
+A_s          -0.0422 +-0.0762  n=5    -0.0036 +-0.1711  n=4    +0.0792 +-0.0871  n=10    +0.1085 +-0.0326* n=10 
+A_q          -0.0014 +-0.0012  n=5    -0.0011 +-0.0022  n=4    +0.0010 +-0.0014  n=10    +0.0016 +-0.0007  n=10 
+A_z          -0.0000 +-0.0000  n=5    -0.0000 +-0.0000* n=4    +0.0000 +-0.0000  n=10    +0.0000 +-0.0000  n=10 
+X_rs         +0.0272 +-0.0080* n=5    +0.0325 +-0.0093* n=4    -0.0257 +-0.0407  n=10    -0.0116 +-0.0175  n=10 
+X_rq         +0.0009 +-0.0009  n=5    +0.0057 +-0.0009* n=4    +0.0019 +-0.0006* n=10    +0.0004 +-0.0011  n=10 
+X_rz         +0.0003 +-0.0003  n=5    -0.0003 +-0.0043  n=4    +0.0010 +-0.0014  n=10    -0.0001 +-0.0003  n=10 
+X_sq         +0.0048 +-0.0023  n=5    +0.0259 +-0.0045* n=4    -0.0002 +-0.0020  n=10    -0.0013 +-0.0020  n=10 
+X_sz         +0.0006 +-0.0005  n=5    -0.0061 +-0.0073  n=4    +0.0060 +-0.0065  n=10    -0.0004 +-0.0004  n=10 
+X_qz         +0.0000 +-0.0000  n=5    +0.0001 +-0.0001  n=4    +0.0000 +-0.0001  n=10    -0.0000 +-0.0000  n=10 
+Var_g        +0.0598 +-0.0100* n=5    +0.1731 +-0.0130* n=4    +0.0419 +-0.0583  n=10    +0.0115 +-0.0348  n=10 
+--- X - F
+term                      1440p120                   4k120                    4k60                 1440p60
+V_r          +0.1489 +-0.0107* n=5    +0.0060 +-0.0061  n=5    +0.5477 +-0.0217* n=10    +0.1204 +-0.0470  n=10 
+V_s          +0.3769 +-0.0572* n=5    +0.4771 +-0.0785* n=5    +0.5951 +-0.1086* n=10    +0.2501 +-0.0544* n=10 
+V_q          -0.0787 +-0.0038* n=5    -0.0517 +-0.0050* n=5    -0.1923 +-0.0433* n=10    -0.7647 +-0.0915* n=10 
+V_z          +0.0005 +-0.0005  n=5    +0.0079 +-0.0049  n=5    +0.0032 +-0.0023  n=10    -0.0001 +-0.0000* n=10 
+A_r          +0.0090 +-0.0030* n=5    +0.0362 +-0.0091* n=5    -0.0272 +-0.0112  n=10    +0.0182 +-0.0084  n=10 
+A_s          -0.2880 +-0.0567* n=5    -0.2749 +-0.0869* n=5    -0.3429 +-0.1067* n=10    -0.2453 +-0.0543* n=10 
+A_q          +0.0596 +-0.0032* n=5    +0.0328 +-0.0058* n=5    +0.1416 +-0.0310* n=10    +0.6055 +-0.0687* n=10 
+A_z          -0.0000 +-0.0000  n=5    +0.0001 +-0.0000  n=5    -0.0000 +-0.0000* n=10    +0.0000 +-0.0000  n=10 
+X_rs         +0.0021 +-0.0040  n=5    +0.1436 +-0.0071* n=5    -0.3594 +-0.0363* n=10    -0.1092 +-0.0237* n=10 
+X_rq         -0.0039 +-0.0014  n=5    +0.0010 +-0.0005  n=5    -0.0391 +-0.0145  n=10    -0.1068 +-0.0197* n=10 
+X_rz         +0.0003 +-0.0001* n=5    -0.0006 +-0.0026  n=5    -0.0015 +-0.0013  n=10    -0.0021 +-0.0007* n=10 
+X_sq         -0.0213 +-0.0021* n=5    -0.0211 +-0.0041* n=5    -0.1122 +-0.0337* n=10    -0.1883 +-0.0672  n=10 
+X_sz         +0.0019 +-0.0003* n=5    +0.0103 +-0.0045  n=5    +0.0069 +-0.0009* n=10    -0.0032 +-0.0013  n=10 
+X_qz         -0.0001 +-0.0000  n=5    -0.0003 +-0.0001* n=5    -0.0005 +-0.0002  n=10    -0.0048 +-0.0019  n=10 
+Var_g        +0.2073 +-0.0094* n=5    +0.3663 +-0.0221* n=5    +0.2194 +-0.0938  n=10    -0.4304 +-0.1449  n=10 
+
+====================================================================================================
+SECTION 3b  send split: s_i = m(u_i) + e_i, m(u) = mean over the runs of that variant at clip unit u.  Var(ds)=Var(dm)+Var(de)+2Cov(dm,de)  [ms^2, mean over runs]
+1440p120  F: Var(ds) 0.2590 = Var(dm) 0.2541 + Var(de) 0.0049 + cross +0.0000 | var m 0.137 var e 0.007 ac1(e) 0.63
+1440p120  M: Var(ds) 0.3601 = Var(dm) 0.3033 + Var(de) 0.0571 + cross -0.0004 | var m 0.171 var e 0.189 ac1(e) 0.84
+1440p120  X: Var(ds) 0.3479 = Var(dm) 0.2992 + Var(de) 0.0492 + cross -0.0006 | var m 0.168 var e 0.164 ac1(e) 0.83
+4k120     F: Var(ds) 0.8624 = Var(dm) 0.8489 + Var(de) 0.0141 + cross -0.0006 | var m 0.401 var e 0.009 ac1(e) 0.23
+4k120     M: Var(ds) 1.1695 = Var(dm) 1.0489 + Var(de) 0.1223 + cross -0.0017 | var m 0.491 var e 0.234 ac1(e) 0.71
+4k120     X: Var(ds) 1.0646 = Var(dm) 1.0096 + Var(de) 0.0566 + cross -0.0016 | var m 0.465 var e 0.184 ac1(e) 0.82
+4k60      F: Var(ds) 1.2641 = Var(dm) 1.2581 + Var(de) 0.0060 + cross -0.0000 | var m 0.514 var e 0.006 ac1(e) 0.52
+4k60      M: Var(ds) 1.4999 = Var(dm) 1.4335 + Var(de) 0.0671 + cross -0.0007 | var m 0.601 var e 0.169 ac1(e) 0.77
+4k60      X: Var(ds) 1.5163 = Var(dm) 1.4426 + Var(de) 0.0755 + cross -0.0018 | var m 0.593 var e 0.226 ac1(e) 0.80
+1440p60   F: Var(ds) 0.4411 = Var(dm) 0.3730 + Var(de) 0.0683 + cross -0.0002 | var m 0.156 var e 0.082 ac1(e) 0.61
+1440p60   M: Var(ds) 0.4329 = Var(dm) 0.3743 + Var(de) 0.0583 + cross +0.0003 | var m 0.169 var e 0.134 ac1(e) 0.75
+1440p60   X: Var(ds) 0.4458 = Var(dm) 0.3790 + Var(de) 0.0672 + cross -0.0003 | var m 0.172 var e 0.192 ac1(e) 0.81
+M-F 1440p120   Vdm +0.0493+-0.0000  Vde +0.0522+-0.0007  X -0.0004+-0.0017
+M-F 4k120      Vdm +0.2000+-0.0000  Vde +0.1081+-0.0043  X -0.0016+-0.0158
+M-F 4k60       Vdm +0.1754+-0.0000  Vde +0.0611+-0.0013  X -0.0007+-0.0079
+M-F 1440p60    Vdm +0.0014+-0.0000  Vde -0.0101+-0.0176  X +0.0005+-0.0096
+M-X 1440p120   Vdm +0.0041+-0.0000  Vde +0.0079+-0.0003  X +0.0002+-0.0030
+M-X 4k120      Vdm +0.0394+-0.0000  Vde +0.0657+-0.0037  X -0.0003+-0.0107
+M-X 4k60       Vdm -0.0091+-0.0000  Vde -0.0084+-0.0075  X +0.0011+-0.0183
+M-X 1440p60    Vdm -0.0047+-0.0000  Vde -0.0089+-0.0052  X +0.0006+-0.0081
+
+====================================================================================================
+SECTION 4  level versus increments (ms); mean over runs
+cell          mean L   sd L   (P-meanL)/sdL   late%   sd g    p50 g   p95 g   p99 g   max g  (p99-P)/sd_g
+1440p120  F    5.214  0.461       6.77       0.28   0.638   8.346   9.172   9.727  12.105     2.18
+1440p120  M    4.208  0.655       6.30       0.05   0.821   8.326   9.544  10.355  12.890     2.46
+1440p120  X    4.233  0.623       6.58       0.09   0.784   8.334   9.470  10.262  12.773     2.46
+4k120     F    7.214  0.745       1.50       3.36   1.064   8.312  10.042  10.425  12.367     1.97
+4k120     M    5.445  0.900       3.21       0.49   1.293   8.293  10.460  11.173  13.819     2.20
+4k120     X    5.518  0.848       3.32       0.57   1.224   8.316  10.234  10.875  14.006     2.08
+4k60      F   10.159  0.909       7.16       0.00   1.468  16.676  18.754  19.927  21.668     2.22
+4k60      M    6.896  1.091       8.96       0.00   1.556  16.692  19.074  20.207  23.127     2.28
+4k60      X    6.897  1.106       8.83       0.00   1.542  16.697  19.041  20.248  22.463     2.32
+1440p60   F    8.632  1.053       7.63       0.00   1.283  16.662  18.782  19.572  21.162     2.27
+1440p60   M    5.343  0.836      13.54       0.00   1.118  16.666  18.534  19.233  20.727     2.30
+1440p60   X    5.418  0.869      12.94       0.00   1.113  16.685  18.506  19.212  20.638     2.29
+
+Tail: rows with g >= p99(g) of their run. Mean of each group increment over those rows sums to the mean tail excess E[g-P | tail] (exact). ms
+1440p120  F: tail excess 2.623 = r +0.202 + s +2.286 + q +0.124 + z +0.012 | clip units in the tail of all-but-one runs: 5 of about 9 tail rows per run
+1440p120  M: tail excess 2.965 = r +0.375 + s +2.520 + q +0.033 + z +0.037 | clip units in the tail of all-but-one runs: 5 of about 10 tail rows per run
+1440p120  X: tail excess 2.967 = r +0.348 + s +2.570 + q +0.029 + z +0.020 | clip units in the tail of all-but-one runs: 5 of about 10 tail rows per run
+          tail units shared F&M 5, M&X 5
+4k120     F: tail excess 2.889 = r +0.130 + s +2.601 + q +0.142 + z +0.016 | clip units in the tail of all-but-one runs: 4 of about 13 tail rows per run
+4k120     M: tail excess 3.618 = r +0.294 + s +3.099 + q +0.057 + z +0.168 | clip units in the tail of all-but-one runs: 5 of about 15 tail rows per run
+4k120     X: tail excess 3.446 = r +0.288 + s +3.039 + q +0.019 + z +0.101 | clip units in the tail of all-but-one runs: 4 of about 13 tail rows per run
+          tail units shared F&M 4, M&X 3
+4k60      F: tail excess 3.931 = r +0.371 + s +3.377 + q +0.163 + z +0.020 | clip units in the tail of all-but-one runs: 3 of about 4 tail rows per run
+4k60      M: tail excess 4.442 = r +0.914 + s +3.456 + q +0.014 + z +0.057 | clip units in the tail of all-but-one runs: 2 of about 8 tail rows per run
+4k60      X: tail excess 4.392 = r +0.796 + s +3.550 + q +0.016 + z +0.030 | clip units in the tail of all-but-one runs: 3 of about 5 tail rows per run
+          tail units shared F&M 2, M&X 2
+
+====================================================================================================
+SECTION 5  physical model tests
+5a. counters per cell (mean over runs): P-core share of cycles, clock, instructions, CPU ms per frame; send wall and send-path CPU
+cell          player: Pshare  GHz  Minstr/f cpu ms/f | VT service: Pshare GHz Minstr/f cpu ms/f | send wall  send cpu  C=send cpu+VT cpu  H=wall-C   idle before frame
+1440p120  F     1.00  1.96   21.68   3.544   |   1.00  1.92   1.20   0.428       |   1.774    0.180      0.608          1.166       3.12
+1440p120  M     0.03  1.25    2.73   2.211   |   0.03  1.24   1.20   1.282       |   3.020    0.519      1.800          1.219       4.13
+1440p120  X     0.02  1.22    1.73   1.885   |   0.02  1.21   1.20   1.315       |   3.066    0.528      1.843          1.223       4.10
+4k120     F     1.00  3.53   45.33   4.912   |   1.00  3.21   1.44   0.463       |   2.913    0.219      0.682          2.231       1.16
+4k120     M     0.03  1.32    4.23   2.626   |   0.03  1.35   1.44   1.456       |   4.473    0.593      2.049          2.424       2.89
+4k120     X     0.02  1.22    2.04   1.980   |   0.02  1.21   1.44   1.537       |   4.584    0.623      2.159          2.425       2.82
+4k60      F     1.00  2.19   45.37   6.416   |   1.00  2.09   1.45   0.553       |   3.375    0.256      0.810          2.566       6.51
+4k60      M     0.02  1.23    4.27   2.930   |   0.02  1.18   1.44   1.601       |   4.961    0.674      2.275          2.686       9.77
+4k60      X     0.04  1.20    2.09   2.180   |   0.03  1.19   1.44   1.597       |   4.956    0.670      2.267          2.688       9.77
+1440p60   F     0.15  1.99   21.77   6.156   |   0.09  2.00   1.21   0.940       |   2.703    0.382      1.322          1.382       8.03
+1440p60   M     0.02  1.20    2.77   2.486   |   0.02  1.17   1.20   1.416       |   3.409    0.580      1.996          1.414      11.32
+1440p60   X     0.03  1.19    1.77   2.163   |   0.02  1.17   1.20   1.464       |   3.489    0.600      2.064          1.425      11.25
+
+5b. Prediction P2: send wall difference between variants = send-path CPU time difference (slope 1, same mode)
+  1440p120  M-F: d send wall +1.246 ms, d CPU +1.192 ms, unexplained +0.054
+  1440p120  X-F: d send wall +1.293 ms, d CPU +1.235 ms, unexplained +0.058
+  4k120     M-F: d send wall +1.560 ms, d CPU +1.367 ms, unexplained +0.193
+  4k120     X-F: d send wall +1.671 ms, d CPU +1.477 ms, unexplained +0.194
+  4k60      M-F: d send wall +1.586 ms, d CPU +1.466 ms, unexplained +0.120
+  4k60      X-F: d send wall +1.580 ms, d CPU +1.458 ms, unexplained +0.122
+  1440p60   M-F: d send wall +0.706 ms, d CPU +0.674 ms, unexplained +0.032
+  1440p60   X-F: d send wall +0.785 ms, d CPU +0.742 ms, unexplained +0.043
+  through-origin slope 1.089; rms unexplained 0.119 ms; H per resolution: F-1440p120 1.17, M-1440p120 1.22, X-1440p120 1.22, F-4k120 2.23, M-4k120 2.42, X-4k120 2.42, F-4k60 2.57, M-4k60 2.69, X-4k60 2.69, F-1440p60 1.38, M-1440p60 1.41, X-1440p60 1.42
+
+5c. Prediction P3: within a run, the non-content part of send wall follows the non-content part of send CPU (per frame). r and slope, mean over runs
+  1440p120: F r 0.54 slope 2.60 (predicted about C/send_cpu = 3.37); M r 0.95 slope 3.64 (predicted about C/send_cpu = 3.47); X r 0.94 slope 3.59 (predicted about C/send_cpu = 3.49)
+  4k120: F r 0.79 slope 1.33 (predicted about C/send_cpu = 3.12); M r 0.93 slope 3.37 (predicted about C/send_cpu = 3.45); X r 0.92 slope 3.39 (predicted about C/send_cpu = 3.47)
+  4k60: F r 0.55 slope 1.64 (predicted about C/send_cpu = 3.16); M r 0.92 slope 3.11 (predicted about C/send_cpu = 3.38); X r 0.93 slope 3.19 (predicted about C/send_cpu = 3.38)
+  1440p60: F r 0.94 slope 3.42 (predicted about C/send_cpu = 3.46); M r 0.93 slope 3.34 (predicted about C/send_cpu = 3.44); X r 0.95 slope 3.47 (predicted about C/send_cpu = 3.44)
+
+5d. Prediction P4: content profile. m_A(u) regressed on m_F(u) over the 600 clip units; slope^2 * Var(dm_F) predicts Var(dm_A)
+  1440p120  M on F: slope 1.087 intercept 1.092 r 0.973; predicted Var(dm) 0.300 measured 0.303 (F 0.254); per-unit (m_M-m_F) vs (cpu_M-cpu_F): r 0.87 slope 2.72
+  1440p120  X on F: slope 1.080 intercept 1.151 r 0.975; predicted Var(dm) 0.296 measured 0.299 (F 0.254); per-unit (m_X-m_F) vs (cpu_X-cpu_F): r 0.86 slope 2.44
+  4k120     M on F: slope 1.078 intercept 1.334 r 0.974; predicted Var(dm) 0.986 measured 1.049 (F 0.849); per-unit (m_M-m_F) vs (cpu_M-cpu_F): r 0.89 slope 2.03
+  4k120     X on F: slope 1.053 intercept 1.516 r 0.977; predicted Var(dm) 0.942 measured 1.010 (F 0.849); per-unit (m_X-m_F) vs (cpu_X-cpu_F): r 0.81 slope 1.76
+  4k60      M on F: slope 1.074 intercept 1.335 r 0.994; predicted Var(dm) 1.452 measured 1.433 (F 1.258); per-unit (m_M-m_F) vs (cpu_M-cpu_F): r 0.85 slope 1.70
+  4k60      X on F: slope 1.068 intercept 1.352 r 0.994; predicted Var(dm) 1.434 measured 1.443 (F 1.258); per-unit (m_X-m_F) vs (cpu_X-cpu_F): r 0.87 slope 1.64
+  1440p60   M on F: slope 1.008 intercept 0.683 r 0.970; predicted Var(dm) 0.379 measured 0.374 (F 0.373); per-unit (m_M-m_F) vs (cpu_M-cpu_F): r 0.94 slope 3.19
+  1440p60   X on F: slope 1.010 intercept 0.760 r 0.962; predicted Var(dm) 0.380 measured 0.379 (F 0.373); per-unit (m_X-m_F) vs (cpu_X-cpu_F): r 0.95 slope 3.29
+
+5e. Cells ordered by P-core share: own send term, own release term, Var(g) (ms^2), mean idle before a frame (ms)
+  4k60      F Pshare 1.00 GHz 2.19  send 1.264  release 0.227  Var_g 2.161  idle 6.51  mean send 3.38
+  4k120     F Pshare 1.00 GHz 3.53  send 0.862  release 0.117  Var_g 1.132  idle 1.16  mean send 2.91
+  1440p120  F Pshare 1.00 GHz 1.96  send 0.259  release 0.035  Var_g 0.407  idle 3.12  mean send 1.77
+  1440p60   F Pshare 0.15 GHz 1.99  send 0.441  release 0.633  Var_g 1.669  idle 8.03  mean send 2.70
+  4k60      X Pshare 0.04 GHz 1.20  send 1.516  release 0.748  Var_g 2.381  idle 9.77  mean send 4.96
+  4k120     M Pshare 0.03 GHz 1.32  send 1.170  release 0.162  Var_g 1.672  idle 2.89  mean send 4.47
+  1440p120  M Pshare 0.03 GHz 1.25  send 0.360  release 0.206  Var_g 0.675  idle 4.13  mean send 3.02
+  1440p60   X Pshare 0.03 GHz 1.19  send 0.446  release 0.771  Var_g 1.239  idle 11.25  mean send 3.49
+  4k120     X Pshare 0.02 GHz 1.22  send 1.065  release 0.159  Var_g 1.499  idle 2.82  mean send 4.58
+  1440p120  X Pshare 0.02 GHz 1.22  send 0.348  release 0.193  Var_g 0.615  idle 4.10  mean send 3.07
+  4k60      M Pshare 0.02 GHz 1.23  send 1.500  release 0.822  Var_g 2.423  idle 9.77  mean send 4.96
+  1440p60   M Pshare 0.02 GHz 1.20  send 0.433  release 0.809  Var_g 1.250  idle 11.32  mean send 3.41
+
+====================================================================================================
+SECTION 6  what a fixed 165 Hz display would show (model: a frame appears at the first refresh after present returns; a frame replaced before a refresh is never shown).
+           40 random refresh phases per run; display asleep during the runs, so this is a model, not a measurement
+1440p120  F: frames never shown 0.19% (perfectly even source: 0.00%), on-screen holds of 3+ refreshes 0.001% (even: 0.000%), sd of on-screen interval 2.938 ms (even: 2.934)
+1440p120  M: frames never shown 0.20% (perfectly even source: 0.00%), on-screen holds of 3+ refreshes 0.009% (even: 0.000%), sd of on-screen interval 2.940 ms (even: 2.934)
+1440p120  X: frames never shown 0.25% (perfectly even source: 0.00%), on-screen holds of 3+ refreshes 0.010% (even: 0.000%), sd of on-screen interval 2.941 ms (even: 2.934)
+4k120     F: frames never shown 0.03% (perfectly even source: 0.00%), on-screen holds of 3+ refreshes 0.005% (even: 0.000%), sd of on-screen interval 2.935 ms (even: 2.934)
+4k120     M: frames never shown 0.34% (perfectly even source: 0.00%), on-screen holds of 3+ refreshes 0.030% (even: 0.000%), sd of on-screen interval 2.945 ms (even: 2.934)
+4k120     X: frames never shown 0.22% (perfectly even source: 0.00%), on-screen holds of 3+ refreshes 0.039% (even: 0.000%), sd of on-screen interval 2.944 ms (even: 2.934)
+
+====================================================================================================
+SECTION 7  the stall and the once-per-run CPU event
+M-4k120 block5 row 2008 (ms): {'alloc': 0.005, 'memcpy': 0.015, 'send': 4.936, 'receive': 6.266, 'download': 0.0, 'export': 0.0, 'update': 0.0, 'import': 0.091, 'draw': 80.33, 'present': 0.034, 'other': 0.025, 'post': -6.278, 'release': 0.886} cpu: {'alloc': 0.005, 'memcpy': 0.015, 'send': 0.518, 'receive': 6.267, 'download': 0.0, 'export': 0.0, 'update': 0.0, 'import': 0.091, 'draw': 0.189, 'present': 0.034}
+('F', '4k120') 5 runs: [('block4', 701, 10.8, 'download', 3.11, 3.11)]
+('F', '4k60') 10 runs: [('block1', 941, 20.7, 'update', 4.85, 4.85), ('extra8', 264, 9.4, 'present', 1.42, 0.45)]
+('M', '1440p120') 5 runs: [('block1', 1903, 20.9, 'alloc', 2.05, 1.95), ('block2', 1952, 21.3, 'alloc', 1.77, 1.77), ('block4', 1854, 20.4, 'alloc', 1.41, 1.39), ('block5', 1854, 20.4, 'receive', 2.26, 2.2)]
+('M', '4k120') 5 runs: [('block2', 678, 10.6, 'alloc', 3.61, 3.57), ('block3', 664, 10.5, 'alloc', 5.52, 5.51), ('block4', 1929, 21.1, 'alloc', 4.87, 4.87), ('block5', 2008, 21.7, 'receive', 6.27, 6.27), ('block5', 2008, 21.7, 'draw', 80.33, 0.19), ('block5', 2084, 22.4, 'draw', 1.59, 0.16)]
+('M', '4k60') 10 runs: [('block1', 959, 21.0, 'alloc', 3.62, 3.63), ('extra6', 932, 20.5, 'receive', 4.04, 3.99), ('extra7', 954, 20.9, 'alloc', 3.29, 3.29)]
+('X', '1440p120') 5 runs: [('block1', 1852, 20.4, 'receive', 2.48, 2.14), ('block2', 1914, 20.9, 'alloc', 1.75, 1.75)]
+('X', '4k120') 5 runs: [('block1', 1921, 21.0, 'receive', 5.29, 5.28), ('block2', 2039, 22.0, 'alloc', 4.8, 4.77), ('block3', 1960, 21.3, 'alloc', 4.97, 4.97), ('block4', 1946, 21.2, 'receive', 5.5, 5.37), ('block5', 1975, 21.5, 'receive', 5.68, 5.61)]
+('X', '4k60') 10 runs: [('block4', 953, 20.9, 'alloc', 2.21, 2.21), ('extra8', 949, 20.8, 'receive', 2.89, 2.68), ('extra9', 949, 20.8, 'alloc', 3.69, 3.68)]
+
+Event position: a "receive" event with u_i (post) about -receive ran in the second avcodec_receive_frame call, after present returned
+  M-1440p120 block5 row 1854: receive 2.26 ms, u_i -2.27 ms, draw 0.13, present 0.05
+  M-4k120 block5 row 2008: receive 6.27 ms, u_i -6.28 ms, draw 80.33, present 0.03
+  M-4k60 extra6 row 932: receive 4.04 ms, u_i -4.05 ms, draw 0.13, present 0.04
+  X-1440p120 block1 row 1852: receive 2.48 ms, u_i -2.49 ms, draw 0.01, present 0.26
+  X-4k120 block1 row 1921: receive 5.29 ms, u_i -5.30 ms, draw 0.01, present 0.25
+  X-4k120 block4 row 1946: receive 5.50 ms, u_i -5.50 ms, draw 0.01, present 0.28
+  X-4k120 block5 row 1975: receive 5.68 ms, u_i -5.69 ms, draw 0.01, present 0.23
+  X-4k60 extra8 row 949: receive 2.89 ms, u_i -2.90 ms, draw 0.01, present 0.26
+frames measured per variant: {'F': 48000, 'M': 48000, 'X': 48000} ; stalls over 20 ms in any stage: {'F': 0, 'M': 1, 'X': 0}
+
+====================================================================================================
+SECTION 5f  release model: r_i = a + c*sleep_i + eta_i on rows that slept (sleep_i = P - L[i-1] > 0.2 ms). ms, mean over runs
+cell          rows%   mean sleep  mean r   c (slope)   a      r^2    Var(eta)   Var(r)   gap floor: min g, min W, share of g < 1000/165 ms
+1440p120  F    99.617     3.132     0.781     0.235     0.044     0.597     0.006     0.016     3.704     2.947     0.675
+1440p120  M    99.933     4.129     0.896     0.203     0.057     0.176     0.081     0.098     3.023     1.091     0.800
+1440p120  X    99.850     4.107     0.896     0.200     0.076     0.163     0.076     0.091     3.091     1.125     0.742
+4k120     F    95.773     1.209     0.303     0.253    -0.003     0.979     0.000     0.023     5.387     5.181     0.417
+4k120     M    99.323     2.915     0.663     0.213     0.041     0.479     0.035     0.068     3.216     1.933     3.762
+4k120     X    99.325     2.842     0.650     0.216     0.037     0.460     0.034     0.063     3.684     1.964     2.143
+4k60      F   100.000     6.511     1.585     0.227     0.107     0.467     0.048     0.091     9.583     6.010     0.000
+4k60      M   100.000     9.774     1.578     0.046     1.124     0.007     0.385     0.388     8.626     2.293     0.008
+4k60      X   100.000     9.772     1.617     0.044     1.189     0.007     0.362     0.365     9.329     2.236     0.000
+1440p60   F   100.000     8.037     1.602     0.142     0.463     0.074     0.294     0.316    11.299     3.412     0.000
+1440p60   M   100.000    11.326     1.585     0.041     1.115     0.004     0.385     0.387    12.134     1.344     0.000
+1440p60   X   100.000    11.251     1.596     0.040     1.145     0.005     0.375     0.377    12.072     1.329     0.000

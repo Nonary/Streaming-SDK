@@ -11,6 +11,10 @@ mod timing_snapshot;
 #[cfg(windows)]
 mod composition;
 mod layers;
+#[cfg(metal_direct)]
+mod metal;
+#[cfg(target_os = "macos")]
+pub(crate) mod bench;
 #[cfg(linux_pyrowave)]
 mod vulkan;
 #[cfg(linux_pyrowave)]
@@ -1185,6 +1189,8 @@ struct Output {
     // The context borrowed by drawing providers belongs to the canvas.
     #[cfg(sdl_presenter)]
     drawing: Option<drawing::GlDrawing>,
+    #[cfg(metal_direct)]
+    metal: metal::Policy,
     canvas: Canvas<Window>,
     events: sdl2::EventPump,
     decoder: Decoder,
@@ -1327,6 +1333,8 @@ impl Output {
                         "Continuing with the plain picture");
                     None
                 }),
+            #[cfg(metal_direct)]
+            metal: metal::Policy::from_env(),
             canvas,
             events,
             decoder,
@@ -1342,6 +1350,9 @@ impl Output {
             self.decoder.mode.width,
             self.decoder.mode.height,
         )?;
+        #[cfg(metal_direct)]
+        let metal = metal::Direct::open(&self.canvas, &texture, self.decoder.mode,
+            self.decoder.profile, self.metal)?;
         let window = self.canvas.window().clone();
         #[cfg(sdl_presenter)]
         let (feedback, scheduled, adaptive) = self.pacing.open(&mut self.canvas, self.decoder.mode)?;
@@ -1358,6 +1369,8 @@ impl Output {
             #[cfg(sdl_presenter)]
             drawing: self.drawing.take(),
             overlay: Default::default(),
+            #[cfg(metal_direct)]
+            metal,
             canvas: &mut self.canvas,
             texture,
             #[cfg(sdl_presenter)]
@@ -1782,7 +1795,29 @@ impl Playback<'_> {
                 && self.post.is_empty() && self.digest.is_none() && self.processed_digest.is_none()
                 && self.oracle.is_none() && !self.stats.measure_motion)
                 .then_some((&mut *self.renderer as &mut dyn Renderer, next_id));
-            match self.decoder.receive(&mut frame, unit, #[cfg(windows)] direct) {
+            // Only the renderer may consume a decoded surface. Anything that
+            // reads the planes, or shows a picture twice, needs the download.
+            #[cfg(metal_direct)]
+            let direct = self.renderer.direct();
+            #[cfg(metal_direct)]
+            let eligible = direct.is_some_and(|d| d.ready() && !d.pending())
+                && self.decoder.hardware && matches!(self.decoder.handle, DecoderHandle::Linked(..))
+                && frame.2.0 & 0xf0000 == 0 && !self.overlap_input && self.deferred.is_none()
+                && self.post.is_empty() && self.digest.is_none() && self.processed_digest.is_none()
+                && self.oracle.is_none() && !self.stats.measure_motion
+                && self.redraw.is_none() && !self.renderer.can_redraw();
+            #[cfg(metal_direct)]
+            let received = match direct {
+                Some(direct) if eligible => self.decoder.receive_direct(&mut frame, direct),
+                Some(direct) if direct.required() => {
+                    self.frames.push(frame);
+                    return Err("direct Metal pictures are required, but this session needs downloaded ones".into());
+                }
+                _ => self.decoder.receive(&mut frame, unit),
+            };
+            #[cfg(not(metal_direct))]
+            let received = self.decoder.receive(&mut frame, unit, #[cfg(windows)] direct);
+            match received {
                 Ok(DecodeOutput::Frame) => {
                     frame.4 = self.renderer.decoder_output(&frame.1);
                 }
@@ -1807,6 +1842,12 @@ impl Playback<'_> {
                 }
                 Err(error) => {
                     self.frames.push(frame);
+                    // A refused required surface is not a decoder fault, and
+                    // must not turn into software decoding.
+                    #[cfg(metal_direct)]
+                    if self.renderer.direct().is_some_and(|d| d.required() && !d.ready()) {
+                        return Err(error);
+                    }
                     crate::session::wire::decode_error();
                     return self.decoder_error(error);
                 }
@@ -1817,6 +1858,14 @@ impl Playback<'_> {
                     println!("[decode] GPU-resident PyroWave {}x{} {} {} HDR active={}",
                         frame.3.width, frame.3.height, if frame.2.full() { "4:4:4" } else { "4:2:0" },
                         if frame.2.ten() { "R16" } else { "R8" }, frame.1.tags[3]);
+                } else if {
+                    #[cfg(metal_direct)]
+                    let held = self.renderer.direct().is_some_and(|d| d.holds(&frame.1));
+                    #[cfg(not(metal_direct))]
+                    let held = false;
+                    held
+                } {
+                    println!("[decode] hardware frame verified and passed to Metal without a download");
                 } else {
                     println!("[decode] hardware frame verified and downloaded at negotiated depth/chroma");
                 }
