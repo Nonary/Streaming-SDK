@@ -37,8 +37,8 @@ The [offline example](../../examples/client/android/README.md) includes an Andro
 | Variable | Contents |
 | --- | --- |
 | `STREAMING_ANDROID_PREFIX` | ARM64 headers, static archives, shared libraries and pkg-config files |
-| `STREAMING_ANDROID_JNILIBS` | Gradle JNI library source directory containing `arm64-v8a/` with SDL2, FFmpeg and one copy of the NDK C++ runtime |
-| `STREAMING_SDL_JAVA` | Java source directory for the matching SDL2 release |
+| `STREAMING_ANDROID_JNILIBS` | Gradle JNI library source directory containing `arm64-v8a/` with SDL 3, FFmpeg and one copy of the NDK C++ runtime |
+| `STREAMING_SDL_JAVA` | Java source directory for the matching SDL 3 release |
 
 Include those Java and JNI source directories in your Android app
 alongside your app library. Use one copy of `libc++_shared.so` across

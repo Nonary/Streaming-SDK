@@ -1,4 +1,4 @@
-// Offscreen D3D11 test of video-draw/1 with the example plugins. Never creates
+// Offscreen D3D11 test of video-draw/2 with the example plugins. Never creates
 // a swap chain or touches a viewer. Run it beside the example libraries.
 #undef NDEBUG
 #define COBJMACROS
@@ -92,14 +92,14 @@ typedef struct { const M7DrawMediaV1 *api; void *context; HMODULE dll; } Plugin;
 static Plugin open_draw(const char *name, M7SettingV1 *settings, const Plugin *supported) {
   char file[80];
   snprintf(file, sizeof(file), "core.video-draw.%s.dll", name);
-  Plugin p = {.api = (const M7DrawMediaV1 *)load(file, "video-draw/1")};
+  Plugin p = {.api = (const M7DrawMediaV1 *)load(file, "video-draw/2")};
   M7DrawOpenV1 info = {.base = {.size = sizeof(info), .settings = settings, .width = W, .height = H},
                        .device = dev, .backend = M7_DRAW_D3D11};
   static M7SupportedV1 next;
   if (supported) {
     M7SupportV1 support = (M7SupportV1)(void *)GetProcAddress(GetModuleHandleA(file), "m7_support_v1");
-    next = (M7SupportedV1){sizeof(next), supported->api->base.id, "video-draw/1", "1.0.0", supported->api, supported->context};
-    assert(support && !support("video-draw/1", &next, 1));
+    next = (M7SupportedV1){sizeof(next), supported->api->base.id, "video-draw/2", "1.0.0", supported->api, supported->context};
+    assert(support && !support("video-draw/2", &next, 1));
   }
   if (p.api->layer || p.api->effect) { // an unknown graphics API or an older, shorter request
     info.backend = 99;
@@ -107,7 +107,7 @@ static Plugin open_draw(const char *name, M7SettingV1 *settings, const Plugin *s
     info.backend = M7_DRAW_D3D11; info.base.size = sizeof(M7OpenV1);
     assert(!p.api->base.open(&info.base));
     info.base.size = sizeof(info);
-    if (supported) assert(!((M7SupportV1)(void *)GetProcAddress(GetModuleHandleA(file), "m7_support_v1"))("video-draw/1", &next, 1));
+    if (supported) assert(!((M7SupportV1)(void *)GetProcAddress(GetModuleHandleA(file), "m7_support_v1"))("video-draw/2", &next, 1));
   }
   p.context = p.api->base.open(&info.base);
   assert(p.context);
@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
   Plugin zoom = open_draw("zoom", corner, NULL), split = open_draw("split", none, NULL), cursor = open_draw("cursor", none, NULL),
          menu = open_draw("menu", none, NULL), warm = open_draw("warm", none, NULL);
   M7OpenV1 plain = {.size = sizeof(plain), .settings = none};
-  const M7MediaV1 *pattern_api = load("core.video-source.pattern.dll", "video-source/1");
+  const M7MediaV1 *pattern_api = load("core.video-source.pattern.dll", "video-source/2");
   SourceInput pattern = {pattern_api->open(&plain), ((const M7SourceMediaV1 *)pattern_api)->read, pattern_api->id, 0};
 
   // Nothing installed: the stage does not even touch the context.

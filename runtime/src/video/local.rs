@@ -190,7 +190,7 @@ unsafe extern "C" {
         w: i32,
         h: i32,
         pitch: i32,
-        renderer: *mut sdl2::sys::SDL_Renderer,
+        renderer: *mut sdl3::sys::render::SDL_Renderer,
     ) -> i32;
 }
 impl Picture {
@@ -223,7 +223,7 @@ impl Picture {
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, canvas: &mut sdl2::render::WindowCanvas) -> Result<()> {
+    pub(super) fn finish(&mut self, canvas: &mut sdl3::render::WindowCanvas) -> Result<()> {
         let l = &self.layout;
         // SAFETY: same validated, owned buffer as read(). SDL and its current
         // render target stay on this thread until the synchronous copy ends.

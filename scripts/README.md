@@ -6,6 +6,7 @@ Run these commands from the SDK root on Linux. Use the [client build dependencie
 | --- | --- |
 | `bash scripts/test-stream-compat.sh` | Build the transport library in isolation and link a public C caller. |
 | `bash scripts/check-stream-mode.sh` | Compare a 1080p decode to FFmpeg and reject mismatched geometry. Optionally pass a client Cargo.toml. |
+| `bash scripts/build-sdl3.sh PREFIX` | Build the pinned SDL 3 where the system has no package. |
 | `bash scripts/check-sdl-hud.sh` | Render the built-in and plugin HUDs with the packaged font. |
 | `bash scripts/check-wayland-feedback-lifecycle.sh` | Exercise a private compositor, frame logging, discarded and late callbacks, and teardown. |
 | `bash scripts/test-dualsense-feedback.sh` | Route synthetic controller feedback through SDL. |

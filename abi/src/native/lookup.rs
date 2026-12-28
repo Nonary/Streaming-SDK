@@ -305,7 +305,7 @@ fn lookup_scope_and_shape_checks() {
     let supported = Supported {
         size: size_of::<Supported>() as u32,
         id: c"core".as_ptr(),
-        contract: c"video-draw/1".as_ptr(),
+        contract: c"video-draw/2".as_ptr(),
         version: ptr::null(),
         table: ptr::null(),
         context: ptr::null_mut(),

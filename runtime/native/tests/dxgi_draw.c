@@ -6,6 +6,7 @@
 #define SDL_MAIN_HANDLED
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
 static HRESULT look_and_present(IDXGISwapChain1 *swap, UINT sync, UINT flags);
@@ -76,8 +77,9 @@ static void fill(uint16_t *y, uint16_t *u, uint16_t *v, int left, int right) {
   }
 }
 
-SDL_bool SDL_GetWindowWMInfo(SDL_Window *win, SDL_SysWMinfo *info) {
-  (void)win; info->subsystem = SDL_SYSWM_WINDOWS; info->info.win.window = window; return SDL_TRUE;
+SDL_PropertiesID SDL_GetWindowProperties(SDL_Window *win) { (void)win; return 1; }
+void *SDL_GetPointerProperty(SDL_PropertiesID props, const char *name, void *fallback) {
+  (void)props; return strcmp(name, SDL_PROP_WINDOW_WIN32_HWND_POINTER) ? fallback : window;
 }
 static int scaler;
 struct SwsContext *sws_getContext(int a, int b, enum AVPixelFormat c, int d, int e, enum AVPixelFormat f, int g,

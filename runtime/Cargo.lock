@@ -852,26 +852,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "sdl2"
-version = "0.39.0"
+name = "sdl3"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5208e9a3c291d04897dbbef21bd94b72aec777fa85387980329affa1aa50007"
+checksum = "be87e3d6375a1ec155d4e89ec6744a83ef97e1aa3febcbb3507e5268f4a1e7f3"
 dependencies = [
  "bitflags",
  "libc",
- "sdl2-sys",
+ "sdl3-sys",
 ]
 
 [[package]]
-name = "sdl2-sys"
-version = "0.39.0"
+name = "sdl3-sys"
+version = "0.7.3+SDL-3.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c6f83100927a1ac6c5b7be4b3c570570bde498ab9c1ac7bd389498d422967dd"
+checksum = "0e68da4d2bcf29a81a1ea71ec27b93bb27151d649c2b186eb5988ad4dcb17d11"
 dependencies = [
- "cfg-if",
- "libc",
  "pkg-config",
- "version-compare",
+ "vcpkg",
 ]
 
 [[package]]
@@ -1060,7 +1058,7 @@ dependencies = [
  "qrcode",
  "roxmltree",
  "rustix",
- "sdl2",
+ "sdl3",
  "semver",
  "serde",
  "serde_json",
@@ -1304,12 +1302,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "version-compare"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "579a42fc0b8e0c63b76519a339be31bed574929511fa53c1a3acae26eb258f29"
 
 [[package]]
 name = "version_check"

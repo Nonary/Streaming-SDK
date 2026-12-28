@@ -42,7 +42,7 @@ def _present(Scenario, package, private):
                                ("policy", "video-pacing", [])):
         policy = name == "policy"
         binding = dict(id="core.vrr" if policy else f"core.{role}.test",
-                       name=name, contract=role + "/1", version="1.0.0")
+                       name=name, contract=role + ("/1" if policy else "/2"), version="1.0.0")
         if name == "repair":
             binding["settings"] = [dict(key="enabled", kind="boolean", label="Repair", default=True)]
         if claims:
@@ -55,7 +55,7 @@ def _present(Scenario, package, private):
         s.call(method, [dict(resource=resource, borrow=True), *query], reply)
 
     lookup("supported", "next", [0], "supported",
-           dict(id="core.video-draw.test", contract="video-draw/1", version="1.0.0"))
+           dict(id="core.video-draw.test", contract="video-draw/2", version="1.0.0"))
     s.call("supported", [dict(resource="next"), 1], None)
     lookup("find_api", "imports", ["local", "example", 2, 8], "api", dict(major=2, size=8))
     s.call("find_api", [dict(resource="imports"), "local", "example", 2, 9], None)
@@ -68,10 +68,10 @@ def _present(Scenario, package, private):
     s.error("image", [dict(resource="frame"), 1, 0], diagnostic=b"missing resource or wrong kind")
 
     def authorize(role):
-        s.peer("native.authorize", dict(config, contract=role + "/1"), True)
+        s.peer("native.authorize", dict(config, contract=role + ("/1" if role == "video-pacing" else "/2")), True)
 
     authorize("video-render")
-    s.call("media.open", dict(contract="video-render/1", width=2, height=2, fps=60, format=1,
+    s.call("media.open", dict(contract="video-render/2", width=2, height=2, fps=60, format=1,
                               window="window", owner="owner"), 1)
     s.error("media.submit", b'{"id":42}\nabc', diagnostic=b"incorrect renderer frame size")
     s.call("media.submit", b'{"id":42}\nabcdef', True)
@@ -80,7 +80,7 @@ def _present(Scenario, package, private):
 
     video = dict(width=4, height=2, format=1, fps=60, device="device", detail=2)
     authorize("video-draw")
-    s.call("media.open", dict(video, contract="video-draw/1"), 1)
+    s.call("media.open", dict(video, contract="video-draw/2"), 1)
     s.call("media.viewport", [0, [0, 0, 1, 1]*2], [0.25, 0.0, 0.5, 1.0, 0.0, 0.0, 1.0, 1.0])
     s.call("media.redraw", [0, 811], False)
     s.call("media.redraw", [0, 812], True)
@@ -90,7 +90,7 @@ def _present(Scenario, package, private):
     s.call("media.close", result=None)
 
     authorize("video-source")
-    s.call("media.open", dict(video, contract="video-source/1"), 1)
+    s.call("media.open", dict(video, contract="video-source/2"), 1)
     s.call("media.source", [0, 0], None)
     # Padding from the 16-byte input stride must not cross the wire.
     header = dict(id=21, width=2, height=2, format=1, stride=16, gpu=False)
@@ -98,7 +98,7 @@ def _present(Scenario, package, private):
     s.call("media.close", result=None)
 
     authorize("video-repair")
-    s.call("media.open", dict(contract="video-repair/1", width=16, height=16,
+    s.call("media.open", dict(contract="video-repair/2", width=16, height=16,
                               format=1, flags=8, fps=60, detail=500), 1)
     s.error("media.repair", "frame", diagnostic=b"missing resource or wrong kind")
     s.call("media.repair", "reconstruct", dict(reconstructed=True, rtp=1477))

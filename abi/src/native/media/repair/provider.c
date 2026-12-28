@@ -65,7 +65,7 @@ M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
     static const M7RepairMediaV1 api = {
         .base = {
             .version = M7_MEDIA_ABI, .size = sizeof(M7RepairMediaV1),
-            .id = "core.video-repair.test", .contract = "video-repair/1",
+            .id = "core.video-repair.test", .contract = "video-repair/2",
             .capabilities = M7_REPAIR_VULKAN_FSR | M7_REPAIR_DEADLINE_SWAP,
             .open = start, .close = free, .reset = reset
         },

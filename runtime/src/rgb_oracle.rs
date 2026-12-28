@@ -1,9 +1,9 @@
 //! Diagnostic for the explicit rotating three-bar test source.
 use crate::control::Result;
-use sdl2::{
-    pixels::{Color, PixelFormatEnum},
+use sdl3::{
+    pixels::{Color, PixelFormat},
     rect::Rect,
-    render::{Canvas, RenderTarget},
+    render::{Canvas, FRect, RenderTarget},
 };
 use std::time::{Duration, Instant};
 
@@ -34,9 +34,10 @@ fn classify(rgb: &[u8]) -> Pixel {
 
 fn pixel(canvas: &Canvas<impl RenderTarget>, x: i32, y: i32) -> Result<Pixel> {
     let rgb = canvas
-        .read_pixels(Rect::new(x, y, 1, 1), PixelFormatEnum::RGB24)
+        .read_pixels(Rect::new(x, y, 1, 1))
+        .and_then(|surface| surface.convert_format(PixelFormat::RGB24))
         .map_err(|error| format!("RGB verification: SDL readback failed: {error}"))?;
-    Ok(classify(&rgb))
+    Ok(rgb.with_lock(|rgb| classify(&rgb[..3])))
 }
 
 #[derive(Default)]
@@ -172,8 +173,13 @@ impl Oracle {
             self.overlay_start = Some(now);
         }
         if self.overlay_start.is_some() && self.overlay_removed.is_none() {
-            let side = width.min(height) / 8;
-            let square = Rect::from_center((x[1], y), side, side);
+            let side = (width.min(height) / 8) as i32;
+            let square = FRect::new(
+                (x[1] - side / 2) as f32,
+                (y - side / 2) as f32,
+                side as f32,
+                side as f32,
+            );
             canvas.set_draw_color(Color::MAGENTA);
             let drawn = canvas.fill_rect(square);
             canvas.set_draw_color(Color::BLACK);
@@ -206,20 +212,20 @@ impl Oracle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sdl2::surface::Surface;
+    use sdl3::surface::Surface;
 
     fn bars(canvas: &mut Canvas<Surface<'_>>, phase: usize) {
         let colors = [Color::RED, Color::GREEN, Color::BLUE];
-        for (index, (left, width)) in [(0, 38), (38, 14), (52, 38)].into_iter().enumerate() {
+        for (index, (left, width)) in [(0., 38.), (38., 14.), (52., 38.)].into_iter().enumerate() {
             canvas.set_draw_color(colors[(index + phase) % 3]);
-            canvas.fill_rect(Rect::new(left, 0, width, 90)).unwrap();
+            canvas.fill_rect(FRect::new(left, 0., width, 90.)).unwrap();
         }
         canvas.set_draw_color(Color::BLACK);
     }
 
     #[test]
     fn software_renderer_reads_remote_bars_and_checks_the_local_overlay() {
-        let surface = Surface::new(90, 90, PixelFormatEnum::RGB24).unwrap();
+        let surface = Surface::new(90, 90, PixelFormat::RGB24).unwrap();
         let mut canvas = surface.into_canvas().unwrap();
         let mut oracle = Oracle::new();
         for phase in 0..3 {
@@ -246,11 +252,11 @@ mod tests {
 
     #[test]
     fn magenta_in_decoded_markers_fails_verification() {
-        let surface = Surface::new(90, 90, PixelFormatEnum::RGB24).unwrap();
+        let surface = Surface::new(90, 90, PixelFormat::RGB24).unwrap();
         let mut canvas = surface.into_canvas().unwrap();
         bars(&mut canvas, 0);
         canvas.set_draw_color(Color::RGB(225, 39, 210));
-        canvas.fill_rect(Rect::new(42, 42, 8, 8)).unwrap();
+        canvas.fill_rect(FRect::new(42., 42., 8., 8.)).unwrap();
         let error = Oracle::new().draw(&mut canvas).unwrap_err();
         assert!(
             error

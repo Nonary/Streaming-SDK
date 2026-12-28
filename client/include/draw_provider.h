@@ -2,7 +2,7 @@
 #include "provider_extensions.h"
 #include "support_provider.h"
 
-// video-draw/1 adds to the finished picture: after scaling, colour and FSR,
+// video-draw/2 adds to the finished picture: after scaling, colour and FSR,
 // before the host's HUD and its only Present. Any number of plugins can run in
 // one session and none has to know about another. There is no order to set:
 //
@@ -18,7 +18,7 @@
 // Two plugins that claim the same part need a user's choice, unless both
 // mark that claim "stackable". See support_provider.h.
 //
-// video-source/1 supplies one more image. A camera, a second computer and a
+// video-source/2 supplies one more image. A camera, a second computer and a
 // test pattern are all the same thing to a draw plugin.
 //
 // Everything here runs on the presenter thread. Every pointer is borrowed for

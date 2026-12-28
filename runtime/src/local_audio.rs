@@ -22,8 +22,6 @@ use std::{
 mod android;
 #[cfg(target_os = "android")]
 use android::Sink;
-#[cfg(target_os = "android")]
-pub(crate) use android::sdl_output;
 #[cfg(not(target_os = "android"))]
 mod process;
 #[cfg(not(target_os = "android"))]
@@ -419,56 +417,47 @@ pub(crate) fn output(
     }
 }
 
-#[cfg(not(target_os = "android"))]
 struct SdlOutput {
-    queue: sdl2::audio::AudioQueue<i16>,
+    stream: crate::sdl_audio::Stream,
+    bytes_per_sec: u64,
     running: bool,
 }
 
-#[cfg(not(target_os = "android"))]
 impl Output for SdlOutput {
     fn clear(&mut self) {
-        self.queue.clear();
+        self.stream.clear();
     }
     fn submit(&mut self, pcm: &[i16]) -> Result<bool> {
-        let spec = self.queue.spec();
-        let bytes_per_sec = spec.freq as u64 * u64::from(spec.channels) * size_of::<i16>() as u64;
-        let queued = u64::from(self.queue.size());
-        if queued != 0 && queued + size_of_val(pcm) as u64 > bytes_per_sec * 60 / 1000 {
+        let queued = self.stream.queued()?;
+        let total = queued + size_of_val(pcm) as u64;
+        if queued != 0 && total > self.bytes_per_sec * 60 / 1000 {
             return Ok(false);
         }
-        self.queue.queue_audio(pcm)?;
-        if !self.running && u64::from(self.queue.size()) >= bytes_per_sec * 20 / 1000 {
-            self.queue.resume();
+        self.stream.put(pcm)?;
+        if !self.running && total >= self.bytes_per_sec * 20 / 1000 {
+            self.stream.resume()?;
             self.running = true;
         }
         Ok(true)
     }
 }
 
-#[cfg(not(target_os = "android"))]
 pub(crate) fn sdl_output(format: Format) -> Result<Box<dyn Output>> {
+    // Even its dummy driver invokes Android's Java audio-thread callback.
+    #[cfg(target_os = "android")]
+    if !crate::android::has_jvm() {
+        return Err("Android SDL audio requires an SDLActivity".into());
+    }
     let ch = u8::try_from(format.channels)?;
     let rate = i32::try_from(format.rate)?;
-    let sdl = sdl2::init()?;
-    let audio = sdl.audio()?;
-    let q = audio.open_queue::<i16, _>(
-        None,
-        &sdl2::audio::AudioSpecDesired {
-            freq: Some(rate),
-            channels: Some(ch),
-            samples: Some(512),
-        },
-    )?;
-    if q.spec().freq != rate || q.spec().channels != ch {
-        return Err("SDL did not open requested audio format".into());
-    }
+    let stream = crate::sdl_audio::Stream::open(ch.into(), rate)?;
     eprintln!(
         "[audio] SDL output opened: driver={} channels={ch} rate={rate}",
-        audio.current_audio_driver()
+        stream.driver()
     );
     Ok(Box::new(SdlOutput {
-        queue: q,
+        stream,
+        bytes_per_sec: u64::from(format.rate) * u64::from(ch) * size_of::<i16>() as u64,
         running: false,
     }))
 }

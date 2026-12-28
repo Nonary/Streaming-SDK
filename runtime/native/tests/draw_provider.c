@@ -23,12 +23,12 @@ static int32_t input(void *p, const M7DesktopEventV1 *e, M7DesktopReportV1 *out,
 
 static const M7DrawMediaV1 drawing = {
   .base = {.version = M7_MEDIA_ABI, .size = sizeof(drawing), .id = "core.video-draw.test",
-           .contract = "video-draw/1", .capabilities = M7_DRAW_PICTURE, .open = start, .close = finish},
+           .contract = "video-draw/2", .capabilities = M7_DRAW_PICTURE, .open = start, .close = finish},
   .layer = layer, .viewport = viewport, .redraw = redraw,
 };
 static const M7SourceMediaV1 source = {
   .base = {.version = M7_MEDIA_ABI, .size = sizeof(source), .id = "core.video-source.test",
-           .contract = "video-source/1", .open = start, .close = finish},
+           .contract = "video-source/2", .open = start, .close = finish},
   .read = read_image,
 };
 static const M7MediaV1 mapper = {
@@ -37,8 +37,8 @@ static const M7MediaV1 mapper = {
 };
 
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_provider_v1(const char *contract) {
-  if (!strcmp(contract, "video-draw/1")) return &drawing.base;
-  if (!strcmp(contract, "video-source/1")) return &source.base;
+  if (!strcmp(contract, "video-draw/2")) return &drawing.base;
+  if (!strcmp(contract, "video-source/2")) return &source.base;
   if (!strcmp(contract, "desktop-input/1")) return &mapper;
   return NULL;
 }

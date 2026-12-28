@@ -4,6 +4,7 @@ set -euo pipefail
 if [[ -n ${1:-} ]]; then manager=$(realpath "$1"); fi
 cd "$(dirname "$0")/.."
 scratch=$(mktemp -d); trap 'rm -rf "$scratch"' EXIT
+pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
 vrr=modules/client/qt-vrr/app/streaming/video/ffmpeg-renderers/pacer/vrr
 cc -std=c11 -Wall -Wextra -Werror runtime/native/tests/fixed_handoff.c -o "$scratch/handoff"
 cc -std=c11 -Wall -Wextra -Werror runtime/native/tests/presentation_timing.c -o "$scratch/timing"
@@ -38,13 +39,13 @@ if [[ -n ${1:-} ]]; then
     -Wl,-rpath,"$(dirname "$manager")" -o "$scratch/presenter"
   "$scratch/presenter" "$scratch/data" "$scratch/base" "$scratch/both"
 fi
-c++ -std=c++17 -O2 modules/client/core-repair/test_pacing.cpp $(pkg-config --cflags --libs sdl2) -o "$scratch/repair"
+c++ -std=c++17 -O2 modules/client/core-repair/test_pacing.cpp $(pkg-config --cflags --libs sdl3) -o "$scratch/repair"
 "$scratch/repair" "$scratch/plugin/core.vrr.so"
-c++ -std=c++17 -O2 runtime/native/tests/capture_latency.cpp modules/client/pacing.cpp "$vrr/vrrtimingcontroller.cpp" $(pkg-config --cflags --libs libavutil sdl2) -o "$scratch/latency"
+c++ -std=c++17 -O2 runtime/native/tests/capture_latency.cpp modules/client/pacing.cpp "$vrr/vrrtimingcontroller.cpp" $(pkg-config --cflags --libs libavutil sdl3) -o "$scratch/latency"
 "$scratch/latency"
 ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i testsrc2=size=64x64:rate=30 -frames:v 30 -c:v libx264 -bf 2 -x264-params b-adapt=0 -f mpegts "$scratch/reorder.ts"
 cc -std=c11 -O2 runtime/native/tests/decoder_timeline.c modules/client/decoder.c $(pkg-config --cflags --libs libavformat libavcodec libavutil libswscale) -o "$scratch/decode"
 "$scratch/decode" "$scratch/reorder.ts"
-c++ -std=c++20 -O2 modules/client/tests/pacing_sweep.cpp modules/client/pacing.cpp "$vrr/vrrtimingcontroller.cpp" $(pkg-config --cflags --libs libavutil sdl2) -o "$scratch/sweep"
+c++ -std=c++20 -O2 modules/client/tests/pacing_sweep.cpp modules/client/pacing.cpp "$vrr/vrrtimingcontroller.cpp" $(pkg-config --cflags --libs libavutil sdl3) -o "$scratch/sweep"
 "$scratch/sweep"
 "$scratch/sweep" --near-refresh

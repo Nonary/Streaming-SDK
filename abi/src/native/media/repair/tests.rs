@@ -28,7 +28,7 @@ fn fixture() -> (tempfile::TempDir, Box<dyn Endpoint>) {
     std::fs::write(
         package.join("video-repair.json"),
         br#"{"id":"core.video-repair.test",
-        "contract":"video-repair/1","name":"Test repair","version":"1.0.0",
+        "contract":"video-repair/2","name":"Test repair","version":"1.0.0",
         "settings":[{"key":"enabled","kind":"boolean","label":"Enable","default":true}]}"#,
     )
     .unwrap();
@@ -45,7 +45,7 @@ fn fixture() -> (tempfile::TempDir, Box<dyn Endpoint>) {
 }
 
 fn start(n: &mut dyn Endpoint, vulkan: bool) {
-    let mut args = obj!({"contract":"video-repair/1","width":1920,"height":1080,
+    let mut args = obj!({"contract":"video-repair/2","width":1920,"height":1080,
         "format":1,"fps":60,"flags":8,"detail":500});
     if vulkan {
         assert_eq!(n.call("media.open", &json(args).unwrap()).unwrap(), b"1");

@@ -252,6 +252,7 @@ mod loader {
                 .map(|s| unsafe { crate::native::ApiBindings::pacing(&s.provider) })
                 .collect::<Result<Vec<_>>>()?;
             let mut error = [0u8; 256];
+            let sdl2 = crate::native::Sdl2Check::before_loading();
             // SAFETY: every string and settings array lives through this call. The
             // loader checks each table and keeps the modules until Drop.
             let stack = settled(&mut layers, plugins, &mut |layers| unsafe {
@@ -284,6 +285,16 @@ mod loader {
                 paths: if broker.is_some() { Vec::new() } else { paths },
                 off: 0,
             };
+            let linked = plugins
+                .iter()
+                .map(|s| &s.provider)
+                .find(|p| p.entry.is_none() && crate::native::links_sdl2(p.path()));
+            if let Some(provider) = linked {
+                return Err(crate::native::built_for_sdl2(provider.id()).into());
+            }
+            if sdl2.brought_in() {
+                return Err(crate::native::built_for_sdl2(&plugin.ids.join(", ")).into());
+            }
             plugin.check(&problem);
             Ok(plugin)
         }

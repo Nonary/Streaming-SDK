@@ -1,5 +1,5 @@
 {
-  "contract": "video-draw/1",
+  "contract": "video-draw/2",
   "id": "core.video-draw.split",
   "version": "1.0.0",
   "name": "Split screen",

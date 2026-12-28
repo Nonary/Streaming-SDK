@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <GL/gl.h>
 #include "../repair_provider.h"
 
@@ -291,11 +291,11 @@ static void check_gpu_overload(const M7MediaV1 *api, void *vk) {
 }
 
 int main(void) {
-  assert(!SDL_Init(SDL_INIT_VIDEO));
-  SDL_Window *window = SDL_CreateWindow("FSR", 0, 0, W, H, SDL_WINDOW_HIDDEN|SDL_WINDOW_OPENGL);
+  assert(SDL_Init(SDL_INIT_VIDEO));
+  SDL_Window *window = SDL_CreateWindow("FSR", W, H, SDL_WINDOW_HIDDEN|SDL_WINDOW_OPENGL);
   assert(window);
   SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
-  SDL_Renderer *renderer = SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED);
+  SDL_Renderer *renderer = SDL_CreateRenderer(window,NULL);
   assert(renderer);
   SDL_Texture *texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,W,H);
   assert(texture);
@@ -333,9 +333,9 @@ int main(void) {
       for (int j=0; j<W*H; ++j)
         pixels[j] = last && test==CUT ? 0xffffffffu :
             0xff000000u | (pattern(j%W-offset,j/W)*0x10101u);
-      assert(!SDL_UpdateTexture(texture,NULL,pixels,W*4));
-      assert(!SDL_RenderClear(renderer));
-      assert(!SDL_RenderCopy(renderer,texture,NULL,NULL));
+      assert(SDL_UpdateTexture(texture,NULL,pixels,W*4));
+      assert(SDL_RenderClear(renderer));
+      assert(SDL_RenderTexture(renderer,texture,NULL,NULL));
       uint32_t phase = 0;
       int result = repair(p,&f,&phase);
       M7VulkanRepairScheduleV1 motion = {.base={
@@ -349,7 +349,10 @@ int main(void) {
       assert(result == (last && test>=LATE && test<=STILL));
       if (result) assert(phase==i*900 && plan.target_us && plan.source_period_us==10000);
       if (last) {
-        assert(!SDL_RenderReadPixels(renderer,NULL,SDL_PIXELFORMAT_RGBA32,output,W*4));
+        SDL_Surface *shot = SDL_RenderReadPixels(renderer,NULL);
+        assert(shot && shot->w==W && shot->h==H);
+        assert(SDL_ConvertPixels(W,H,shot->format,shot->pixels,shot->pitch,SDL_PIXELFORMAT_RGBA32,output,W*4));
+        SDL_DestroySurface(shot);
         int exact=0, count=0;
         for (int y=16; y<H-16; ++y) for (int x=16; x<W-16; ++x) {
           int expected = test==LATE || test==EARLY ? pattern(x-(test==LATE ? 6 : 10),y) : pixels[y*W+x]&255;

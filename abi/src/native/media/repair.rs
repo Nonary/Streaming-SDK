@@ -1,4 +1,4 @@
-//! Build a single presenter-owned video-repair/1 call. No pointer in a
+//! Build a single presenter-owned video-repair/2 call. No pointer in a
 //! provider request or output is supplied in the wire representation.
 use super::*;
 use std::{ffi::c_void, ptr};

@@ -15,6 +15,11 @@
 #define M7_MEDIA_EXPORT __attribute__((visibility("default")))
 #endif
 
+// SDL objects in video-render/2, video-repair/2, video-draw/2 and
+// video-source/2 belong to this SDL. Version 1 of each lent SDL 2 objects.
+// Never link SDL 2: the host refuses a plugin that loads it.
+#define M7_SDL_MAJOR 3
+
 enum {
   M7_MEDIA_ABI = 1,
   // Capabilities in the provider table.
@@ -26,7 +31,7 @@ enum {
   M7_VIDEO_HDR = 1,
   M7_VIDEO_VSYNC = 2,
   M7_VIDEO_PACING = 4,
-  // video-render/1 only. Advertise in capabilities and check the matching
+  // video-render/2 only. Advertise in capabilities and check the matching
   // open flag before reading M7RenderFrameV1 from the submit argument.
   M7_RENDER_DECODE_OUTPUT = 16,
   // Test info->format against these masks. Frames are tightly packed
@@ -80,7 +85,7 @@ typedef struct {
   int32_t (*send)(void *, const uint8_t *, size_t, const M7FrameMeta *, uint32_t idr,
                   const M7PyroPacket *, size_t packet_count, uint32_t critical_packets);
   int32_t (*receive)(void *, uint8_t *, size_t, M7FrameMeta *);
-  // video-render/1: 0 accepted or 1 skipped. Neither is a display timestamp.
+  // video-render/2: 0 accepted or 1 skipped. Neither is a display timestamp.
   int32_t (*submit)(void *, const uint8_t *, size_t, const M7FrameMeta *, uint64_t id,
                     uint32_t overlay);
   // video-filter/1: in-place planar YUV, after any managed operation. Return 0.
@@ -111,7 +116,7 @@ M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void);
 
 // Optional. One library can serve several contracts, for example the input and
 // drawing halves of a zoom plugin that share a position. Export this instead of
-// m7_get_media_v1, returning the table for "video-draw/1" and so on, or NULL.
+// m7_get_media_v1, returning the table for "video-draw/2" and so on, or NULL.
 // Each contract keeps its own binding and ID. The extra bindings name the
 // library's owner in "library". Contracts can run on different threads, so
 // guard what they share.

@@ -47,7 +47,7 @@ work, library, deps = map(Path, sys.argv[1:])
 with zipfile.ZipFile(work / "unsigned.apk", "a") as apk:
     apk.write(work / "dex/classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
     for binary in [library] + [deps / name for name in (
-            "libSDL2.so", "libc++_shared.so", "libavcodec.so", "libavutil.so", "libswscale.so")]:
+            "libSDL3.so", "libc++_shared.so", "libavcodec.so", "libavutil.so", "libswscale.so")]:
         apk.write(binary, f"lib/arm64-v8a/{binary.name}")
 PY
 "$tools/zipalign" -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"

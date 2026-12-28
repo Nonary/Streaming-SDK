@@ -1,6 +1,6 @@
 // Draw the pointer on this side, so it moves without the round trip. Two halves
 // in one library: desktop-input/1 watches the pointer and passes every event
-// on, video-draw/1 paints it. M7_LAYER_CURSOR keeps it above every menu.
+// on, video-draw/2 paints it. M7_LAYER_CURSOR keeps it above every menu.
 #include "draw_quad.h"
 
 enum { EDGE = 32 };
@@ -60,7 +60,7 @@ static int32_t redraw(void *context, uint64_t now) { (void)context; (void)now; r
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_provider_v1(const char *contract) {
   static const M7DrawMediaV1 drawing = {
     .base = {.version = M7_MEDIA_ABI, .size = sizeof(drawing), .id = "core.video-draw.cursor",
-             .contract = "video-draw/1", .open = start, .close = finish},
+             .contract = "video-draw/2", .open = start, .close = finish},
     .layer = layer, .redraw = redraw,
   };
   static const M7MediaV1 input = {

@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
-#include <SDL_loadso.h>
+#include <SDL3/SDL_loadso.h>
 
 enum class Mode { Ordinary, Repair, Held };
 struct Stats {
@@ -524,7 +524,7 @@ static void check_paired_handoffs(const M7PacingV1 *api) {
 
 int main(int argc, char **argv) {
   assert(argc == 2);
-  void *module = SDL_LoadObject(argv[1]);
+  SDL_SharedObject *module = SDL_LoadObject(argv[1]);
   assert(module);
   auto query = reinterpret_cast<M7GetPacingV1>(SDL_LoadFunction(module, "m7_get_pacing_v1"));
   assert(query && m7_pacing_compatible(query()));

@@ -1,5 +1,5 @@
 {
-  "contract": "video-repair/1",
+  "contract": "video-repair/2",
   "id": "core.video-repair.fsr3",
   "name": "FSR Frame Smoothing",
   "version": "0.3.22",

@@ -30,7 +30,7 @@ fn main() {
         .file("../../../modules/client/core-vrr/plugin.cpp")
         .file("../../../modules/client/pacing.cpp")
         .file("../../../modules/client/qt-vrr/app/streaming/video/ffmpeg-renderers/pacer/vrr/vrrtimingcontroller.cpp");
-    for pkg in ["libavutil", "sdl2"] {
+    for pkg in ["libavutil", "sdl3"] {
         timing.includes(
             pkg_config::Config::new()
                 .cargo_metadata(false)

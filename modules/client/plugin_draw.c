@@ -119,7 +119,7 @@ M7PluginDraw *m7_draw_open(M7PluginManager *manager, const M7OpenV1 *info, void 
 M7PluginDraw *m7_draw_open_for(M7PluginManager *manager, const M7OpenV1 *info,
                                void *renderer, void *owner) {
     if (!manager || !info || info->size < sizeof(*info)) return NULL;
-    int32_t selected = m7_plugins_selected(manager, "video-draw/1");
+    int32_t selected = m7_plugins_selected(manager, "video-draw/2");
     if (selected < 0 || (selected && !renderer)) return NULL;
     M7PluginDraw *draw = calloc(1, sizeof(*draw));
     if (!draw) return NULL;
@@ -134,9 +134,8 @@ M7PluginDraw *m7_draw_open_for(M7PluginManager *manager, const M7OpenV1 *info,
     args.backend = M7_DRAW_D3D11;
     args.device = draw->device = renderer;
 #else
-    SDL_RendererInfo driver;
-    if (SDL_GetRendererInfo(renderer, &driver) || !driver.name ||
-        strcmp(driver.name, M7_GL_ES ? "opengles2" : "opengl")) goto fail;
+    const char *driver = SDL_GetRendererName(renderer);
+    if (!driver || strcmp(driver, M7_GL_ES ? "opengles2" : "opengl")) goto fail;
     draw->stage = m7_gl_open(renderer);
     if (!draw->stage) goto fail;
     args.device = m7_gl_device(draw->stage);
@@ -146,7 +145,7 @@ M7PluginDraw *m7_draw_open_for(M7PluginManager *manager, const M7OpenV1 *info,
     args.backend = M7_GL_ES ? M7_DRAW_GLES : M7_DRAW_OPENGL;
 #endif
 #endif
-    draw->draws = m7_plugins_open_for(manager, "video-draw/1", &args.base, owner);
+    draw->draws = m7_plugins_open_for(manager, "video-draw/2", &args.base, owner);
     if (!draw->draws) goto fail;
     draw->slots = m7_plugins_count(draw->draws);
     if (draw->slots > M7_MAX_DRAWS) goto fail;
@@ -157,7 +156,7 @@ M7PluginDraw *m7_draw_open_for(M7PluginManager *manager, const M7OpenV1 *info,
     }
     if (!draw->active) return draw;
     choose(draw);
-    draw->sources = m7_plugins_open_for(manager, "video-source/1", &args.base, owner);
+    draw->sources = m7_plugins_open_for(manager, "video-source/2", &args.base, owner);
     if (!draw->sources) goto fail;
     uint32_t count = m7_plugins_count(draw->sources);
     for (uint32_t i = 0; i < count; ++i) {

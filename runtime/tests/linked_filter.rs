@@ -12,7 +12,7 @@ use streaming_plugins::{
 };
 
 const BINDING: &str = r#"{"id":"core.video-filter.example","name":"Example","contract":"video-filter/1","version":"1.0.0"}"#;
-const RENDERER: &str = r#"{"id":"core.video-render.example","name":"Example output","contract":"video-render/1","version":"1.0.0"}"#;
+const RENDERER: &str = r#"{"id":"core.video-render.example","name":"Example output","contract":"video-render/2","version":"1.0.0"}"#;
 const FRAME_BYTES: usize = 1280 * 720 * 3 / 2;
 static SUBMITTED: AtomicUsize = AtomicUsize::new(0);
 static OPENS: AtomicUsize = AtomicUsize::new(0);
@@ -94,7 +94,7 @@ unsafe extern "C" fn renderer() -> *const Table {
     static API: Static = Static(Table {
         version: 1,
         size: size_of::<Table>() as u32,
-        contract: c"video-render/1".as_ptr(),
+        contract: c"video-render/2".as_ptr(),
         id: c"core.video-render.example".as_ptr(),
         open: Some(open),
         submit: Some(submit),

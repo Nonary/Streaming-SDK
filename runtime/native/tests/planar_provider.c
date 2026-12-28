@@ -1,4 +1,4 @@
-// A self-contained video-decode/1 -> video-filter/1 -> video-render/1 test.
+// A self-contained video-decode/1 -> video-filter/1 -> video-render/2 test.
 // Each synthetic unit has a fixture IDR marker followed by a single luma byte.
 #include "media_provider.h"
 #include <stdlib.h>
@@ -72,12 +72,12 @@ static int32_t submit(void *p, const uint8_t *bytes, size_t len, const M7FrameMe
     s->count++;
     return 0;
 }
-#define PROVIDER(slot) .version=M7_MEDIA_ABI, .size=sizeof(M7MediaV1), \
-    .contract=slot "/1", .id="core." slot ".planar", .open=start, .close=free, .reset=reset
+#define PROVIDER(slot, major) .version=M7_MEDIA_ABI, .size=sizeof(M7MediaV1), \
+    .contract=slot "/" major, .id="core." slot ".planar", .open=start, .close=free, .reset=reset
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_provider_v1(const char *contract) {
-    static const M7MediaV1 decode = {PROVIDER("video-decode"), .send=packet, .receive=receive};
-    static const M7MediaV1 effect = {PROVIDER("video-filter"), .filter=filter};
-    static const M7MediaV1 render = {PROVIDER("video-render"), .submit=submit};
+    static const M7MediaV1 decode = {PROVIDER("video-decode", "1"), .send=packet, .receive=receive};
+    static const M7MediaV1 effect = {PROVIDER("video-filter", "1"), .filter=filter};
+    static const M7MediaV1 render = {PROVIDER("video-render", "2"), .submit=submit};
     if (!strcmp(contract, decode.contract)) return &decode;
     if (!strcmp(contract, effect.contract)) return &effect;
     if (!strcmp(contract, render.contract)) return &render;

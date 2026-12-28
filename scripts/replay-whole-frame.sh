@@ -15,13 +15,16 @@ for name in presentation-time commit-timing; do
     wayland-scanner client-header "$xml" "$scratch/$name-client.h"
     wayland-scanner private-code "$xml" "$scratch/$name.c"
 done
-read -r -a flags <<< "$(pkg-config --cflags sdl2 wayland-client)"
+pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
+read -r -a flags <<< "$(pkg-config --cflags sdl3 wayland-client)"
 cc -O2 -Wall -Wextra -Werror -I"$scratch" "${flags[@]}" -c "$repo/runtime/native/tests/whole_frame_replay.c" -o "$scratch/adapter.o"
 cc -c "$scratch/presentation-time.c" -o "$scratch/presentation.o"
 cc -c "$scratch/commit-timing.c" -o "$scratch/timing.o"
+libs=()
+for flag in $(pkg-config --libs sdl3); do libs+=(-C "link-arg=$flag"); done
 rustc --edition 2024 -O --cfg pacing "$repo/scripts/replay-whole-frame.rs" -o "$scratch/replay" \
     -C link-arg="$scratch/adapter.o" -C link-arg="$scratch/presentation.o" -C link-arg="$scratch/timing.o" \
-    -C link-arg=-lwayland-client -C link-arg=-lSDL2 -C link-arg=-ldl
+    -C link-arg=-lwayland-client "${libs[@]}" -C link-arg=-ldl
 # The strict CLI requires both perfect original pacing and perfect FSR
 # motion. Check scored handoff coverage separately from replacement flips.
 check_timing() {

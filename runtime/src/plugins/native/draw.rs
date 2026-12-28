@@ -1,4 +1,4 @@
-//! draw_provider.h: video-draw/1 and video-source/1. The active presenter
+//! draw_provider.h: video-draw/2 and video-source/2. The active presenter
 //! builds the frame argument and calls both on its own thread.
 use super::*;
 use crate::{
@@ -193,19 +193,18 @@ mod tests {
     fn a_plugin_can_serve_several_contracts_and_share_state() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();
-        let bind =
-            |slot: &str, claims: &[&str]| {
-                std::fs::write(root.join(format!("{slot}.json")), serde_json::json!({
-            "id":format!("core.{slot}.test"), "name":"Test", "contract":format!("{slot}/1"),
+        let bind = |slot: &str, claims: &[&str]| {
+            std::fs::write(root.join(format!("{slot}.json")), serde_json::json!({
+            "id":format!("core.{slot}.test"), "name":"Test", "contract":if *slot == *"video-draw" { "video-draw/2" } else { "desktop-input/1" },
             "library":"core.video-draw.test", "claims":claims
         }).to_string())
-            };
+        };
         bind("video-draw", &[VIEW])?;
         bind("desktop-input", &[])?;
         std::fs::write(
             root.join("video-source.json"),
             r#"{"id":"core.video-source.test","name":"Test",
-            "contract":"video-source/1","library":"core.video-draw.test"}"#,
+            "contract":"video-source/2","library":"core.video-draw.test"}"#,
         )?;
         let status = std::process::Command::new("cc")
             .current_dir(env!("CARGO_MANIFEST_DIR"))

@@ -131,7 +131,7 @@ impl ApiBindings {
                 entries.push(entry);
                 continue;
             }
-            let exporter = Library::open(&dep.path)?;
+            let exporter = Library::open_plugin(&dep.path, &dep.source)?;
             for (name, v) in &dep.provides {
                 let name = CString::new(name.as_str())?;
                 let version = CString::new(v.as_str())?;
@@ -212,7 +212,7 @@ fn native_imports_are_direct_versioned_and_separate_from_core() -> Result<()> {
     "#,
     )?;
     let url = "https://github.com/example/api";
-    let mut provider = serde_json::json!({"id":"core.video-source.api","name":"API","contract":"video-source/1","version":"1.4.0","source":url,"provides":{"timing":"2.1.0"}});
+    let mut provider = serde_json::json!({"id":"core.video-source.api","name":"API","contract":"video-source/2","version":"1.4.0","source":url,"provides":{"timing":"2.1.0"}});
     let export = root.join("video-source.api.json");
     fs::write(&export, provider.to_string())?;
     let bind = |deps: serde_json::Value| -> Result<usize> {

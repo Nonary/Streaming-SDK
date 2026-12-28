@@ -3,7 +3,7 @@
 The SDK's built-in SDL, PyroWave Vulkan and DXGI renderers use `client.hud`
 (`hud-presentation/1`). A release can replace the default row order, scale,
 graph selection, stream text, compact policy and capture-latency text.
-Non-default user layouts take precedence. A third-party `video-render/1`
+Non-default user layouts take precedence. A third-party `video-render/2`
 provider owns its own output.
 
 Use [the C interface](../client/hud_provider.h) to build a native module.

@@ -1,5 +1,5 @@
 // Composite the classic stats after video repair, before the viewer's single swap.
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,9 +69,9 @@ SdlHud *ml_sdl_hud_create(SDL_Renderer *renderer, const uint8_t *font, int lengt
     if (!renderer) return h; // Vulkan samples the cached raster directly.
     h->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                    SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT);
-    if (!h->texture || SDL_SetTextureBlendMode(h->texture, SDL_BLENDMODE_BLEND))
+    if (!h->texture || !SDL_SetTextureBlendMode(h->texture, SDL_BLENDMODE_BLEND))
         goto fail;
-    SDL_SetTextureScaleMode(h->texture, SDL_ScaleModeLinear);
+    SDL_SetTextureScaleMode(h->texture, SDL_SCALEMODE_LINEAR);
     return h;
 fail:
     ml_sdl_hud_close(h);
@@ -160,7 +160,7 @@ static int raster(SdlHud *h, const HudRows *lines) {
     h->area = (SDL_Rect){0,0,SDL_min(width,WIDTH),offset+lines->count*STEP+4};
     ++h->revision;
     if (!h->texture) return 0;
-    return SDL_UpdateTexture(h->texture,&h->area,h->pixels,sizeof h->pixels[0]);
+    return SDL_UpdateTexture(h->texture,&h->area,h->pixels,sizeof h->pixels[0]) ? 0 : -1;
 }
 
 static void append_line(HudRows *rows, const char *line) {
@@ -345,14 +345,17 @@ int ml_sdl_hud_draw(SdlHud *h, SDL_Renderer *renderer, uint64_t now,
     }
     if (!renderer) return 0;
     int w, v;
-    if (SDL_GetRendererOutputSize(renderer, &w, &v)) return -1;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &w, &v)) return -1;
     if (w <= 16 || v <= 16) return 0;
     float scale = w >= 3840 && v >= 2160 ? 1.3f : 1.f;
     scale *= h->layout[0] / 100.f;
     scale = SDL_min(scale, (float)(w-16)/h->area.w);
     scale = SDL_min(scale, (float)(v-16)/h->area.h);
     SDL_Rect dst = {8, 8, h->area.w*scale, h->area.h*scale};
-    if (SDL_RenderCopy(renderer, h->texture, &h->area, &dst)) return -1;
+    SDL_FRect from, to;
+    SDL_RectToFRect(&h->area, &from);
+    SDL_RectToFRect(&dst, &to);
+    if (!SDL_RenderTexture(renderer, h->texture, &from, &to)) return -1;
     return dst.y + dst.h;
 }
 

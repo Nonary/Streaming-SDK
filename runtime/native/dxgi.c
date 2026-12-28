@@ -2,8 +2,7 @@
 // present ID or DXGI PresentCount, never by proximity to CPU enqueue time.
 #define COBJMACROS
 #include "../../modules/client/dxgi_planning.h"
-#include <SDL.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
 #include <libswscale/swscale.h>
@@ -226,7 +225,7 @@ static HRESULT bind_target(Presenter *p) {
   if (FAILED(hr)) return hr;
   return ID3D11Device_CreateRenderTargetView(p->dev, (ID3D11Resource *)p->back, NULL, &p->target);
 }
-// Must run before SDL creates the HWND; sdl2-compat can otherwise select a
+// Must run before SDL creates the HWND; SDL can otherwise select a
 // DPI-virtualized fullscreen mode even with a physical-size stream request.
 void ml_dxgi_prepare_window(void) {
   typedef BOOL (WINAPI *SetProcessDpi)(HANDLE);
@@ -408,9 +407,8 @@ typedef int (*ChooseMode)(void *policy, const int32_t caps[9], uint8_t result[3]
 
 Presenter *ml_dxgi_open(SDL_Window *win, int fmt, int hdr, const M7PacingV1 *pace, const int32_t *settings,int fixed_budget,unsigned W,unsigned H,int fps,int vsync,int pacing,int ultra_low_latency,const uint8_t layout[6],const void *font,unsigned font_len,
                         void *policy, ChooseMode choose) {
-  SDL_SysWMinfo wm;
-  SDL_VERSION(&wm.version);
-  if (!SDL_GetWindowWMInfo(win, &wm) || wm.subsystem != SDL_SYSWM_WINDOWS)
+  HWND hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+  if (!hwnd)
     return NULL;
   Presenter *p = calloc(1, sizeof(*p));
   if (!p)
@@ -439,7 +437,7 @@ Presenter *ml_dxgi_open(SDL_Window *win, int fmt, int hdr, const M7PacingV1 *pac
   CHECK(ID3D11Device_QueryInterface(p->dev, &IID_IDXGIDevice, (void **)&dx));
   CHECK(IDXGIDevice_GetAdapter(dx, &adapter));
   CHECK(IDXGIAdapter_GetParent(adapter, &IID_IDXGIFactory2, (void **)&factory));
-  p->hwnd = wm.info.win.window;
+  p->hwnd = hwnd;
   LARGE_INTEGER freq;
   QueryPerformanceFrequency(&freq);
   p->freq = freq.QuadPart;

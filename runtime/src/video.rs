@@ -16,6 +16,10 @@ mod dxgi;
 #[cfg(linux_pyrowave)]
 mod fsr_trace;
 mod layers;
+#[cfg(sdl_surface)]
+mod surface;
+#[cfg(sdl_surface)]
+pub(crate) use surface::Required as ZeroCopyRequired;
 #[cfg(streaming_media)]
 mod timing_snapshot;
 #[cfg(linux_pyrowave)]
@@ -52,11 +56,12 @@ pub(crate) const CORE_MODULES: &[crate::plugins::Descriptor] = &[
 ];
 use crate::{control::Result, rgb_oracle::Oracle};
 use layers::{Grayscale, PostProcess, Renderer, SdlRenderer};
-use sdl2::{
+use sdl3::sys::pixels::{SDL_COLORSPACE_BT709_LIMITED, SDL_Colorspace};
+use sdl3::{
     event::{Event, WindowEvent},
     keyboard::{Keycode, Mod},
-    pixels::{Color, PixelFormatEnum},
-    render::{Canvas, Texture},
+    pixels::Color,
+    render::{Canvas, Texture, create_renderer},
     video::Window,
 };
 #[cfg(sdl_presenter)]
@@ -112,6 +117,8 @@ unsafe extern "C" {
         width: u32,
         height: u32,
     ) -> *mut c_void;
+    #[cfg(linked_decoder)]
+    fn ml_decoder_colour(decoder: *const c_void, matrix: *mut i32, full_range: *mut i32);
     fn ml_decoder_surface_counts(decoder: *const c_void, acquired: *mut u64, released: *mut u64);
     fn ml_decoder_close(decoder: *mut c_void);
     fn ml_decoder_reset(decoder: *mut c_void);
@@ -488,6 +495,11 @@ const LINKED: DecodeApi = DecodeApi {
     close: ml_decoder_close,
     reset: ml_decoder_reset,
     counts: ml_decoder_surface_counts,
+    #[cfg(linked_decoder)]
+    colour: Some(ml_decoder_colour),
+    // A package's decoder can be older than this executable.
+    #[cfg(not(linked_decoder))]
+    colour: None,
     failure: ml_decoder_last_failure,
     send: ml_decoder_send,
     receive: ml_decoder_receive,
@@ -808,6 +820,61 @@ impl Decoder {
             self.mode,
             0,
             None,
+        )
+    }
+
+    /// Of the last picture's planes. BT.709 limited range unless it says more.
+    fn colour(&self) -> SDL_Colorspace {
+        let (mut matrix, mut full) = (0, 0);
+        if let DecoderHandle::Linked(native, api) = self.handle {
+            #[cfg(not(linked_decoder))]
+            // SAFETY: the decoder is loaded with the process. The symbol has
+            // this one signature wherever it exists. It reads the process's own
+            // decoder, never the handle of a decoder module.
+            let linked = unsafe {
+                std::ptr::fn_addr_eq(api.receive, LINKED.receive)
+                    .then(|| libc::dlsym(libc::RTLD_DEFAULT, c"ml_decoder_colour".as_ptr()))
+                    .and_then(|symbol| {
+                        std::mem::transmute::<*mut c_void, Option<streaming_decode::Colour>>(symbol)
+                    })
+            };
+            #[cfg(linked_decoder)]
+            let linked = None;
+            if let Some(colour) = api.colour.or(linked) {
+                // SAFETY: this thread owns the valid decoder and both results.
+                unsafe { colour(native.as_ptr(), &mut matrix, &mut full) };
+            }
+        }
+        use sdl3::sys::pixels::*;
+        // SDL's own BT.2020 constants imply PQ.
+        let (primaries, transfer, matrix) = match matrix {
+            5 | 6 => (
+                SDL_COLOR_PRIMARIES_BT601,
+                SDL_TRANSFER_CHARACTERISTICS_BT601,
+                SDL_MATRIX_COEFFICIENTS_BT601,
+            ),
+            9 | 10 => (
+                SDL_COLOR_PRIMARIES_BT2020,
+                SDL_TRANSFER_CHARACTERISTICS_BT709,
+                SDL_MATRIX_COEFFICIENTS_BT2020_NCL,
+            ),
+            _ => (
+                SDL_COLOR_PRIMARIES_BT709,
+                SDL_TRANSFER_CHARACTERISTICS_BT709,
+                SDL_MATRIX_COEFFICIENTS_BT709,
+            ),
+        };
+        SDL_DEFINE_COLORSPACE(
+            SDL_COLOR_TYPE_YCBCR,
+            if full != 0 {
+                SDL_COLOR_RANGE_FULL
+            } else {
+                SDL_COLOR_RANGE_LIMITED
+            },
+            primaries,
+            transfer,
+            matrix,
+            SDL_CHROMA_LOCATION_LEFT,
         )
     }
 
@@ -1164,7 +1231,7 @@ impl VrrSettings {
 
     // Both consumers use the launch profile's fifth field. Fixed playback
     // and automatic CLI launches have no saved profile attached.
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(windows, sdl_presenter, test))]
     pub(crate) fn interval_tolerance_us(settings: Option<Self>) -> u32 {
         match settings {
             Some(Self([1, _, _, _, tolerance, _], _)) => tolerance as u32,
@@ -1298,7 +1365,7 @@ pub struct OutputConfig {
     pub decoder: DecoderPolicy,
 }
 impl OutputConfig {
-    // video-render/1 only accepts an overlay toggle. Its ABI provides no
+    // video-render/2 only accepts an overlay toggle. Its ABI provides no
     // layout or timing callbacks. Reject requested exports before opening it.
     fn check_package_stats(&self) -> Result<()> {
         let default_layout = tsuki_sdk::timing_feed::StatsLayout::default();
@@ -1370,9 +1437,9 @@ pub fn with_output<T>(
     #[cfg(sdl_presenter)]
     if !vulkan && providers.renderer.is_none() && planar {
         return Err(if cfg!(target_os = "linux") {
-            "The built-in SDL renderer supports 8-bit YUV 4:2:0. For 10-bit or 4:4:4 use the SDK Vulkan build or a compatible video-render/1 provider."
+            "The built-in SDL renderer supports 8-bit YUV 4:2:0. For 10-bit or 4:4:4 use the SDK Vulkan build or a compatible video-render/2 provider."
         } else {
-            "The built-in SDL renderer supports 8-bit YUV 4:2:0. For 10-bit or 4:4:4 install a compatible video-render/1 provider."
+            "The built-in SDL renderer supports 8-bit YUV 4:2:0. For 10-bit or 4:4:4 install a compatible video-render/2 provider."
         }.into());
     }
     let mut startup = DisplayStartup::watch(signal)?;
@@ -1471,11 +1538,11 @@ pub fn with_output<T>(
         return Err("DXGI requires Windows".into());
         #[cfg(windows)]
         {
-            // sdl2-compat defaults Windows to DPI-unaware. On a scaled display,
-            // DWM then rescales the whole viewer instead of showing the swapchain
-            // at physical pixels. Must precede SDL video initialization.
+            // A DPI-unaware process has its whole viewer rescaled by DWM on a
+            // scaled display, instead of showing the swapchain at physical
+            // pixels. Must precede SDL video initialization.
             dxgi::prepare_window();
-            let sdl = sdl2::init()?;
+            let sdl = open_sdl()?;
             let video = sdl.video()?;
             let presentation = presentation.unwrap_or_default();
             let pacing = providers
@@ -1518,16 +1585,19 @@ pub fn with_output<T>(
                 mode.width,
                 mode.height,
             );
-            builder.allow_highdpi();
+            builder.high_pixel_density();
             if config.hide_until_connected {
                 builder.hidden();
             }
             match window_mode {
                 WindowMode::Windowed => builder.resizable(),
-                WindowMode::Borderless => builder.fullscreen_desktop(),
-                WindowMode::Fullscreen => builder.fullscreen(),
+                WindowMode::Borderless => builder.fullscreen(),
+                WindowMode::Fullscreen => &mut builder,
             };
-            let window = builder.position_centered().build()?;
+            let mut window = builder.position_centered().build()?;
+            if window_mode == WindowMode::Fullscreen {
+                enter_exclusive(&mut window, mode)?;
+            }
             let renderer = dxgi::Dxgi::open(
                 &window,
                 render_policy,
@@ -1572,7 +1642,7 @@ pub fn with_output<T>(
         providers.sources,
     )?;
     let driver = output.driver;
-    let renderer = output.canvas.info().name;
+    let renderer = output.canvas.renderer_name.clone();
     output.playback(|playback| {
         println!("SDL window initialized ({driver}, {renderer} renderer)");
         run(playback)
@@ -1587,7 +1657,7 @@ fn check_android_display(fixture: bool, driver: Option<&str>, has_jvm: bool) -> 
     Err("Android video requires an SDLActivity with an attached JVM. For headless fixtures set SDL_VIDEODRIVER=dummy.".into())
 }
 
-// Both the built-in renderer and video-render/1 must have an interactive
+// Both the built-in renderer and video-render/2 must have an interactive
 // SDL display for live playback. Offscreen drivers are useful for fixtures.
 fn require_display(fixture: bool, driver: &str) -> Result<()> {
     if fixture || matches!(driver, "wayland" | "x11" | "windows" | "cocoa" | "android") {
@@ -1597,11 +1667,48 @@ fn require_display(fixture: bool, driver: &str) -> Result<()> {
     }
 }
 
-fn prepare_opengl(_video: &sdl2::VideoSubsystem, builder: &mut sdl2::video::WindowBuilder) {
+/// Every viewer window starts here.
+fn open_sdl() -> Result<sdl3::Sdl> {
+    // SDL 3 tries Wayland first. Keep X11 first unless the user says otherwise.
+    #[cfg(target_os = "linux")]
+    sdl3::hint::set_with_priority(
+        "SDL_VIDEO_DRIVER",
+        "x11,wayland",
+        &sdl3::hint::Hint::Default,
+    );
+    // SDL reads its name while it starts. An embedding application sets its own.
+    if crate::CLI.load(Ordering::Relaxed) {
+        sdl3::hint::set("SDL_APP_NAME", crate::application().name);
+    }
+    Ok(sdl3::init()?)
+}
+
+/// SDL 3 only enters an exclusive mode that the window was given first.
+/// Without a matching one the window covers the desktop.
+fn enter_exclusive(window: &mut Window, mode: Mode) -> Result<()> {
+    let display = window.get_display()?;
+    let mut wanted = display.get_current_display_mode()?;
+    (wanted.w, wanted.h) = (mode.width as i32, mode.height as i32);
+    wanted.refresh_rate = 0.; // the desktop's
+    window.set_display_mode(display.get_closest_display_mode(&wanted, true).ok())?;
+    window.set_fullscreen(true)?;
+    window.sync();
+    Ok(())
+}
+
+/// Current refresh rate in whole hertz, 0 if unknown.
+fn display_hz(window: &Window) -> i32 {
+    window
+        .get_display()
+        .and_then(|display| display.get_current_display_mode())
+        .map_or(0, |mode| mode.refresh_rate.round() as i32)
+}
+
+fn prepare_opengl(_video: &sdl3::VideoSubsystem, builder: &mut sdl3::video::WindowBuilder) {
     #[cfg(target_os = "android")]
     {
         let attrs = _video.gl_attr();
-        attrs.set_context_profile(sdl2::video::GLProfile::GLES);
+        attrs.set_context_profile(sdl3::video::GLProfile::GLES);
         attrs.set_context_version(3, 0);
     }
     builder.opengl();
@@ -1617,10 +1724,13 @@ struct Output {
     #[cfg(sdl_presenter)]
     drawing: Option<drawing::GlDrawing>,
     canvas: Canvas<Window>,
-    events: sdl2::EventPump,
+    // Reports after the canvas is gone.
+    #[cfg(sdl_surface)]
+    surface: surface::Session,
+    events: sdl3::EventPump,
     decoder: Decoder,
     driver: &'static str,
-    _sdl: sdl2::Sdl,
+    _sdl: sdl3::Sdl,
 }
 
 impl Output {
@@ -1642,7 +1752,7 @@ impl Output {
         #[cfg(sdl_presenter)] sources: Factories<crate::plugins::native::VideoSource>,
     ) -> Result<Self> {
         let decoder = Decoder::selected(factory, preference, mode, policy)?;
-        let sdl = sdl2::init()?;
+        let sdl = open_sdl()?;
         let video = sdl.video()?;
         let driver = video.current_video_driver();
         require_display(fixture, driver)?;
@@ -1689,7 +1799,9 @@ impl Output {
             builder.position_centered();
             if window_mode == WindowMode::Windowed
                 && let Some(place) = &placement
-                && let Ok(area) = video.display_usable_bounds(0)
+                && let Ok(area) = video
+                    .get_primary_display()
+                    .and_then(|display| display.get_usable_bounds())
             {
                 let layout = place((area.width(), area.height()), (mode.width, mode.height));
                 builder = video.window(layout.title, layout.width, layout.height);
@@ -1701,38 +1813,30 @@ impl Output {
                 builder.hidden();
             }
             if driver == "cocoa" {
-                builder.allow_highdpi();
+                builder.high_pixel_density();
             }
             if driver != "android" {
                 builder.resizable();
             }
             // Keep the display refresh rate even if the stream resolution differs.
             if driver == "android" || window_mode != WindowMode::Windowed {
-                builder.fullscreen_desktop();
+                builder.fullscreen();
             }
             if gl {
                 prepare_opengl(&video, &mut builder);
                 let name = if cfg!(target_os = "android") {
-                    "opengles2"
+                    c"opengles2"
                 } else {
-                    "opengl"
+                    c"opengl"
                 };
-                let index = sdl2::render::drivers()
-                    .position(|d| d.name == name)
-                    .ok_or_else(|| format!("The SDL {name} driver is unavailable"))?;
-                Ok(builder
-                    .build()?
-                    .into_canvas()
-                    .index(index as u32)
-                    .accelerated()
-                    .build()?)
+                Ok(create_renderer(builder.build()?, Some(name))?)
             } else if matches!(driver, "cocoa" | "android") {
                 // SDL chooses the native accelerated renderer (Metal or GLES)
                 // where possible and can fall back to software.
-                Ok(builder.build()?.into_canvas().build()?)
+                Ok(create_renderer(builder.build()?, None)?)
             } else {
                 let software =
-                    || -> Result<_> { Ok(builder.build()?.into_canvas().software().build()?) };
+                    || -> Result<_> { Ok(create_renderer(builder.build()?, Some(c"software"))?) };
                 // SDL may still create a GL-backed window surface for a
                 // software canvas. On X servers without GLX this can crash
                 // inside SDL. Scope the fallback hint to canvas creation.
@@ -1741,10 +1845,12 @@ impl Output {
                     const HINT: &str = "SDL_FRAMEBUFFER_ACCELERATION";
                     if video.gl_load_library_default().is_ok() {
                         video.gl_unload_library();
-                    } else if sdl2::hint::get(HINT).is_none() && sdl2::hint::set(HINT, "0") {
+                    } else if sdl3::hint::get(HINT).is_none() && sdl3::hint::set(HINT, "0") {
                         let result = software();
                         unsafe {
-                            sdl2::sys::SDL_ResetHint(c"SDL_FRAMEBUFFER_ACCELERATION".as_ptr());
+                            sdl3::sys::hints::SDL_ResetHint(
+                                c"SDL_FRAMEBUFFER_ACCELERATION".as_ptr(),
+                            );
                         }
                         return result;
                     }
@@ -1771,14 +1877,8 @@ impl Output {
             }
             other => other?,
         };
-        if let Some(refresh) = canvas
-            .window()
-            .display_index()
-            .ok()
-            .and_then(|index| video.current_display_mode(index).ok())
-            .map(|m| m.refresh_rate)
-            && let Some(rate) = timing::protected_rate(refresh)
-        {
+        let refresh = display_hz(canvas.window());
+        if let Some(rate) = timing::protected_rate(refresh) {
             println!(
                 "[display] {refresh} Hz mode; Qt below-refresh recommendation {rate} fps; requested FPS headroom {}. SDL renderer: checking presentation support.",
                 timing::has_headroom(mode.fps, refresh)
@@ -1788,12 +1888,6 @@ impl Output {
         canvas.clear();
         canvas.present();
         let events = sdl.event_pump()?;
-        // SAFETY: SDL2 is initialized and this process owns its one renderer.
-        unsafe {
-            sdl2::sys::SDL_SetYUVConversionMode(
-                sdl2::sys::SDL_YUV_CONVERSION_MODE::SDL_YUV_CONVERSION_BT709,
-            )
-        };
         Ok(Self {
             render_policy,
             #[cfg(sdl_presenter)]
@@ -1822,6 +1916,8 @@ impl Output {
                     None
                 }),
             canvas,
+            #[cfg(sdl_surface)]
+            surface: surface::Session::from_env(),
             events,
             decoder,
             driver,
@@ -1831,10 +1927,13 @@ impl Output {
 
     fn playback<T>(&mut self, run: impl FnOnce(&mut Playback<'_>) -> Result<T>) -> Result<T> {
         let creator = self.canvas.texture_creator();
-        let texture = creator.create_texture_streaming(
-            PixelFormatEnum::IYUV,
-            self.decoder.mode.width,
-            self.decoder.mode.height,
+        let texture = picture_texture(&creator, self.decoder.mode, SDL_COLORSPACE_BT709_LIMITED)?;
+        #[cfg(sdl_surface)]
+        let direct = self.surface.open(
+            &self.canvas,
+            &texture,
+            self.decoder.mode,
+            self.decoder.profile,
         )?;
         let window = self.canvas.window().clone();
         #[cfg(sdl_presenter)]
@@ -1856,8 +1955,13 @@ impl Output {
             #[cfg(sdl_presenter)]
             drawing: self.drawing.take(),
             overlay: Default::default(),
+            #[cfg(sdl_surface)]
+            direct,
             canvas: &mut self.canvas,
+            creator: &creator,
             texture,
+            colour: SDL_COLORSPACE_BT709_LIMITED,
+            texture_colour: SDL_COLORSPACE_BT709_LIMITED,
             retired: false,
             #[cfg(all(test, target_os = "linux"))]
             readback: None,
@@ -1876,11 +1980,82 @@ impl Output {
         ))
     }
 }
+/// SDL's software renderer converts BT.2020 in full range only. Show the other
+/// in BT.709, as SDL 2 did, with slightly wrong colours.
+fn drawable_colour(
+    renderer: *mut sdl3::sys::render::SDL_Renderer,
+    colour: SDL_Colorspace,
+) -> SDL_Colorspace {
+    use sdl3::sys::{pixels::*, render::SDL_GetRendererName};
+    // SAFETY: a live renderer. SDL returns NULL or a static name.
+    let name = unsafe { SDL_GetRendererName(renderer) };
+    let software = !name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) } == c"software";
+    if software
+        && SDL_COLORSPACEMATRIX(colour) == SDL_MATRIX_COEFFICIENTS_BT2020_NCL
+        && SDL_COLORSPACERANGE(colour) == SDL_COLOR_RANGE_LIMITED
+    {
+        SDL_COLORSPACE_BT709_LIMITED
+    } else {
+        colour
+    }
+}
+/// A texture keeps its colourspace, which SDL 3 would guess from the size.
+fn picture_texture<T>(
+    creator: &sdl3::render::TextureCreator<T>,
+    mode: Mode,
+    colour: SDL_Colorspace,
+) -> Result<Texture<'_>> {
+    use sdl3::{render::ScaleMode, sys};
+    let colour = drawable_colour(creator.raw(), colour);
+    // SAFETY: the renderer outlives its creator and the new texture.
+    let mut texture = unsafe {
+        let props = sys::properties::SDL_CreateProperties();
+        for (name, value) in [
+            (
+                sys::render::SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER,
+                i64::from(sys::pixels::SDL_PIXELFORMAT_IYUV.0),
+            ),
+            (
+                sys::render::SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER,
+                i64::from(sys::render::SDL_TEXTUREACCESS_STREAMING.0),
+            ),
+            (
+                sys::render::SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER,
+                mode.width.into(),
+            ),
+            (
+                sys::render::SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER,
+                mode.height.into(),
+            ),
+            (
+                sys::render::SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER,
+                i64::from(colour.0),
+            ),
+        ] {
+            sys::properties::SDL_SetNumberProperty(props, name, value);
+        }
+        let raw = sys::render::SDL_CreateTextureWithProperties(creator.raw(), props);
+        sys::properties::SDL_DestroyProperties(props);
+        if raw.is_null() {
+            return Err(sdl3::get_error().into());
+        }
+        creator.raw_create_texture(raw)
+    };
+    // SDL 3 filters by default and no longer reads this SDL 2 variable.
+    let smooth = std::env::var("SDL_RENDER_SCALE_QUALITY")
+        .is_ok_and(|v| ["1", "2", "linear", "best"].contains(&v.to_ascii_lowercase().as_str()));
+    texture.set_scale_mode(if smooth {
+        ScaleMode::Linear
+    } else {
+        ScaleMode::Nearest
+    });
+    Ok(texture)
+}
 impl<'a> Playback<'a> {
     fn new(
         window: Window,
         renderer: Box<dyn Renderer + 'a>,
-        events: &'a mut sdl2::EventPump,
+        events: &'a mut sdl3::EventPump,
         decoder: &'a mut Decoder,
     ) -> Self {
         let frame = decoder.frame();
@@ -1958,7 +2133,7 @@ pub struct Playback<'a> {
     pub focused: bool,
     renderer: Box<dyn Renderer + 'a>,
     post: Vec<Box<dyn PostProcess>>,
-    events: &'a mut sdl2::EventPump,
+    events: &'a mut sdl3::EventPump,
     decoder: &'a mut Decoder,
     // The handoff gate can hold one original while the decoder uses another.
     frames: Vec<Frame>,
@@ -2117,7 +2292,18 @@ impl Playback<'_> {
                 return true;
             }
         }
+        #[cfg(sdl_surface)]
+        let (mut exposed, mut lost) = (false, false);
         let quit = self.events.poll_iter().any(|event| {
+            #[cfg(sdl_surface)]
+            match event {
+                Event::RenderDeviceLost { .. } | Event::RenderDeviceReset { .. } => lost = true,
+                Event::Window {
+                    win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
+                    ..
+                } => exposed = true,
+                _ => (),
+            }
             let handled = self.capture.as_mut().is_some_and(|c| c.event(&event));
             match event {
                 Event::AppTerminating { .. } => return true,
@@ -2143,7 +2329,7 @@ impl Playback<'_> {
                     win_event,
                     ..
                 } if window_id == self.window.id() => match win_event {
-                    WindowEvent::Resized(..) | WindowEvent::SizeChanged(..) => {
+                    WindowEvent::Resized(..) | WindowEvent::PixelSizeChanged(..) => {
                         self.renderer.resize_feedback();
                     }
                     WindowEvent::Hidden | WindowEvent::Minimized | WindowEvent::Restored => {
@@ -2213,7 +2399,7 @@ impl Playback<'_> {
                 event,
                 Event::Quit { .. }
                     | Event::Window {
-                        win_event: WindowEvent::Close,
+                        win_event: WindowEvent::CloseRequested,
                         ..
                     }
                     | Event::KeyDown {
@@ -2222,6 +2408,12 @@ impl Playback<'_> {
                     }
             )
         });
+        #[cfg(sdl_surface)]
+        if lost {
+            self.renderer.device_lost();
+        } else if exposed && !quit {
+            self.renderer.expose();
+        }
         self.renderer.poll_feedback();
         if let Some(trace) = &mut self.trace {
             trace.resolve(|id, sample| self.renderer.resolve_trace(id, sample));
@@ -2338,14 +2530,54 @@ impl Playback<'_> {
                 && self.oracle.is_none()
                 && !self.stats.measure_motion)
                 .then_some((&mut *self.renderer as &mut dyn Renderer, next_id));
-            match self.decoder.receive(
+            // Only the renderer may consume a decoded surface. Anything that
+            // reads the planes, or shows a picture twice, needs the download.
+            #[cfg(sdl_surface)]
+            let id = self.presentation_id(self.stats.decoded + 1);
+            #[cfg(sdl_surface)]
+            let direct = self.renderer.direct();
+            #[cfg(sdl_surface)]
+            let refused = direct.and_then(|direct| {
+                let eligible = self.decoder.hardware
+                    && matches!(self.decoder.handle, DecoderHandle::Linked(..))
+                    && !self.overlap_input
+                    && self.deferred.is_none()
+                    && self.post.is_empty()
+                    && self.digest.is_none()
+                    && self.processed_digest.is_none()
+                    && self.oracle.is_none()
+                    && !self.stats.measure_motion
+                    && self.redraw.is_none()
+                    && !self.renderer.can_redraw();
+                direct
+                    .disabled()
+                    .or((!eligible).then_some(surface::Reason::Setup))
+            });
+            #[cfg(sdl_surface)]
+            let received = match (direct, refused) {
+                (Some(direct), None) => self.decoder.receive_direct(&mut frame, direct, id),
+                (Some(direct), Some(reason)) => {
+                    self.decoder.receive(&mut frame, unit).and_then(|output| {
+                        if matches!(output, DecodeOutput::Frame) {
+                            direct.downloaded(&frame.1);
+                            direct.fallback(reason, id)?;
+                        }
+                        Ok(output)
+                    })
+                }
+                (None, _) => self.decoder.receive(&mut frame, unit),
+            };
+            #[cfg(not(sdl_surface))]
+            let received = self.decoder.receive(
                 &mut frame,
                 unit,
                 #[cfg(windows)]
                 direct,
-            ) {
+            );
+            match received {
                 Ok(DecodeOutput::Frame) => {
                     frame.4 = self.renderer.decoder_output(&frame.1);
+                    self.renderer.set_colour(self.decoder.colour());
                 }
                 Ok(DecodeOutput::Empty) => {
                     self.frames.push(frame);
@@ -2374,13 +2606,26 @@ impl Playback<'_> {
                 }
                 Err(error) => {
                     self.frames.push(frame);
+                    // Not a decoder fault: software decoding cannot help.
+                    #[cfg(sdl_surface)]
+                    if error.is::<ZeroCopyRequired>() {
+                        return Err(error);
+                    }
                     crate::session::wire::decode_error();
                     return self.decoder_error(error);
                 }
             }
             if self.decoder.hardware && !self.hardware_verified {
                 self.hardware_verified = true;
-                if frame.0.is_empty() {
+                #[cfg(sdl_surface)]
+                let direct = self.renderer.direct().is_some_and(|d| d.holds(&frame.1));
+                #[cfg(not(sdl_surface))]
+                let direct = false;
+                if direct {
+                    println!(
+                        "[decode] hardware frame verified and passed to SDL without a download"
+                    );
+                } else if frame.0.is_empty() {
                     println!(
                         "[decode] GPU-resident PyroWave {}x{} {} {} HDR active={}",
                         frame.3.width,
@@ -2962,9 +3207,14 @@ pub fn fixture(
         if feedback {
             playback.enable_wayland_feedback();
         }
-        playback.stats.measure_motion = true;
-        playback.processed_digest = Some(openssl::sha::Sha256::new());
-        playback.digest = Some(openssl::sha::Sha256::new());
+        // Digests and motion need downloaded pictures.
+        #[cfg(sdl_surface)]
+        let measured = !surface::requested();
+        #[cfg(not(sdl_surface))]
+        let measured = true;
+        playback.stats.measure_motion = measured;
+        playback.processed_digest = measured.then(openssl::sha::Sha256::new);
+        playback.digest = measured.then(openssl::sha::Sha256::new);
         let mut queue = Queue::default();
         // Keep the SDK's mode-aware absolute deadlines. The diagnostic flag
         // reports overruns without changing the requested frame rate.
@@ -3006,29 +3256,30 @@ pub fn fixture(
         #[cfg(target_os = "android")]
         playback.drain_fixture()?;
         playback.report();
-        println!(
-            "canonical planar SHA-256: {}",
-            hex::encode(playback.digest.take().expect("fixture digest").finish())
-        );
-        println!(
-            "renderer input YUV{}P{} SHA-256: {}",
-            if preference.profile().full() {
-                "444"
-            } else {
-                "420"
-            },
-            if preference.profile().ten() {
-                "10LE"
-            } else {
-                ""
-            },
-            hex::encode(playback.processed_digest.take().unwrap().finish())
-        );
+        if let Some(digest) = playback.digest.take() {
+            println!("canonical planar SHA-256: {}", hex::encode(digest.finish()));
+        }
+        if let Some(digest) = playback.processed_digest.take() {
+            println!(
+                "renderer input YUV{}P{} SHA-256: {}",
+                if preference.profile().full() {
+                    "444"
+                } else {
+                    "420"
+                },
+                if preference.profile().ten() {
+                    "10LE"
+                } else {
+                    ""
+                },
+                hex::encode(digest.finish())
+            );
+        }
         queue.close();
         if playback.recovering() {
             return Err("fixture ended before software IDR recovery".into());
         }
-        if playback.stats.changes < 2 {
+        if measured && playback.stats.changes < 2 {
             return Err(
                 "fixture requires at least three successive distinct presented frames".into(),
             );
@@ -3435,7 +3686,7 @@ mod tests {
             );
             return Ok(());
         }
-        let sdl = sdl2::init()?;
+        let sdl = sdl3::init()?;
         let video = sdl.video()?;
         let window = video.window("handoff test", 64, 64).hidden().build()?;
         let mut events = sdl.event_pump()?;

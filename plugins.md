@@ -11,7 +11,7 @@ A consumer uses the same URL as the key in `dependencies` or `optionalDependenci
 ```json
 {
   "id": "core.video-draw.assist",
-  "contract": "video-draw/1",
+  "contract": "video-draw/2",
   "name": "Viewing aid",
   "source": "https://github.com/Example/ViewingAid",
   "version": "1.0.0",

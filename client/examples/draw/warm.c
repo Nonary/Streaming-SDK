@@ -22,7 +22,7 @@ static int32_t effect(void *context, const M7DrawFrameV1 *frame) {
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
   static const M7DrawMediaV1 table = {
     .base = {.version = M7_MEDIA_ABI, .size = sizeof(table), .id = "core.video-draw.warm",
-             .contract = "video-draw/1", .open = start, .close = finish},
+             .contract = "video-draw/2", .open = start, .close = finish},
     .effect = effect,
   };
   return &table.base;

@@ -42,9 +42,9 @@ def native_frames(Scenario):
     s.call("media.close", result=None)
 
     # An empty compositor supports SDL operations without a display or a GPU.
-    for role in ("video-draw/1", "video-source/1"):
+    for role in ("video-draw/2", "video-source/2"):
         s.peer("native.authorize", dict(config, contract=role), True)
-    video = dict(contract="video-draw/1", width=128, height=64, format=1, fps=60)
+    video = dict(contract="video-draw/2", width=128, height=64, format=1, fps=60)
     s.call("draw.open", dict(video=video), None)
     s.call("draw.count", result=0)
     s.call("draw.redraw", 10, False)

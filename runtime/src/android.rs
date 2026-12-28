@@ -7,8 +7,8 @@ use std::{
 };
 
 unsafe extern "C" {
-    fn SDL_AndroidGetJNIEnv() -> *mut c_void;
-    fn SDL_AndroidGetInternalStoragePath() -> *const c_char;
+    fn SDL_GetAndroidJNIEnv() -> *mut c_void;
+    fn SDL_GetAndroidInternalStoragePath() -> *const c_char;
 }
 
 /// Whether SDL loaded from a Java application. Native CLI programs can run
@@ -16,7 +16,7 @@ unsafe extern "C" {
 pub(crate) fn has_jvm() -> bool {
     // SAFETY: SDL returns NULL without a Java VM. The thread-local JNI
     // pointer is only tested for presence and never stored or dereferenced.
-    unsafe { !SDL_AndroidGetJNIEnv().is_null() }
+    unsafe { !SDL_GetAndroidJNIEnv().is_null() }
 }
 
 impl Application<&str> {
@@ -29,7 +29,7 @@ impl Application<&str> {
         }
         // SAFETY: SDL owns the returned NUL-terminated path; copy it while
         // the calling activity is alive. An error is indicated by NULL.
-        let path = unsafe { SDL_AndroidGetInternalStoragePath() };
+        let path = unsafe { SDL_GetAndroidInternalStoragePath() };
         if path.is_null() {
             return Err("Android private files directory unavailable".into());
         }

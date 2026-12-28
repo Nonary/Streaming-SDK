@@ -5,7 +5,7 @@
 #elif defined(__APPLE__)
 #include <VideoToolbox/VideoToolbox.h>
 #elif defined(__ANDROID__)
-#include <SDL_system.h>
+#include <SDL3/SDL_system.h>
 #include <jni.h>
 #include <libavcodec/jni.h>
 #include <libavutil/opt.h>
@@ -40,6 +40,7 @@ typedef struct {
 #endif
   int width, height;
   enum AVPixelFormat hw, pixels;
+  int matrix, full_range; // of the last exported planes, matrix as in H.273
   struct SwsContext *convert;
   AVCodecContext *codec;
   AVPacket *packet;
@@ -121,7 +122,7 @@ static const AVCodec *mediacodec_decoder(int fmt) {
   // SDLActivity owns the process VM. Standalone native binaries can still
   // use the software decoders when a JVM or MediaCodec is unavailable.
   if (!av_jni_get_java_vm(NULL)) {
-    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    JNIEnv *env = SDL_GetAndroidJNIEnv();
     JavaVM *vm = NULL;
     if (!env || (*env)->GetJavaVM(env, &vm) != JNI_OK || !vm ||
         av_jni_set_java_vm(vm, NULL) < 0)
@@ -484,18 +485,45 @@ static int frame_metadata(Decoder *decoder, M7FrameMeta *meta) {
   return 0;
 }
 
-int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
-                       M7FrameMeta *meta, const M7PyroPacket *packets,
-                       size_t packet_count, uint32_t critical_packets) {
-#if defined(_WIN32) || defined(M7_STATIC_PYRO)
-  if (decoder->pyro)
-    return ml_decoder_receive_pyro(decoder, out, out_len, meta, packets,
-                                   packet_count, critical_packets, NULL);
-#else
-  (void)packets;
-  (void)packet_count;
-  (void)critical_packets;
+// Mirrors runtime/native/sdl_surface.h. A callback keeps the renderer's
+// symbols out of the separately linked decoder.
+typedef struct {
+  int32_t matrix;      // H.273
+  int32_t full_range;  // 0 limited, 1 full, -1 unspecified
+} MlSurfaceColour;
+typedef int32_t (*MlSurfaceImport)(void *ctx, void *pixel_buffer, const MlSurfaceColour *);
+typedef struct {
+  MlSurfaceImport import;
+  void *ctx;
+  int *direct, *reason;
+} SurfaceOffer;
+
+#ifdef __APPLE__
+enum { SURFACE_METADATA = -16 }; // ML_SURFACE_METADATA
+// The renderer shows whole progressive SDR pictures in BT.709 or BT.601.
+static int offer_surface(Decoder *decoder, const M7FrameMeta *meta, const SurfaceOffer *offer) {
+  const AVFrame *frame = decoder->frame;
+  if ((frame->colorspace != AVCOL_SPC_BT709 && frame->colorspace != AVCOL_SPC_BT470BG &&
+       frame->colorspace != AVCOL_SPC_SMPTE170M && frame->colorspace != AVCOL_SPC_UNSPECIFIED) ||
+      frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67 ||
+      frame->color_primaries == AVCOL_PRI_BT2020 || meta->tags[3] ||
+      frame->crop_top || frame->crop_bottom || frame->crop_left || frame->crop_right ||
+      (frame->flags & AV_FRAME_FLAG_INTERLACED))
+    return SURFACE_METADATA;
+  static _Atomic int assumed;
+  if (frame->colorspace == AVCOL_SPC_UNSPECIFIED && !assumed++) {
+    av_log(decoder->codec, AV_LOG_INFO, "Unspecified colour matrix, assuming BT.709\n");
+  }
+  // Negative lets the importer go by the surface's own pixel format.
+  const int full = frame->color_range == AVCOL_RANGE_JPEG ? 1
+                 : frame->color_range == AVCOL_RANGE_MPEG ? 0 : -1;
+  const MlSurfaceColour colour = {frame->colorspace, full};
+  return offer->import(offer->ctx, frame->data[3], &colour);
+}
 #endif
+
+static int receive_common(Decoder *decoder, uint8_t *out, int out_len,
+                          M7FrameMeta *meta, const SurfaceOffer *offer) {
   int result = avcodec_receive_frame(decoder->codec, decoder->frame);
 #ifdef __ANDROID__
   if (decoder->draining) {
@@ -526,23 +554,71 @@ int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
   // MediaCodec exports a copied CPU buffer. The other accelerators must
   // deliver their requested native surface for explicit download.
   const int surface = frame->format == decoder->hw;
+  int taken = 0;
   if (frame->width != decoder->width || frame->height != decoder->height ||
       surface != (decoder->download != NULL)) {
     result = AVERROR_INVALIDDATA;
   } else if (decoder->download) {
-    result = av_hwframe_transfer_data(decoder->download, frame, 0);
-    if (result >= 0) {
-      result = export_frame(decoder, decoder->download, out, out_len);
+#ifdef __APPLE__
+    if (offer) {
+      *offer->reason = offer_surface(decoder, meta, offer);
+      *offer->direct = taken = *offer->reason == 0;
     }
-    av_frame_unref(decoder->download);
+#else
+    (void)offer;
+#endif
+    // A taken picture still reports its size: 0 would mean "no frame".
+    if (taken) {
+      result = out_len;
+    } else {
+      result = av_hwframe_transfer_data(decoder->download, frame, 0);
+      if (result >= 0) {
+        result = export_frame(decoder, decoder->download, out, out_len);
+      }
+      av_frame_unref(decoder->download);
+    }
   } else {
     result = export_frame(decoder, frame, out, out_len);
   }
+  // swscale has made the deprecated full-range formats limited.
+  decoder->matrix = frame->colorspace;
+  decoder->full_range = frame->color_range == AVCOL_RANGE_JPEG &&
+      frame->format != AV_PIX_FMT_YUVJ420P && frame->format != AV_PIX_FMT_YUVJ444P;
   av_frame_unref(frame);
   if (hardware) {
     ++decoder->released;
   }
   return result;
+}
+
+int ml_decoder_receive(Decoder *decoder, uint8_t *out, int out_len,
+                       M7FrameMeta *meta, const M7PyroPacket *packets,
+                       size_t packet_count, uint32_t critical_packets) {
+#if defined(_WIN32) || defined(M7_STATIC_PYRO)
+  if (decoder->pyro)
+    return ml_decoder_receive_pyro(decoder, out, out_len, meta, packets,
+                                   packet_count, critical_packets, NULL);
+#else
+  (void)packets;
+  (void)packet_count;
+  (void)critical_packets;
+#endif
+  return receive_common(decoder, out, out_len, meta, NULL);
+}
+
+#ifdef __APPLE__
+int ml_decoder_receive_direct(void *handle, uint8_t *out, int out_len, void *meta,
+                              MlSurfaceImport import, void *ctx, int *direct, int *reason) {
+  const SurfaceOffer offer = {import, ctx, direct, reason};
+  *direct = *reason = 0;
+  return receive_common(handle, out, out_len, meta, import ? &offer : NULL);
+}
+#endif
+
+void ml_decoder_colour(const void *handle, int32_t *matrix, int32_t *full_range) {
+  const Decoder *decoder = handle;
+  *matrix = decoder->matrix;
+  *full_range = decoder->full_range;
 }
 
 void ml_decoder_surface_counts(const Decoder *decoder, uint64_t *acquired,

@@ -25,6 +25,6 @@ static int32_t submit(void *ctx,const uint8_t *bytes,size_t len,const M7FrameMet
 }
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
     static const M7MediaV1 table={.version=1,.size=sizeof(table),.id="core.video-render.test",
-        .contract="video-render/1",.open=start,.close=close_renderer,.submit=submit};
+        .contract="video-render/2",.open=start,.close=close_renderer,.submit=submit};
     return &table;
 }

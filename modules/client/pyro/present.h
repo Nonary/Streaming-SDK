@@ -1,7 +1,7 @@
 #pragma once
 #include "../frame_timing.h"
 #include "renderer.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 struct M7Display;
 // Same units and RGB order as common-c SS_HDR_METADATA.

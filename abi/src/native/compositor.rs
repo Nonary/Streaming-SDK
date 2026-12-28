@@ -75,7 +75,7 @@ impl Native {
                 }
                 let (slot, mut args, pins, _) = video.prepare()?;
                 if slot != Slot::VideoDraw {
-                    return Err(Error::invalid("expected video-draw/1"));
+                    return Err(Error::invalid("expected video-draw/2"));
                 }
                 let kind = if cfg!(windows) {
                     "draw.d3d11.device"
@@ -90,8 +90,8 @@ impl Native {
                     .as_ref()
                     .map_or(std::ptr::null_mut(), device::pointer);
                 // The stage opens both contracts when a draw provider is selected.
-                self.authorize("video-draw/1")?;
-                self.authorize("video-source/1")?;
+                self.authorize("video-draw/2")?;
+                self.authorize("video-source/2")?;
                 args.base.size = size_of::<Open>() as u32;
                 let manager = std::ptr::from_mut(&mut self.manager).cast::<c_void>();
                 // SAFETY: plugins/capi borrows exactly streaming_plugins::Manager here.

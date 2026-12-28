@@ -2,7 +2,7 @@
 use super::*;
 
 unsafe extern "C" {
-    fn m7_gl_open(renderer: *mut sdl2::sys::SDL_Renderer) -> *mut c_void;
+    fn m7_gl_open(renderer: *mut sdl3::sys::render::SDL_Renderer) -> *mut c_void;
     fn m7_gl_device(stage: *mut c_void) -> *mut c_void;
     fn m7_gl_draw(
         stage: *mut c_void,
@@ -45,7 +45,7 @@ impl GlDrawing {
         let (renderer, backend) = ("opengl", crate::plugins::native::draw::GL21);
         #[cfg(target_os = "linux")]
         let (renderer, backend) = ("opengl", crate::plugins::native::draw::OPENGL);
-        if draws.is_empty() || canvas.info().name != renderer {
+        if draws.is_empty() || canvas.renderer_name != renderer {
             return Ok(None);
         }
         // SAFETY: called on the SDL thread after the first swap. Output
@@ -109,7 +109,7 @@ mod tests {
             if name == "panel" {
                 fs::write(
                     root.join(binding),
-                    r#"{"id":"core.video-draw.panel","contract":"video-draw/1","name":"Panel"}"#,
+                    r#"{"id":"core.video-draw.panel","contract":"video-draw/2","name":"Panel"}"#,
                 )?;
             } else {
                 fs::copy(
@@ -139,21 +139,14 @@ mod tests {
                     .success()
             );
         }
-        let sdl = sdl2::init()?;
+        let sdl = sdl3::init()?;
         let video = sdl.video()?;
         let window = video
             .window("draw test", 64, 64)
             .hidden()
             .opengl()
             .build()?;
-        let index = sdl2::render::drivers()
-            .position(|d| d.name == "opengl")
-            .unwrap();
-        let mut canvas = window
-            .into_canvas()
-            .index(index as u32)
-            .accelerated()
-            .build()?;
+        let mut canvas = create_renderer(window, Some(c"opengl"))?;
         canvas.present();
         let mut drawing = GlDrawing::open(
             &canvas,
@@ -171,10 +164,12 @@ mod tests {
             canvas.set_draw_color(Color::RGB(255, 0, 192));
             canvas.clear();
             assert!(drawing.draw(&FrameMeta::default(), id, 0));
-            let pixels = canvas.read_pixels(None, PixelFormatEnum::RGB24)?;
+            let picture = canvas
+                .read_pixels(None)?
+                .convert_format(sdl3::pixels::PixelFormat::RGB24)?;
             let rgb = |x: usize, y: usize| {
-                let at = (y * 64 + x) * 3;
-                &pixels[at..at + 3]
+                let at = y * picture.pitch() as usize + x * 3;
+                picture.with_lock(|pixels| [pixels[at], pixels[at + 1], pixels[at + 2]])
             };
             assert_eq!(rgb(12, 12), [255, 0, 96]);
             assert_eq!(rgb(48, 12), [0, 192, 0]);

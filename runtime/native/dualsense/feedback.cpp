@@ -19,7 +19,7 @@ struct Pending {
 // Control callbacks only copy the latest state; no SDL or device I/O.
 std::mutex mailbox;
 Pending pending;
-SDL_GameController* selected;
+SDL_Gamepad* selected;
 bool dualsense, waveform, picked;
 bool effectWarningShown, remoteMotors;
 uint16_t caps;
@@ -29,18 +29,18 @@ constexpr unsigned player = 0;
 
 void retire() {
     if (waveform) DualSenseHaptics::detach(player);
-    if (selected && SDL_GameControllerGetAttached(selected)) {
+    if (selected && SDL_GamepadConnected(selected)) {
         for (auto sensor : {SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO}) {
-            if (SDL_GameControllerIsSensorEnabled(selected, sensor))
-                SDL_GameControllerSetSensorEnabled(selected, sensor, SDL_FALSE);
+            if (SDL_GamepadSensorEnabled(selected, sensor))
+                SDL_SetGamepadSensorEnabled(selected, sensor, false);
         }
-        if (caps & LI_CCAP_RUMBLE) SDL_GameControllerRumble(selected, 0, 0, 0);
-        if (caps & LI_CCAP_TRIGGER_RUMBLE) SDL_GameControllerRumbleTriggers(selected, 0, 0, 0);
+        if (caps & LI_CCAP_RUMBLE) SDL_RumbleGamepad(selected, 0, 0, 0);
+        if (caps & LI_CCAP_TRIGGER_RUMBLE) SDL_RumbleGamepadTriggers(selected, 0, 0, 0);
         if (dualsense) {
             const uint8_t zero[DS_EFFECT_PAYLOAD_SIZE]{};
             const auto clear = makeDualSenseTriggerReport(
                 DS_EFFECT_RIGHT_TRIGGER | DS_EFFECT_LEFT_TRIGGER, 0, 0, zero, zero);
-            SDL_GameControllerSendEffect(selected, &clear, sizeof(clear));
+            SDL_SendGamepadEffect(selected, &clear, sizeof(clear));
         }
     }
     waveform = dualsense = false;
@@ -52,18 +52,19 @@ void retire() {
 }
 } // namespace
 
-extern "C" void ml_pad_feedback_select(SDL_GameController* handle, int isDualSense,
+extern "C" void ml_pad_feedback_select(SDL_Gamepad* handle, int isDualSense,
                                        uint16_t* capabilities, uint64_t* owner) {
     if (handle != selected) {
         retire();
         selected = handle;
         if (selected) {
             dualsense = isDualSense != 0;
-            if (SDL_GameControllerHasRumble(selected)) caps |= LI_CCAP_RUMBLE;
-            if (SDL_GameControllerHasRumbleTriggers(selected)) caps |= LI_CCAP_TRIGGER_RUMBLE;
-            if (SDL_GameControllerHasLED(selected)) caps |= LI_CCAP_RGB_LED;
-            if (SDL_GameControllerHasSensor(selected, SDL_SENSOR_ACCEL)) caps |= LI_CCAP_ACCEL;
-            if (SDL_GameControllerHasSensor(selected, SDL_SENSOR_GYRO)) caps |= LI_CCAP_GYRO;
+            const SDL_PropertiesID properties = SDL_GetGamepadProperties(selected);
+            if (SDL_GetBooleanProperty(properties, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false)) caps |= LI_CCAP_RUMBLE;
+            if (SDL_GetBooleanProperty(properties, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false)) caps |= LI_CCAP_TRIGGER_RUMBLE;
+            if (SDL_GetBooleanProperty(properties, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false)) caps |= LI_CCAP_RGB_LED;
+            if (SDL_GamepadHasSensor(selected, SDL_SENSOR_ACCEL)) caps |= LI_CCAP_ACCEL;
+            if (SDL_GamepadHasSensor(selected, SDL_SENSOR_GYRO)) caps |= LI_CCAP_GYRO;
             caps |= LI_CCAP_BATTERY_STATE;
             // Arrival is sent once per stream. Never attach a replacement PCM
             // endpoint behind an arrival that was bound to another device.
@@ -91,18 +92,18 @@ extern "C" void ml_pad_feedback_select(SDL_GameController* handle, int isDualSen
         auto [low, high] = *state.rumble;
         remoteMotors = low || high;
         if (!DualSenseHaptics::playing(player))
-            SDL_GameControllerRumble(selected, low, high, 30000);
+            SDL_RumbleGamepad(selected, low, high, 30000);
     }
     if (state.triggers && (caps & LI_CCAP_TRIGGER_RUMBLE)) {
         auto [left, right] = *state.triggers;
-        SDL_GameControllerRumbleTriggers(selected, left, right, 30000);
+        SDL_RumbleGamepadTriggers(selected, left, right, 30000);
     }
     if (state.rgb && (caps & LI_CCAP_RGB_LED)) {
         auto [r, g, b] = *state.rgb;
-        SDL_GameControllerSetLED(selected, r, g, b);
+        SDL_SetGamepadLED(selected, r, g, b);
     }
     if (dualsense && (state.effect.validFlag0 || state.effect.validFlag1 || state.effect.validFlag2) &&
-        SDL_GameControllerSendEffect(selected, &state.effect, sizeof(state.effect)) < 0 &&
+        !SDL_SendGamepadEffect(selected, &state.effect, sizeof(state.effect)) &&
         !effectWarningShown) {
         effectWarningShown = true;
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "DualSense output failed: %s", SDL_GetError());
@@ -112,10 +113,10 @@ extern "C" void ml_pad_feedback_select(SDL_GameController* handle, int isDualSen
 // Called only on the device owner thread. Never overwrite current host motors.
 extern "C" void ml_pad_local_feedback(uint16_t low, uint16_t high, uint16_t milliseconds) {
     if (selected && (caps & LI_CCAP_RUMBLE) && !remoteMotors && !DualSenseHaptics::playing(player))
-        SDL_GameControllerRumble(selected, low, high, milliseconds);
+        SDL_RumbleGamepad(selected, low, high, milliseconds);
 }
 
-extern "C" void ml_pad_feedback_remove(SDL_GameController* handle) {
+extern "C" void ml_pad_feedback_remove(SDL_Gamepad* handle) {
     if (handle == selected) retire();
 }
 

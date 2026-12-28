@@ -30,7 +30,7 @@ def test(executable, root, vulkan, target=NATIVE, runner=None):
                     "-I", sdk / "client/include", sdk / "runtime/native/tests/planar_provider.c",
                     "-o", plugins / f"{library}.{suffix}"], check=True)
     for slot in ("video-decode", "video-filter", "video-render"):
-        binding = dict(id=f"core.{slot}.planar", contract=slot + "/1", name="Test " + slot)
+        binding = dict(id=f"core.{slot}.planar", contract=slot + ("/2" if slot == "video-render" else "/1"), name="Test " + slot)
         if slot != "video-decode":
             binding["library"] = library
         (plugins / (slot + ".json")).write_text(json.dumps(binding))
@@ -68,7 +68,7 @@ def test(executable, root, vulkan, target=NATIVE, runner=None):
         assert result.returncode != 0 and "does not satisfy the requested decoder policy" in result.stderr, result
     print("packaged decoder policy checks passed")
 
-    # video-render/1 has no timing or layout callbacks. Reject these before
+    # video-render/2 has no timing or layout callbacks. Reject these before
     # opening any media provider or creating a misleading empty feed.
     timing = root / "timing"
     layout = root / "layout.json"

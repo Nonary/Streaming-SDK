@@ -1,4 +1,4 @@
-// D3D11 side of video-draw/1 and video-source/1. Owns the surfaces and images
+// D3D11 side of video-draw/2 and video-source/2. Owns the surfaces and images
 // lent to plugins and puts the result together. It has no window, swap chain or
 // clock, and never presents. Include after d3d11.h with COBJMACROS.
 #include "draw_provider.h"

@@ -146,6 +146,7 @@ fn main() {
         .file("native/session_clock.c")
         .file("native/transport.c")
         .file("native/wayland_feedback.c");
+    println!("cargo:rustc-check-cfg=cfg(linked_decoder)");
     if windows || linux {
         build_worker(&root, windows);
         let shader = root.join("m7_repair_shader.h");
@@ -174,7 +175,30 @@ fn main() {
         println!("cargo:rerun-if-changed=../plugins/native");
     }
     if shared_transport.is_none() {
+        println!("cargo:rustc-cfg=linked_decoder");
         bridge.file("../modules/client/decoder.c");
+    }
+    // Zero-copy pictures need the linked decoder. Objective-C with ARC stays
+    // apart from the C bridge and its flags.
+    println!("cargo:rustc-check-cfg=cfg(sdl_surface)");
+    if macos && shared_transport.is_none() {
+        println!("cargo:rustc-cfg=sdl_surface");
+        let mut surface = cc::Build::new();
+        surface.file("native/sdl_surface.m");
+        surface
+            .flag("-fobjc-arc")
+            .includes(sdl_includes(true).unwrap())
+            .warnings_into_errors(true)
+            .compile("moonlight_sdl_surface");
+        for framework in [
+            "Foundation",
+            "Metal",
+            "QuartzCore",
+            "CoreVideo",
+            "IOSurface",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
     }
     if media {
         let ds = Path::new("native/dualsense");
@@ -186,7 +210,7 @@ fn main() {
             .include(ds)
             .include("streaming/include")
             .include(source.join("src"))
-            .includes(pkg_config::probe_library("sdl2").unwrap().include_paths)
+            .includes(sdl_includes(true).unwrap())
             .includes(pkg_config::probe_library("opus").unwrap().include_paths)
             .file(ds.join("feedback.cpp"))
             .file(qt.join("dualsensehaptics.cpp"));
@@ -259,15 +283,19 @@ fn main() {
                 println!("cargo:rustc-link-lib=log");
             }
         }
-        for module in ["sdl2", "freetype2"] {
-            bridge.includes(pkg_config::probe_library(module).unwrap().include_paths);
-        }
+        bridge.includes(sdl_includes(true).unwrap()).includes(
+            pkg_config::probe_library("freetype2")
+                .unwrap()
+                .include_paths,
+        );
     }
     if windows {
         bridge.define("M7_DXGI_BROKER", None).file("native/dxgi.c");
-        for module in ["sdl2", "libswscale"] {
-            bridge.includes(pkg_config::probe_library(module).unwrap().include_paths);
-        }
+        bridge.includes(sdl_includes(true).unwrap()).includes(
+            pkg_config::probe_library("libswscale")
+                .unwrap()
+                .include_paths,
+        );
     }
     println!("cargo:rerun-if-env-changed=M7_PYRO_LIB_DIR");
     println!("cargo:rustc-check-cfg=cfg(linux_pyrowave)");
@@ -387,6 +415,18 @@ fn main() {
     }
 }
 
+// Some packages also list an SDL2 directory in sdl3.pc. Leave it out, so that
+// a leftover SDL 2 include fails instead of mixing the two APIs.
+fn sdl_includes(link: bool) -> Result<Vec<PathBuf>, pkg_config::Error> {
+    let mut paths = pkg_config::Config::new()
+        .cargo_metadata(link)
+        .atleast_version("3.4.0")
+        .probe("sdl3")?
+        .include_paths;
+    paths.retain(|path| !path.ends_with("SDL2"));
+    Ok(paths)
+}
+
 fn add_wayland_feedback(bridge: &mut cc::Build, root: &Path) -> bool {
     let Ok(wayland) = pkg_config::Config::new()
         .cargo_metadata(false)
@@ -394,10 +434,7 @@ fn add_wayland_feedback(bridge: &mut cc::Build, root: &Path) -> bool {
     else {
         return false;
     };
-    let Ok(sdl) = pkg_config::Config::new()
-        .cargo_metadata(false)
-        .probe("sdl2")
-    else {
+    let Ok(sdl) = sdl_includes(false) else {
         return false;
     };
     if !Command::new("wayland-scanner")
@@ -435,7 +472,7 @@ fn add_wayland_feedback(bridge: &mut cc::Build, root: &Path) -> bool {
         .file(root.join("commit-timing.c"))
         .define("MOONLIGHT_WAYLAND_FEEDBACK", None)
         .includes(wayland.include_paths)
-        .includes(sdl.include_paths)
+        .includes(sdl)
         .include(root)
         .file(root.join("presentation-time.c"));
     true

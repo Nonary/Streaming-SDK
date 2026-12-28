@@ -24,7 +24,7 @@
 
 // Android defines __linux__ but cannot use the desktop hidraw PCM backend.
 // SDL controller input, rumble and trigger output are independent of PCM.
-#if ((defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(MOONLIGHT_HAPTICS_TEST)) && SDL_VERSION_ATLEAST(2, 24, 0)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(MOONLIGHT_HAPTICS_TEST)
 #include "dualsensehid.h"
 #if defined(__linux__) || defined(_WIN32)
 #include "dualsensebtaudio.h"
@@ -232,7 +232,7 @@ struct Backend {
 
 struct Playback final : Backend {
     std::unique_ptr<DualSenseHidOutput> output;
-    SDL_GameController* controller = nullptr;
+    SDL_Gamepad* controller = nullptr;
     SDL_AudioStream* converter = nullptr;
     std::condition_variable wake;
     std::thread worker;
@@ -247,7 +247,7 @@ struct Playback final : Backend {
         { std::lock_guard<std::mutex> lock(mutex); stopped = true; }
         wake.notify_all();
         if (worker.joinable()) worker.join();
-        if (converter) SDL_FreeAudioStream(converter);
+        if (converter) SDL_DestroyAudioStream(converter);
     }
 
     void notify() override { wake.notify_all(); }
@@ -295,7 +295,7 @@ struct Playback final : Backend {
                 // Clear SDL's remembered emulated rumble so later LED writes
                 // cannot inadvertently disable waveform playback.
                 lock.unlock();
-                SDL_GameControllerRumble(controller, 0, 0, 0);
+                SDL_RumbleGamepad(controller, 0, 0, 0);
                 lock.lock();
                 waveformMode = true;
             }
@@ -336,18 +336,18 @@ struct Playback final : Backend {
                 auto chunk = queue.front();
                 queue.pop_front();
                 if (now - chunk.received > std::chrono::milliseconds(40)) {
-                    SDL_AudioStreamClear(converter); haveSequence = false; continue;
+                    SDL_ClearAudioStream(converter); haveSequence = false; continue;
                 }
                 if (haveSequence && chunk.sequence != expected) {
                     // Drop late/duplicate packets. On loss, discard resampler
                     // history rather than replaying samples from before the gap.
                     if (int32_t(chunk.sequence - expected) < 0) continue;
-                    SDL_AudioStreamClear(converter);
+                    SDL_ClearAudioStream(converter);
                 }
                 expected = chunk.sequence + 1; haveSequence = true;
-                if (SDL_AudioStreamAvailable(converter) > 4 * SAXENSE_PCM_BYTES)
-                    SDL_AudioStreamClear(converter);
-                if (SDL_AudioStreamPut(converter, chunk.pcm.data(), chunk.frames * 4) < 0) {
+                if (SDL_GetAudioStreamAvailable(converter) > 4 * SAXENSE_PCM_BYTES)
+                    SDL_ClearAudioStream(converter);
+                if (!SDL_PutAudioStreamData(converter, chunk.pcm.data(), chunk.frames * 4)) {
                     failed = true; break;
                 }
             }
@@ -357,14 +357,14 @@ struct Playback final : Backend {
                 continue;
             }
             uint8_t samples[SAXENSE_PCM_BYTES] {};
-            if (SDL_AudioStreamAvailable(converter) >= SAXENSE_PCM_BYTES &&
-                SDL_AudioStreamGet(converter, samples, sizeof(samples)) != sizeof(samples)) {
+            if (SDL_GetAudioStreamAvailable(converter) >= SAXENSE_PCM_BYTES &&
+                SDL_GetAudioStreamData(converter, samples, sizeof(samples)) != sizeof(samples)) {
                 failed = true; break;
             }
             const bool hapticsIdle = now - lastNonzero > std::chrono::milliseconds(60);
             const bool includeHaptics = !hapticsIdle || waveformMode;
             if (hapticsIdle) {
-                SDL_AudioStreamClear(converter);
+                SDL_ClearAudioStream(converter);
                 memset(samples, 0, sizeof(samples));
                 waveformMode = false; haveSequence = false;
             }
@@ -426,14 +426,14 @@ struct Playback final : Backend {
         if (stopWaveform) write(sequence++, silence);
         if (failed) SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "DualSense waveform output failed; reconnect the controller to retry");
         // std::thread does not run SDL_CreateThread's TLS cleanup wrapper.
-        SDL_TLSCleanup();
+        SDL_CleanupTLS();
     }
 };
 
 #if defined(_WIN32) || defined(HAVE_DUALSENSE_ALSA)
 // Both native USB renderers submit the same four channels in USB order.
 struct UsbPlayback : Backend {
-    SDL_GameController* controller = nullptr;
+    SDL_Gamepad* controller = nullptr;
     std::thread worker;
 
     bool speakerOutputReady() const override { return true; }
@@ -487,7 +487,7 @@ struct UsbPlayback : Backend {
             if (!active && !queue.empty()) {
                 // Clear SDL's remembered emulated rumble, as on Bluetooth.
                 lock.unlock();
-                SDL_GameControllerRumble(controller, 0, 0, 0);
+                SDL_RumbleGamepad(controller, 0, 0, 0);
                 lock.lock();
                 active = true; started = false;
                 waveformMode = true;
@@ -800,7 +800,7 @@ struct WasapiPlayback final : UsbPlayback {
         render.Reset();
         client.Reset();
         if (SUCCEEDED(com)) CoUninitialize();
-        SDL_TLSCleanup();
+        SDL_CleanupTLS();
     }
 
 };
@@ -865,7 +865,7 @@ struct AlsaPlayback final : UsbPlayback {
     }
 };
 
-std::shared_ptr<Backend> openAlsaUsb(SDL_GameController* controller, const char* sdlPath,
+std::shared_ptr<Backend> openAlsaUsb(SDL_Gamepad* controller, const char* sdlPath,
                                     const fs::path& sysClass = "/sys/class") {
     const fs::path device(sdlPath);
     const auto node = device.filename();
@@ -883,7 +883,7 @@ std::shared_ptr<Backend> openAlsaUsb(SDL_GameController* controller, const char*
     unsigned vendor = 0, product = 0;
     std::ifstream(parent / "idVendor") >> std::hex >> vendor;
     std::ifstream(parent / "idProduct") >> std::hex >> product;
-    if (vendor != 0x054c || product != SDL_GameControllerGetProduct(controller)) return nullptr;
+    if (vendor != 0x054c || product != SDL_GetGamepadProduct(controller)) return nullptr;
 
     auto playback = std::make_shared<AlsaPlayback>();
     std::error_code error;
@@ -907,7 +907,7 @@ std::shared_ptr<Backend> openAlsaUsb(SDL_GameController* controller, const char*
                 snd_pcm_sw_params_set_start_threshold(playback->pcm, sw, 1) == 0 &&
                 snd_pcm_sw_params(playback->pcm, sw) == 0) {
                 playback->controller = controller;
-                playback->worker = std::thread([p = playback.get()] { p->play(ML_SPEAKER_PCM_MAX_FRAMES); SDL_TLSCleanup(); });
+                playback->worker = std::thread([p = playback.get()] { p->play(ML_SPEAKER_PCM_MAX_FRAMES); SDL_CleanupTLS(); });
                 return playback;
             }
         }
@@ -924,7 +924,7 @@ std::array<std::shared_ptr<Backend>, 16> registry;
 std::array<uint32_t, 16> speakerGenerationFloor{};
 std::array<std::weak_ptr<Backend>, 16> speakerGenerationOwner{};
 #ifdef _WIN32
-std::shared_ptr<Backend> openUsb(SDL_GameController* controller, const char* path) {
+std::shared_ptr<Backend> openUsb(SDL_Gamepad* controller, const char* path) {
     auto playback = std::make_shared<WasapiPlayback>();
     if (!playback->dataEvent || !playback->audioEvent || !containerForInterface(path, playback->container)) return nullptr;
     playback->controller = controller;
@@ -937,14 +937,14 @@ std::shared_ptr<Backend> openUsb(SDL_GameController* controller, const char* pat
 #endif
 }
 
-bool DualSenseHaptics::attach(unsigned slot, SDL_GameController* controller) {
+bool DualSenseHaptics::attach(unsigned slot, SDL_Gamepad* controller) {
     if (slot >= registry.size()) return false;
 #if defined(_WIN32) || defined(HAVE_DUALSENSE_ALSA)
-    if (controller && SDL_GameControllerGetVendor(controller) == 0x054c &&
-        (SDL_GameControllerGetProduct(controller) == 0x0ce6 ||
-         SDL_GameControllerGetProduct(controller) == 0x0df2)) {
-        const char* path = SDL_GameControllerPath(controller);
-        const SDL_JoystickGUID guid = SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(controller));
+    if (controller && SDL_GetGamepadVendor(controller) == 0x054c &&
+        (SDL_GetGamepadProduct(controller) == 0x0ce6 ||
+         SDL_GetGamepadProduct(controller) == 0x0df2)) {
+        const char* path = SDL_GetGamepadPath(controller);
+        const SDL_GUID guid = SDL_GetJoystickGUID(SDL_GetGamepadJoystick(controller));
         if (path && (guid.data[0] | guid.data[1] << 8) == 0x0003) { // SDL_HARDWARE_BUS_USB
             {
                 std::lock_guard<std::mutex> lock(registryMutex);
@@ -973,7 +973,8 @@ bool DualSenseHaptics::attach(unsigned slot, SDL_GameController* controller) {
     auto playback = std::make_shared<Playback>();
     playback->output = openDualSenseBluetoothOutput(controller);
     if (!playback->output) return false;
-    playback->converter = SDL_NewAudioStream(AUDIO_S16LSB, 2, 48000, AUDIO_S8, 2, SAXENSE_RATE);
+    const SDL_AudioSpec source{SDL_AUDIO_S16LE, 2, 48000}, target{SDL_AUDIO_S8, 2, SAXENSE_RATE};
+    playback->converter = SDL_CreateAudioStream(&source, &target);
     if (!playback->converter) return false;
 #if defined(__linux__) || defined(_WIN32)
     auto speaker = std::make_unique<DualSenseBtAudio>();
@@ -1079,7 +1080,7 @@ void DualSenseHaptics::receiveSpeaker(uint16_t slot, uint64_t owner, uint32_t ge
                                  pcm, frames);
 }
 #else
-bool DualSenseHaptics::attach(unsigned, SDL_GameController*) { return false; }
+bool DualSenseHaptics::attach(unsigned, SDL_Gamepad*) { return false; }
 void DualSenseHaptics::detach(unsigned) {}
 bool DualSenseHaptics::playing(unsigned) { return false; }
 void DualSenseHaptics::receive(uint16_t, uint32_t, const uint8_t*, uint16_t) {}

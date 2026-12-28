@@ -55,7 +55,7 @@ impl DesktopEvent {
                 keymod,
                 ..
             } => {
-                input.code = code as u32;
+                input.code = classic(code)?.0;
                 input.modifiers = mods(keymod) as u32;
                 if matches!(e, KeyDown { .. }) { 1 } else { 2 }
             }
@@ -73,8 +73,8 @@ impl DesktopEvent {
                 y,
                 ..
             } if which != u32::MAX => {
-                input.x = x;
-                input.y = y;
+                input.x = x as i32;
+                input.y = y as i32;
                 input.code = mouse_btn as u32;
                 if !(1..=5).contains(&input.code) {
                     return None;
@@ -93,11 +93,16 @@ impl DesktopEvent {
                 yrel,
                 ..
             } if which != u32::MAX => {
-                (input.x, input.y, input.dx, input.dy) = (x, y, xrel, yrel);
+                (input.x, input.y) = (x as i32, y as i32);
+                (input.dx, input.dy) = (xrel as i32, yrel as i32);
                 5
             }
-            MouseWheel { x, y, .. } => {
-                (input.dx, input.dy) = (x, y);
+            MouseWheel {
+                integer_x,
+                integer_y,
+                ..
+            } => {
+                (input.dx, input.dy) = (integer_x, integer_y);
                 6
             }
             FingerDown {
@@ -124,7 +129,7 @@ impl DesktopEvent {
                 dy,
                 ..
             } => {
-                input.finger = finger_id;
+                input.finger = finger_id as i64;
                 input.x = (x * width as f32) as i32;
                 input.y = (y * height as f32) as i32;
                 input.dx = (dx * width as f32) as i32;
@@ -197,7 +202,7 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sdl2::mouse::MouseState;
+    use sdl3::mouse::MouseState;
 
     fn motion() -> Event {
         Event::MouseMotion {
@@ -205,10 +210,10 @@ mod tests {
             window_id: 1,
             which: 1,
             mousestate: MouseState::from_sdl_state(0),
-            x: 123,
-            y: 456,
-            xrel: 3,
-            yrel: -7,
+            x: 123.,
+            y: 456.,
+            xrel: 3.,
+            yrel: -7.,
         }
     }
 
@@ -323,8 +328,8 @@ mod tests {
             which: 1,
             mouse_btn: MouseButton::Left,
             clicks: 1,
-            x: 100,
-            y: 200,
+            x: 100.,
+            y: 200.,
         };
         assert!(
             translate(

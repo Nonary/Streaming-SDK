@@ -231,8 +231,8 @@ impl Sample {
 pub trait Source {
     fn sample(&mut self) -> Sample;
 }
-/// Only copied pad state crosses into the transport worker. SDL2-compat's
-/// device-index cache is also refreshed by SDL_PollEvent on the viewer thread.
+/// Only copied pad state crosses into the transport worker. SDL's
+/// device list is also refreshed by SDL_PollEvent on the viewer thread.
 #[cfg(any(sdl_controllers, test))]
 #[derive(Clone, Default)]
 pub struct PadFeed(std::sync::Arc<std::sync::Mutex<Sample>>);

@@ -18,4 +18,4 @@ public:
     virtual bool configure(const uint8_t* report, size_t size) { return write(report, size); }
 };
 
-std::unique_ptr<DualSenseHidOutput> openDualSenseBluetoothOutput(SDL_GameController* controller);
+std::unique_ptr<DualSenseHidOutput> openDualSenseBluetoothOutput(SDL_Gamepad* controller);

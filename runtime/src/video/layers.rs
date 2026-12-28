@@ -1,6 +1,7 @@
 //! Session-local video layers. No plugin owns transport or pairing state.
 use super::*;
 use crate::plugins::sdk_worker::{Builtin, grayscale, renderer};
+use sdl3::{render::TextureCreator, video::WindowContext};
 
 pub(super) trait PostProcess {
     #[cfg(windows)]
@@ -186,6 +187,18 @@ pub(super) trait Renderer {
     fn native_stats(&mut self, _: bool) -> bool {
         false
     }
+    // Takes decoded surfaces instead of the planes in Frame.
+    #[cfg(sdl_surface)]
+    fn direct(&self) -> Option<&surface::Direct> {
+        None
+    }
+    /// The window needs its picture again before the next frame.
+    #[cfg(sdl_surface)]
+    fn expose(&mut self) {}
+    #[cfg(sdl_surface)]
+    fn device_lost(&mut self) {}
+    /// Of the pictures that follow.
+    fn set_colour(&mut self, _: SDL_Colorspace) {}
     fn check_next_upload(&mut self) {}
     fn decoder_output(&mut self, _: &FrameMeta) -> u64 {
         0
@@ -342,8 +355,13 @@ pub(super) struct SdlRenderer<'a> {
     #[cfg(sdl_presenter)]
     pub(super) drawing: Option<drawing::GlDrawing>,
     pub(super) overlay: SubmitGraph,
+    #[cfg(sdl_surface)]
+    pub(super) direct: Option<surface::Direct>,
     pub(super) canvas: &'a mut Canvas<Window>,
+    pub(super) creator: &'a TextureCreator<WindowContext>,
     pub(super) texture: Texture<'a>,
+    pub(super) colour: SDL_Colorspace,
+    pub(super) texture_colour: SDL_Colorspace,
     pub(super) feedback: Option<WaylandFeedback>,
     pub(super) retired: bool,
     #[cfg(all(test, target_os = "linux"))]
@@ -353,10 +371,39 @@ crate::plugins::builtin!(
     SdlRenderer<'_>,
     "sdl-render",
     "SDL renderer",
-    "video-render/1"
+    "video-render/2"
 );
 
 impl Renderer for SdlRenderer<'_> {
+    fn set_colour(&mut self, colour: SDL_Colorspace) {
+        self.colour = colour;
+    }
+    #[cfg(sdl_surface)]
+    fn direct(&self) -> Option<&surface::Direct> {
+        self.direct.as_ref()
+    }
+    #[cfg(sdl_surface)]
+    fn expose(&mut self) {
+        if let Some(direct) = self.direct.as_ref().filter(|d| d.can_redraw()) {
+            if !direct.redraw(self.canvas) {
+                return;
+            }
+            let top = self.hud.draw(self.canvas, self.feedback.as_ref());
+            if self.overlay.enabled {
+                // The next frame reports and disables a broken overlay.
+                let _ = self.overlay.draw(self.canvas, top, self.policy);
+            }
+            if !self.canvas.present() {
+                eprintln!("[zerocopy] redraw: {}", sdl3::get_error());
+            }
+        }
+    }
+    #[cfg(sdl_surface)]
+    fn device_lost(&mut self) {
+        if let Some(direct) = &self.direct {
+            direct.device_lost();
+        }
+    }
     #[cfg(target_os = "linux")]
     fn local_target(&mut self) -> Option<&mut Option<local::Picture>> {
         Some(&mut self.local)
@@ -417,7 +464,7 @@ impl Renderer for SdlRenderer<'_> {
     }
     #[cfg(sdl_presenter)]
     fn timing_snapshot(&self) -> Option<tsuki_sdk::timing_feed::TimingSnapshot> {
-        let presenter = match self.canvas.info().name {
+        let presenter = match self.canvas.renderer_name.as_str() {
             "opengl" => "sdl-opengl",
             "opengles2" => "sdl-opengles2",
             "metal" => "sdl-metal",
@@ -445,6 +492,10 @@ impl Renderer for SdlRenderer<'_> {
     }
     #[cfg(sdl_presenter)]
     fn reset_timing(&mut self) {
+        #[cfg(sdl_surface)]
+        if let Some(direct) = &self.direct {
+            direct.reset();
+        }
         self.hud.reset();
         if let Some(d) = &mut self.drawing {
             d.reset();
@@ -480,10 +531,43 @@ impl Renderer for SdlRenderer<'_> {
         if let Some(sample) = &mut self.trace_sample {
             *sample = frame.trace_sample(id);
         }
-        self.texture
-            .update(None, &frame.0, frame.3.width as usize)?;
-        self.canvas.clear();
-        self.canvas.copy(&self.texture, None, None)?;
+        // A frame held by `direct` has no pixels to upload.
+        #[cfg(sdl_surface)]
+        let direct = self.direct.as_ref().filter(|d| d.holds(&frame.1));
+        #[cfg(not(sdl_surface))]
+        let direct: Option<()> = None;
+        if direct.is_none() {
+            #[cfg(sdl_surface)]
+            if let Some(direct) = &self.direct {
+                direct.reset();
+            }
+            if self.colour != self.texture_colour {
+                self.texture = picture_texture(self.creator, frame.3, self.colour)?;
+                self.texture_colour = self.colour;
+            }
+            self.texture
+                .update(None, &frame.0, frame.3.width as usize)?;
+        }
+        if direct.is_none() {
+            self.canvas.clear();
+            self.canvas.copy(&self.texture, None, None)?;
+        }
+        #[cfg(sdl_surface)]
+        if let Some(direct) = direct {
+            match direct.draw(self.canvas, id)? {
+                Some(surface::Drawn::Picture) => {}
+                // The previous picture stays on screen. Presenting now could
+                // show black. The next draw looks for a drawable again.
+                Some(surface::Drawn::NoPass) => {
+                    unsafe {
+                        let now = ml_frame_clock();
+                        sdl_hud::ml_stats_render(now, frame.4, start, now, 0, -1);
+                    }
+                    return Ok(Submission::Skipped);
+                }
+                None => return Ok(Submission::Skipped),
+            }
+        }
         // A generated picture has no source time, so FSR must not see it.
         #[cfg(sdl_presenter)]
         let mut repair = self
@@ -533,7 +617,7 @@ impl Renderer for SdlRenderer<'_> {
                 .filter(|_| passes & renderer::GATE != 0);
             if gate.is_some() {
                 unsafe {
-                    sdl2::sys::SDL_RenderFlush(self.canvas.raw());
+                    sdl3::sys::render::SDL_FlushRenderer(self.canvas.raw());
                 }
             }
             if let Some(sample) = &mut self.trace_sample {
@@ -561,8 +645,8 @@ impl Renderer for SdlRenderer<'_> {
         }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(previous) = self.readback.as_mut() {
-            let pixels = self.canvas.read_pixels(None, PixelFormatEnum::RGB24)?;
-            let hash = openssl::sha::sha256(&pixels);
+            let image = self.canvas.read_pixels(None)?;
+            let hash = image.with_lock(openssl::sha::sha256);
             let changed = previous.replace(hash).is_some_and(|last| last != hash);
             println!(
                 "[test-wayland] replacement frame={id} changed={}",
@@ -697,18 +781,15 @@ impl SubmitGraph {
         };
         let original = c.draw_color();
         let result = (|| -> Result<()> {
-            use sdl2::rect::Rect;
+            use sdl3::render::FRect;
             c.set_draw_color(Color::RGB(15, 17, 24));
-            c.fill_rect(Rect::new(8, top + 8, 204, 70))?;
+            let top = top as f32;
+            c.fill_rect(FRect::new(8., top + 8., 204., 70.))?;
             c.set_draw_color(Color::RGB(89, 177, 250));
             for (i, &v) in intervals.iter().enumerate() {
                 if v > 0 {
-                    c.fill_rect(Rect::new(
-                        10 + 2 * i as i32,
-                        top + 75 - i32::from(v),
-                        2,
-                        u32::from(v),
-                    ))?;
+                    let v = f32::from(v);
+                    c.fill_rect(FRect::new(10. + 2. * i as f32, top + 75. - v, 2., v))?;
                 }
             }
             Ok(())

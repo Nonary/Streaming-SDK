@@ -113,7 +113,7 @@ fn selections_validate_before_activation() -> Result<()> {
         .is_err()
     );
     assert!(call(e, "selection.resolve", object!({"flags":["--bad-option"]})).is_err());
-    assert!(call(e, "slot.select", object!("video-draw/1")).is_err());
+    assert!(call(e, "slot.select", object!("video-draw/2")).is_err());
     assert_eq!(
         call(e, "selection.resolve", object!({}))?["filter"],
         Value::Null

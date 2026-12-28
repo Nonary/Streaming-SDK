@@ -1,6 +1,6 @@
 #include "vrrtargetwaiter.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <chrono>

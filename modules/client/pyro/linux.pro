@@ -36,7 +36,7 @@ contains(PYRO_DECK_SHADERS, 1) {
 
 # Compile the presentation shaders into the archive. No runtime shader compiler.
 CONFIG += link_pkgconfig
-PKGCONFIG += sdl2
+PKGCONFIG += sdl3
 DEFINES += M7_PYRO_VULKAN
 INCLUDEPATH += $$OUT_PWD
 SOURCES += $$PWD/present.cpp
@@ -90,13 +90,14 @@ QMAKE_EXTRA_COMPILERS += vertex fragment motion resolve repair measured composit
 present_deps.target = present.o
 present_deps.depends = video.vert.h video.frag.h motion.comp.h resolve.frag.h repair.frag.h measured.frag.h composite.frag.h
 QMAKE_EXTRA_TARGETS += present_deps
+SDL_LIBS = $$system(pkg-config --libs sdl3)
 test_present.target = test_present
 test_present.depends = libm7pyro.a $$PWD/test_present.cpp
-test_present.commands = $(CXX) $(CXXFLAGS) $(INCPATH) $$PWD/test_present.cpp libm7pyro.a -lSDL2 -ldl -pthread -o test_present
+test_present.commands = $(CXX) $(CXXFLAGS) $(INCPATH) $$PWD/test_present.cpp libm7pyro.a $$SDL_LIBS -ldl -pthread -o test_present
 QMAKE_EXTRA_TARGETS += test_present
 fixture.target = fixture
 fixture.depends = libm7pyro.a $$PWD/fixture.cpp
-fixture.commands = $(CXX) $(CXXFLAGS) $(INCPATH) $$PWD/fixture.cpp libm7pyro.a -lSDL2 -ldl -pthread -o fixture
+fixture.commands = $(CXX) $(CXXFLAGS) $(INCPATH) $$PWD/fixture.cpp libm7pyro.a $$SDL_LIBS -ldl -pthread -o fixture
 QMAKE_EXTRA_TARGETS += fixture
 
 # In modular builds the presentation unit links against the decoder's dispatch table.

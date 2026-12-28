@@ -139,6 +139,11 @@ thin [media table](../client/include/media_provider.h) adapter such as
 [the viewer's brightness filter](../examples/plugin-only/owner.h). Your
 existing implementation stays linked into your application.
 
+`video-render/2`, `video-repair/2`, `video-draw/2` and `video-source/2` lend
+SDL 3 objects. Their tables are the same as in version 1, which lent SDL 2
+objects. To update a plugin, build it against SDL 3 or without SDL and change
+the contract in its binding and its table. A plugin that links SDL 2 is refused.
+
 With the common API, open a [native endpoint](../abi/native.md) with the
 same ID and version. [Register linked providers](../abi/native.md#linked-providers-and-resource-lifetimes)
 with `register.media` or `register.pacing` before selecting them. Use named
@@ -241,7 +246,7 @@ below use the same provider contracts.
   after handling local shortcuts. Your input backend still polls the pad.
 * **Drawing** — Use [`plugin_draw.h`](../client/include/plugin_draw.h)
   after drawing the picture and before the HUD or swap. The optional
-  adapter borrows your SDL2 OpenGL or GLES renderer, or a D3D11 device.
+  adapter borrows your SDL 3 OpenGL or GLES renderer, or a D3D11 device.
   Custom graphics backends supply their own [draw contract](../client/include/draw_provider.h).
 * **Pacing** — [`plugin_pacing.h`](../client/include/plugin_pacing.h)
   loads the policy table for your presenter. The native pacing ABI supports

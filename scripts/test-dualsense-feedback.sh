@@ -11,7 +11,8 @@ if [[ -n ${MOONLIGHT_COMMON_CHECKOUT:-} ]]; then
 fi
 ds=runtime/native/dualsense
 qt=$ds/qt/app/streaming/input
-audio=(sdl2 opus)
+pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
+audio=(sdl3 opus)
 flags=()
 if [[ $(uname -s) == Linux ]] && pkg-config --exists alsa; then
     audio+=(alsa)

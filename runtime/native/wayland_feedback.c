@@ -13,8 +13,7 @@ typedef uint64_t (*M7ReadHeader)(uint32_t sequence, uint32_t rtp, uint64_t deadl
 #ifdef MOONLIGHT_WAYLAND_FEEDBACK
 #include <errno.h>
 #include <poll.h>
-#include <SDL.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wayland-client.h>
@@ -854,10 +853,10 @@ static int observe_window(struct tracker *tracker)
     if (!tracker->window) {
         return 1;
     }
-    SDL_SysWMinfo info = {0};
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(tracker->window, &info) || info.subsystem != SDL_SYSWM_WAYLAND ||
-        !same_surface(tracker, info.info.wl.display, info.info.wl.surface) ||
+    SDL_PropertiesID properties = SDL_GetWindowProperties(tracker->window);
+    if (!same_surface(tracker,
+                      SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL),
+                      SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL)) ||
         (SDL_GetWindowFlags(tracker->window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
         suspend_tracker(tracker);
         return 0;
@@ -866,7 +865,7 @@ static int observe_window(struct tracker *tracker)
     // A Vulkan window has no SDL renderer and observes its own swapchain.
     if (!renderer) return 1;
     int width, height;
-    if (SDL_GetRendererOutputSize(renderer, &width, &height) < 0 || width <= 0 || height <= 0) {
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height) || width <= 0 || height <= 0) {
         suspend_tracker(tracker);
         return 0;
     }
@@ -1021,13 +1020,16 @@ static struct tracker *open_tracker(SDL_Window *window, struct wl_display *displ
 
 struct tracker *ml_feedback_open(void *window, int reset_on_suspend)
 {
-    SDL_SysWMinfo info = {0};
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WAYLAND ||
-        !info.info.wl.display || !info.info.wl.surface) {
+    // Both stay unset on every other video driver.
+    SDL_PropertiesID properties = SDL_GetWindowProperties(window);
+    struct wl_display *display =
+        SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+    struct wl_surface *surface =
+        SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+    if (!display || !surface) {
         return NULL;
     }
-    struct tracker *t = open_tracker(window, info.info.wl.display, info.info.wl.surface);
+    struct tracker *t = open_tracker(window, display, surface);
     if (t) t->reset_on_suspend = reset_on_suspend;
     return t;
 }

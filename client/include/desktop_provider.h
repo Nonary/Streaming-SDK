@@ -10,7 +10,7 @@ enum {
   M7_TRACKPAD = 8,
   // Why this plugin gets the event, if not because it claimed the input.
   M7_INPUT_WATCH = 16, // it claims nothing and only watches. Reports are ignored
-  M7_INPUT_LAYER = 32, // for its video-draw/1 layer, by position or focus
+  M7_INPUT_LAYER = 32, // for its video-draw/2 layer, by position or focus
 };
 typedef struct {
   uint32_t kind, flags, modifiers; // Shift 1, Ctrl 2, Alt 4, GUI 8

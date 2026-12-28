@@ -601,7 +601,7 @@ def audio_disk_check():
     with os.fdopen(os.memfd_create("stereo.raw"), "rb") as output:
         fd = output.fileno()
         env = dict(os.environ, XDG_DATA_HOME=str(WORK / "audio-data"),
-                   SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=f"/proc/self/fd/{fd}")
+                   SDL_AUDIODRIVER="disk", SDL_AUDIO_DISK_OUTPUT_FILE=f"/proc/self/fd/{fd}")
         playback = subprocess.run([CLIENT, "audio-fixture"], env=env, text=True, timeout=10,
                                   pass_fds=(fd,), capture_output=True)
         check(playback.returncode == 0, f"Audio disk fixture failed: {playback.stderr}")

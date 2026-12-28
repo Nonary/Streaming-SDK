@@ -9,7 +9,7 @@
 #define LEVELS "core.video-filter.levels"
 #define PROBE "core.video-render.probe"
 #define VIDEO "video-filter/1"
-#define RENDER "video-render/1"
+#define RENDER "video-render/2"
 
 #if defined(TEST_FILTER) || defined(TEST_RENDER)
 static uint32_t flags;

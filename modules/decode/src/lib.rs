@@ -22,12 +22,15 @@ pub struct Api<M, P> {
     pub close: unsafe extern "C" fn(*mut c_void),
     pub reset: unsafe extern "C" fn(*mut c_void),
     pub counts: unsafe extern "C" fn(*const c_void, *mut u64, *mut u64),
+    /// Matrix and range of the last picture. None in an older module.
+    pub colour: Option<Colour>,
     pub failure: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     pub send: unsafe extern "C" fn(*mut c_void, *const u8, i32, *const M) -> i32,
     pub receive:
         unsafe extern "C" fn(*mut c_void, *mut u8, i32, *mut M, *const P, usize, u32) -> i32,
 }
 
+pub type Colour = unsafe extern "C" fn(*const c_void, *mut i32, *mut i32);
 type Clock = unsafe extern "C" fn() -> u64;
 struct Active {
     path: PathBuf,
@@ -43,6 +46,7 @@ unsafe fn resolve<M, P>(lib: &Library) -> streaming_updates::Result<Api<M, P>> {
             close: *lib.get(b"ml_decoder_close")?,
             reset: *lib.get(b"ml_decoder_reset")?,
             counts: *lib.get(b"ml_decoder_surface_counts")?,
+            colour: lib.get(b"ml_decoder_colour").ok().map(|f| *f),
             failure: *lib.get(b"ml_decoder_last_failure")?,
             send: *lib.get(b"ml_decoder_send")?,
             receive: *lib.get(b"ml_decoder_receive")?,

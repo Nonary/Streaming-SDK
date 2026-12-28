@@ -13,7 +13,7 @@
 #include "../dxgi_local.h"
 #include "../draw_stage.h"
 
-// A video-draw/1 layer. Its single blue column must stay blue after the
+// A video-draw/2 layer. Its single blue column must stay blue after the
 // stream has been desaturated and the host has converted RGBA back to BGRA.
 static int32_t stripe(void *context, const M7DrawFrameV1 *frame, M7LayerV1 *out) {
   (void)context;

@@ -30,7 +30,9 @@ jobs:
       - if: inputs.module == 'host.encode' || inputs.module == 'client.decode'
         run: sudo apt-get update && sudo apt-get install -y libavcodec-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev
       - if: inputs.module == 'client.vrr' || inputs.module == 'client.frame-repair'
-        run: sudo apt-get update && sudo apt-get install -y libavutil-dev libsdl2-dev libgl-dev
+        run: sudo apt-get update && sudo apt-get install -y libavutil-dev libgl-dev
+      - if: inputs.module == 'client.vrr' || inputs.module == 'client.frame-repair'
+        uses: ./.github/actions/sdl3
       - working-directory: modules
         run: |
           mkdir dist

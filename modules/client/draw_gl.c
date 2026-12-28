@@ -188,7 +188,7 @@ static void shader(GLuint program, GLenum kind, const char *body) {
 }
 
 void *m7_gl_open(SDL_Renderer *renderer) {
-    if (!renderer || SDL_RenderFlush(renderer) || !SDL_GL_GetCurrentContext()) return NULL;
+    if (!renderer || !SDL_FlushRenderer(renderer) || !SDL_GL_GetCurrentContext()) return NULL;
 #ifdef M7_GL21
     if (!SDL_GL_ExtensionSupported("GL_EXT_framebuffer_object")) return NULL;
 #else
@@ -492,8 +492,8 @@ int m7_gl_draw(void *stage, DrawInputs *in, const M7FrameMeta *meta,
     Stage *s = stage;
     int w, h;
     if (!s || !in || !meta || in->layers > M7_MAX_DRAWS || in->sources > M7_MAX_SOURCES ||
-        SDL_RenderFlush(s->renderer) || SDL_GL_GetCurrentContext() != s->context ||
-        SDL_GetRendererOutputSize(s->renderer, &w, &h)) return 0;
+        !SDL_FlushRenderer(s->renderer) || SDL_GL_GetCurrentContext() != s->context ||
+        !SDL_GetCurrentRenderOutputSize(s->renderer, &w, &h)) return 0;
     if (w <= 0 || h <= 0) return 1;
     if (!in->effect.run && !in->layers && !in->moves) {
         // A failed layer may have left a stale hit target in the input mapper.

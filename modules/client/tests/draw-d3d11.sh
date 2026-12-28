@@ -25,16 +25,18 @@ done
 dll core.video-source.pattern "$draw/pattern.c" & jobs="$jobs $!"
 # The test includes whole presenter headers and uses part of them.
 $cc $flags -Wno-unused-function "$native/tests/draw_stage_warp.c" -o "$work/draw-stage.exe" $libs & jobs="$jobs $!"
+pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
 # The whole presenter, with stand-ins for SDL and FFmpeg code. Only their
 # headers are needed. On Linux borrow the system's.
 if [ "${OS:-}" = Windows_NT ]; then
-  headers=$(pkg-config --cflags sdl2 libswscale libavutil)
+  headers=$(pkg-config --cflags sdl3 libswscale libavutil)
 else
   mkdir "$work/include"
-  for name in SDL2 libswscale libavutil; do
+  ln -s "$(pkg-config --variable=includedir sdl3)/SDL3" "$work/include/SDL3"
+  for name in libswscale libavutil; do
     ln -s "$(pkg-config --variable=includedir libswscale)/$name" "$work/include/$name"
   done
-  headers="-I$work/include -I$work/include/SDL2 -D_Scanf_format_string_impl_="
+  headers="-I$work/include -D_Scanf_format_string_impl_="
 fi
 $cc $flags -Wno-unused-function -DM7_SESSION_HOOKS $headers "$native/tests/dxgi_draw.c" -o "$work/presenter.exe" $libs -ldwrite -lgdi32 -luser32 & jobs="$jobs $!"
 for job in $jobs; do wait "$job"; done

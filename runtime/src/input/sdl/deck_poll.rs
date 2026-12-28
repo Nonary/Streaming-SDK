@@ -1,7 +1,8 @@
 //! SDL periodically sends synchronous USB reports to the built-in Deck pad,
 //! even with an external pad selected. Only the joystick update moves to a
 //! worker. The event thread still owns every handle, sample and effect.
-use super::{Sample, sys};
+use super::Sample;
+use sdl3::sys::{gamepad::SDL_UpdateGamepads, hints::*};
 use std::{
     ffi::{CStr, CString},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -20,7 +21,7 @@ pub(super) struct Poll {
 
 impl Poll {
     pub(super) fn open() -> Option<Self> {
-        Self::start(|| unsafe { sys::SDL_GameControllerUpdate() })
+        Self::start(|| unsafe { SDL_UpdateGamepads() })
     }
 
     fn start(mut update: impl FnMut() + Send + 'static) -> Option<Self> {
@@ -39,11 +40,11 @@ impl Poll {
             .ok()?;
         // Otherwise SDL_PumpEvents can run the same blocking update on the
         // viewer. Respect a higher-priority hint and keep synchronous polling.
-        let hint = sys::SDL_HINT_AUTO_UPDATE_JOYSTICKS.as_ptr().cast();
+        let hint = SDL_HINT_AUTO_UPDATE_JOYSTICKS;
         let old_hint = unsafe {
-            let old = sys::SDL_GetHint(hint);
+            let old = SDL_GetHint(hint);
             let previous = (!old.is_null()).then(|| CStr::from_ptr(old).to_owned());
-            if sys::SDL_SetHint(hint, c"0".as_ptr()) != sys::SDL_bool::SDL_TRUE {
+            if !SDL_SetHint(hint, c"0".as_ptr()) {
                 drop(request);
                 let _ = worker.join();
                 return None;
@@ -94,7 +95,7 @@ pub(super) fn check_stalled_update(pads: &mut super::Pads) {
             started.send(()).unwrap();
             held.recv_timeout(Duration::from_secs(2)).unwrap();
         }
-        unsafe { sys::SDL_GameControllerUpdate() };
+        unsafe { SDL_UpdateGamepads() };
     })
     .unwrap();
     poll.previous.0.feedback.caps = 42;
@@ -103,7 +104,7 @@ pub(super) fn check_stalled_update(pads: &mut super::Pads) {
     assert_eq!(pads.read().unwrap().1, Some("previous"));
     wait.recv_timeout(Duration::from_secs(2)).unwrap();
     // Simulate the next viewer iteration while the USB request owns SDL's lock.
-    unsafe { sys::SDL_PumpEvents() };
+    unsafe { sdl3::sys::events::SDL_PumpEvents() };
     assert!(pads.updating());
     assert_eq!(pads.read().unwrap().1, Some("previous"));
     assert_eq!(pads.feedback().caps, 42);
@@ -121,12 +122,12 @@ impl Drop for Poll {
     fn drop(&mut self) {
         drop(self.request.take());
         let _ = self.worker.take().unwrap().join();
-        let hint = sys::SDL_HINT_AUTO_UPDATE_JOYSTICKS.as_ptr().cast();
+        let hint = SDL_HINT_AUTO_UPDATE_JOYSTICKS;
         unsafe {
             if let Some(value) = &self.old_hint {
-                sys::SDL_SetHint(hint, value.as_ptr());
+                SDL_SetHint(hint, value.as_ptr());
             } else {
-                sys::SDL_ResetHint(hint);
+                SDL_ResetHint(hint);
             }
         }
     }

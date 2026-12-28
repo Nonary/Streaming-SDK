@@ -1,13 +1,13 @@
 # Presenter frame repair
 
-Use [native](native.md) on the presenter thread. The application authorizes the selected `video-repair/1` package through `native.authorize`. The provider must be enabled in its settings. Keep rendering, pacing and presentation under the application's control.
+Use [native](native.md) on the presenter thread. The application authorizes the selected `video-repair/2` package through `native.authorize`. The provider must be enabled in its settings. Keep rendering, pacing and presentation under the application's control.
 
 ## Linux Vulkan example
 
 Call `media.open` with a video layout, flags and the interval tolerance in microseconds. Flag 8 negotiates Vulkan FSR. The application owns all Vulkan resources.
 
 ```json
-{"contract":"video-repair/1","width":3840,"height":2160,"fps":60,"format":524288,"flags":9,"detail":500}
+{"contract":"video-repair/2","width":3840,"height":2160,"fps":60,"format":524288,"flags":9,"detail":500}
 ```
 
 Check the selected count, then call `media.repair.capabilities` with an empty body. It returns `backend` (`vulkan`, `sdl` or `d3d11`), `vulkan_fsr` and `deadline_swap`. A provider advertising deadline swap delegates scheduled Vulkan VRR to a whole-frame host policy when that policy is active.
@@ -48,4 +48,4 @@ Use [resource registrations](include/streaming_resources.h) for all device objec
 
 ## Replay test
 
-Run `STREAMING_REPAIR_SCENARIO=1 tests/peers/check.sh` from `abi` against a Linux shared library with `viewer-managers` and the other peer domains enabled. CMake, OpenGL and SDL2 development files are required to build the SDK's repair provider. The test compares the selected language bindings with direct C calls on the same provider across 310 synthetic 4K timing samples. It exercises scheduling and shader decisions without rendering pixels or measuring a display.
+Run `STREAMING_REPAIR_SCENARIO=1 tests/peers/check.sh` from `abi` against a Linux shared library with `viewer-managers` and the other peer domains enabled. CMake, OpenGL and SDL 3 development files are required to build the SDK's repair provider. The test compares the selected language bindings with direct C calls on the same provider across 310 synthetic 4K timing samples. It exercises scheduling and shader decisions without rendering pixels or measuring a display.

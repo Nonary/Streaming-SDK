@@ -87,13 +87,13 @@ impl Request {
     ) -> Result<(Option<WaylandFeedback>, bool, bool)> {
         let (feedback, scheduled, adaptive) = self.tracker(canvas.window(), mode)?;
         let driver = canvas.window().subsystem().current_video_driver();
-        let renderer = canvas.info().name;
+        let renderer = canvas.renderer_name.clone();
         if let Some(interval) = self.swap_interval(driver, renderer == "opengl", feedback.is_some())
         {
-            if unsafe { sdl2::sys::SDL_RenderSetVSync(canvas.raw(), interval) } != 0 {
+            if !unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), interval) } {
                 eprintln!(
                     "[display] {renderer} could not set swap interval {interval}: {}",
-                    sdl2::get_error()
+                    sdl3::get_error()
                 );
             } else {
                 println!("[display] {renderer} accepted SDL swap interval {interval}");
@@ -114,11 +114,7 @@ impl Request {
             return Ok((None, false, false));
         }
         let options = self.presentation.unwrap_or_default();
-        let hz = window
-            .display_index()
-            .ok()
-            .and_then(|i| window.subsystem().current_display_mode(i).ok())
-            .map_or(0, |m| m.refresh_rate);
+        let hz = display_hz(window);
         let settings = self.vrr.map_or([0; 6], |v| v.for_stream(mode.fps));
         let fixed_budget = self.vrr.is_some_and(VrrSettings::fixed_budget);
         let mut plugin = self.loaded.borrow_mut();

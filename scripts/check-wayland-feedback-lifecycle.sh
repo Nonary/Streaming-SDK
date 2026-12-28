@@ -11,7 +11,8 @@ wayland-scanner private-code "$xml" "$scratch/presentation-time.c"
 timing="$repo/runtime/native/protocols/commit-timing-v1.xml"
 wayland-scanner client-header "$timing" "$scratch/commit-timing-client.h"
 wayland-scanner private-code "$timing" "$scratch/commit-timing.c"
-read -r -a flags <<< "$(pkg-config --cflags --libs sdl2 wayland-client wayland-server)"
+pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
+read -r -a flags <<< "$(pkg-config --cflags --libs sdl3 wayland-client wayland-server)"
 if [[ ${1-} == --worker ]]; then
     shift
     [[ $# == 1 && -x $1 ]] || { echo 'expected --worker /path/to/core.vrr.worker' >&2; exit 2; }

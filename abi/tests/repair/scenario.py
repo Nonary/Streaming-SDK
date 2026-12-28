@@ -18,7 +18,7 @@ def prepare():
     Path("config").write_text(json.dumps(config))
     Path("reply0").write_bytes(b"true")
     expected = [("native.authorize", {
-        "contract": "video-repair/1",
+        "contract": "video-repair/2",
         "id": config["id"],
         "version": config["version"],
         "bundled_plugins": config["bundled_plugins"],
@@ -32,7 +32,7 @@ def prepare():
         expected.append((name, result))
 
     call("media.open", {
-        "contract": "video-repair/1", "width": 3840, "height": 2160,
+        "contract": "video-repair/2", "width": 3840, "height": 2160,
         "format": 0x80000, "flags": 9, "fps": 60, "detail": 500,
     }, 1)
     call("media.repair.capabilities", result={

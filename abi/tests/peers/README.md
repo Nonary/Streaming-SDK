@@ -89,7 +89,7 @@ tests/peers/check.sh
   A [private HTTPS repository](plugin_repository_cases.py) checks signed
   data-only plugin releases from trust through update and removal.
 * `STREAMING_REPAIR_SCENARIO` builds the native repair module and compares
-  plans to the [C reference](../repair/reference.c). It needs CMake, SDL2,
+  plans to the [C reference](../repair/reference.c). It needs CMake, SDL 3,
   OpenGL development files and the module's build dependencies.
 
 * To test [DMA-BUF processor transfers](processor_gpu_cases.py), set

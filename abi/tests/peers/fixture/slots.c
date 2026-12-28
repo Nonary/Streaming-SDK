@@ -73,7 +73,7 @@ static int32_t redraw(void *ctx, uint64_t now) {
 static const M7MediaV1 *drawer(void) {
     static const M7DrawMediaV1 table = {
         .base={.version=M7_MEDIA_ABI, .size=sizeof table, .id="core.video-draw.test",
-               .contract="video-draw/1", .open=start, .close=finish},
+               .contract="video-draw/2", .open=start, .close=finish},
         .effect=effect, .layer=layer, .viewport=viewport, .redraw=redraw,
     };
     return &table.base;
@@ -89,7 +89,7 @@ static int32_t read_image(void *ctx, uint64_t now, M7SourceImageV1 *out) {
 static const M7MediaV1 *source(void) {
     static const M7SourceMediaV1 table = {
         .base={.version=M7_MEDIA_ABI, .size=sizeof table, .id="core.video-source.test",
-               .contract="video-source/1", .open=start, .close=finish},
+               .contract="video-source/2", .open=start, .close=finish},
         .read=read_image,
     };
     return &table.base;
@@ -130,7 +130,7 @@ static void repair_close(void *ctx) {
 static const M7MediaV1 *repair_entry(void) {
     static const M7RepairMediaV1 table = {
         .base={.version=M7_MEDIA_ABI, .size=sizeof table, .id="core.video-repair.test",
-               .contract="video-repair/1", .open=repair_open, .close=repair_close,
+               .contract="video-repair/2", .open=repair_open, .close=repair_close,
                .reset=repair_reset, .capabilities=M7_REPAIR_VULKAN_FSR},
         .repair=repair_slot,
     };
@@ -156,7 +156,7 @@ const PeerSlot *peer_slot(size_t index) {
     static const M7ApiV1 api = {2, sizeof api};
     static const M7ImportV1 imports = {sizeof imports, "local", "1.0.0", "example", "2.0.0", &api};
     static M7SupportedV1 next = {
-        sizeof next, "core.video-draw.test", "video-draw/1", "1.0.0", NULL, &device
+        sizeof next, "core.video-draw.test", "video-draw/2", "1.0.0", NULL, &device
     };
     static const PeerSlot slots[] = {
         {"render", "native.media.entry", &render, sizeof render},

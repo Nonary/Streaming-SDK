@@ -10,7 +10,9 @@ On Windows and Linux, the player runs its stock plugin policies in a shared User
 
 ## Run without an application checkout
 
-From the SDK root on Linux, use a current Rust toolchain, C and C++ compilers, CMake, pkg-config, Python 3, and development packages for OpenSSL, SDL2, OpenGL, FFmpeg (avcodec, avutil and swscale), Opus and FreeType. Install ALSA and Wayland development packages for those integrations. For native PyroWave, install Vulkan headers and a Vulkan driver, qmake6, make, patch, glslc and glslangValidator. See the [Linux CI packages](../.github/workflows/sdk.yml).
+From the SDK root on Linux, use a current Rust toolchain, C and C++ compilers, CMake, pkg-config, Python 3, and development packages for OpenSSL, SDL 3 (3.4 or newer), OpenGL, FFmpeg (avcodec, avutil and swscale), Opus and FreeType. Install ALSA and Wayland development packages for those integrations. For native PyroWave, install Vulkan headers and a Vulkan driver, qmake6, make, patch, glslc and glslangValidator. See the [Linux CI packages](../.github/workflows/sdk.yml).
+
+SDL 3 is a runtime requirement on Linux: the SDK and its packages do not bundle it. The player needs `libSDL3.so.0`, version 3.4.0 or newer, where the dynamic loader finds it. Use the distribution's package if it is new enough. Otherwise build the pinned release with `bash scripts/build-sdl3.sh PREFIX`, add `PREFIX/lib/pkgconfig` to `PKG_CONFIG_PATH` for the build, and register `PREFIX/lib` with the loader (a file in `/etc/ld.so.conf.d`, then `ldconfig`). The package checks clear `LD_LIBRARY_PATH`, so that variable is not enough for a modular package.
 
 Linux and Windows builds embed a worker compiled offline from the runtime workspace. Fetch that workspace’s locked dependencies before the first build. Linux workers require `/usr/bin/python3`, `/usr/bin/bwrap` (Bubblewrap), libseccomp and working user namespaces.
 
@@ -122,7 +124,7 @@ The built-in player handles H.264, HEVC and AV1 when enabled in FFmpeg. `--decod
 | macOS | VideoToolbox is available for compatible streams. The SDL compositor uses an OpenGL 2.1 context for drawing. |
 | Android | MediaCodec decoding needs an attached JVM and a supported device. Draw plugins use OpenGL ES 3.0. The application owns its activity and permissions. |
 
-SDL's built-in texture accepts 8-bit 4:2:0. Linux builds with Vulkan preserve 10-bit and 4:4:4 through filtering and upload. They can output HDR10 on compatible surfaces or tone map PQ to SDR. Other SDL builds need a compatible `video-render/1` provider for these formats. The GPU API and package platform must match the target. The SDK does not relabel signed packages for another OS.
+SDL's built-in texture accepts 8-bit 4:2:0. Linux builds with Vulkan preserve 10-bit and 4:4:4 through filtering and upload. They can output HDR10 on compatible surfaces or tone map PQ to SDR. Other SDL builds need a compatible `video-render/2` provider for these formats. The GPU API and package platform must match the target. The SDK does not relabel signed packages for another OS.
 
 | Capability | Linux behavior |
 | --- | --- |
@@ -157,7 +159,7 @@ The [paired playback check](tests/check-live-video.sh) runs a separate local Vib
 
 ## Verify on macOS
 
-With Xcode command-line tools and Rust installed, use Homebrew for CMake, pkg-config, OpenSSL 3, SDL2, FFmpeg, Opus and FreeType. The hardware check needs a compatible VideoToolbox device.
+With Xcode command-line tools and Rust installed, use Homebrew for CMake, pkg-config, OpenSSL 3, SDL 3 (3.4 or newer), FFmpeg, Opus and FreeType. The hardware check needs a compatible VideoToolbox device.
 
 ```sh
 export PATH="$(brew --prefix openssl@3)/bin:$PATH"
@@ -179,7 +181,7 @@ Build the [ARM64 dependencies](android/README.md), then package the [offline cli
 
 ## Verify on Windows
 
-Use an MSYS2 UCRT64 shell with Rust for the Windows GNU target, GCC, Ninja, CMake, pkg-config, SDL2, FFmpeg, OpenSSL and Opus. The standalone build uses the SDK's bundled transport. The optional Windows PyroWave DLL has a separate [MSVC build](../modules/client/pyro/build.cmd). It compiles the bundled codec, framing and compression with x64 MSVC, nmake and Qt 6 qmake. Run these commands in a 64-bit Developer Command Prompt. Set `M7_QMAKE` to the MSVC qmake executable if needed. Outside a Developer Command Prompt set `M7_VCVARS64` to the path of `vcvars64.bat`. The encoder and renderer checks need a Vulkan driver.
+Use an MSYS2 UCRT64 shell with Rust for the Windows GNU target, GCC, Ninja, CMake, pkg-config, SDL 3 (3.4 or newer), FFmpeg, OpenSSL and Opus. The standalone build uses the SDK's bundled transport. The optional Windows PyroWave DLL has a separate [MSVC build](../modules/client/pyro/build.cmd). It compiles the bundled codec, framing and compression with x64 MSVC, nmake and Qt 6 qmake. Run these commands in a 64-bit Developer Command Prompt. Set `M7_QMAKE` to the MSVC qmake executable if needed. Outside a Developer Command Prompt set `M7_VCVARS64` to the path of `vcvars64.bat`. The encoder and renderer checks need a Vulkan driver.
 
 ```bat
 call modules\client\pyro\build.cmd

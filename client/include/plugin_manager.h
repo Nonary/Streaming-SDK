@@ -74,7 +74,7 @@ void m7_plugins_face_map_free(M7PluginFaceMap *map);
 int32_t m7_plugins_selected(M7PluginManager *manager, const char *contract);
 
 // Open one native media contract. Pass the matching structure (e.g. the
-// base of M7DrawOpenV1 for video-draw/1). Set size to its complete length.
+// base of M7DrawOpenV1 for video-draw/2). Set size to its complete length.
 // The manager supplies the validated settings, replacing info->settings.
 // Use one owner thread for open, callbacks, reset and close. Keep any supplied
 // device and window valid through close. A successful empty set is non-NULL.

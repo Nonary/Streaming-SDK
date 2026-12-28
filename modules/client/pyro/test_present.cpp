@@ -1495,11 +1495,11 @@ int main(int argc, char **argv) try {
   if (argc == 4) {
     require(!std::strcmp(argv[3], "hdr") || !std::strcmp(argv[3], "sdr"),
             "expected hdr or sdr");
-    require(SDL_Init(SDL_INIT_VIDEO) == 0, SDL_GetError());
+    require(SDL_Init(SDL_INIT_VIDEO), SDL_GetError());
     window =
-        SDL_CreateWindow("Tsuki GPU test", 0, 0, W, H,
-                         SDL_WINDOW_ALLOW_HIGHDPI |
-                             SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_VULKAN);
+        SDL_CreateWindow("Tsuki GPU test", W, H,
+                         SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                             SDL_WINDOW_FULLSCREEN | SDL_WINDOW_VULKAN);
     require(window, "window");
   }
   const bool pq = !window || !std::strcmp(argv[3], "hdr");

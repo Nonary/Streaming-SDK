@@ -30,7 +30,7 @@ cleanup() {
 trap cleanup EXIT
 if [[ $sdl == 1 ]]; then
     # SDL3 with support for the native Steam Controller (tested with 3.4.18).
-    pkg-config --exists sdl3
+    pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
     xcrun clang -Wall "$src/sdl-profiles.c" $(pkg-config --cflags --libs sdl3) -o "$tmp/observe"
 else
     xcrun clang -Wall "$src/profiles.c" -framework IOKit -framework CoreFoundation -o "$tmp/observe"

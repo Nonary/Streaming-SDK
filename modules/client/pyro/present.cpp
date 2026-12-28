@@ -13,7 +13,7 @@
 #include "shared.h"
 #include "video.frag.h"
 #include "video.vert.h"
-#include <SDL_vulkan.h>
+#include <SDL3/SDL_vulkan.h>
 #include <algorithm>
 #include <cstdio>
 #include "../colour.h"
@@ -418,11 +418,9 @@ struct M7Display {
       require(proc, "SDL Vulkan loader");
       volkInitializeCustom(proc);
       unsigned n = 0;
-      require(SDL_Vulkan_GetInstanceExtensions(window, &n, nullptr),
-              "SDL Vulkan extensions");
-      extensions.resize(n);
-      require(SDL_Vulkan_GetInstanceExtensions(window, &n, extensions.data()),
-              "SDL Vulkan extensions");
+      const char *const *names = SDL_Vulkan_GetInstanceExtensions(&n);
+      require(names, "SDL Vulkan extensions");
+      extensions.assign(names, names + n);
       if (hdr) {
         uint32_t count = 0;
         VK(vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr));
@@ -445,7 +443,7 @@ struct M7Display {
     VK(vkCreateInstance(&ici, nullptr, &instance));
     volkLoadInstance(instance);
     if (window)
-      require(SDL_Vulkan_CreateSurface(window, instance, &surface),
+      require(SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface),
               "SDL Vulkan surface");
     uint32_t count = 0;
     VK(vkEnumeratePhysicalDevices(instance, &count, nullptr));
@@ -572,7 +570,7 @@ struct M7Display {
   }
   VkExtent2D size() {
     int w = 0, h = 0;
-    SDL_Vulkan_GetDrawableSize(window, &w, &h);
+    SDL_GetWindowSizeInPixels(window, &w, &h);
     return {uint32_t(std::max(w, 1)), uint32_t(std::max(h, 1))};
   }
   void resize() {
@@ -1569,13 +1567,18 @@ struct M7Display {
   }
 };
 
+// SDL_SetError() returns false in SDL 3, which would read as success here.
+static int failure(const char *why) {
+  SDL_SetError("%s", why);
+  return -1;
+}
 template <class F> static int protect(F run) {
   try {
     return run();
   } catch (const char *why) {
-    return SDL_SetError("%s", why);
+    return failure(why);
   } catch (...) {
-    return SDL_SetError("Vulkan presenter exception");
+    return failure("Vulkan presenter exception");
   }
 }
 M7Display *m7_display_open(SDL_Window *window, int profile, int width,
@@ -1656,14 +1659,14 @@ int m7_display_readback(M7Display *d, const uint8_t *bytes, size_t length,
                         const M7PyroPacket *packets, size_t count, uint32_t critical,
                         uint8_t *planes, size_t capacity) {
   if (!d || d->input != M7_INPUT_FILTER)
-    return SDL_SetError("not a filter display");
+    return failure("not a filter display");
   int r = m7_pyro_decode_v2(d->codec, bytes, length, packets, count, critical, planes, capacity);
   if (r <= 0) SDL_SetError("%s", m7_pyro_last_failure(d->codec));
   return r;
 }
 int m7_display_upload(M7Display *d, const uint8_t *planes, size_t length) {
   if (!d || d->input == M7_INPUT_DIRECT)
-    return SDL_SetError("not a planar display");
+    return failure("not a planar display");
   return protect([&]() { return d->decode(planes, length, nullptr, 0, 0); });
 }
 // During a timed present the worker owns the swapchain and graphics
@@ -1677,7 +1680,7 @@ int m7_display_decode(M7Display *d, const uint8_t *bytes, size_t length,
                       const M7PyroPacket *packets, size_t count,
                       uint32_t critical) {
   if (!d || d->input != M7_INPUT_DIRECT)
-    return SDL_SetError("not a direct display");
+    return failure("not a direct display");
   return protect(
       [&]() { return d->decode(bytes, length, packets, count, critical); });
 }
@@ -1784,11 +1787,11 @@ int m7_display_start_worker(M7Display *d, uint64_t (*clock)(), int playout) {
   });
 }
 int m7_display_enqueue(M7Display *d, uint64_t target, uint64_t (*gate)(void *), void *tracker) {
-  return d->worker.enqueue(target, gate, tracker) ? 0 : SDL_SetError("Vulkan handoff still pending");
+  return d->worker.enqueue(target, gate, tracker) ? 0 : failure("Vulkan handoff still pending");
 }
 int m7_display_finish(M7Display *d, uint64_t *stamp, uint64_t *target) {
   int status = d->worker.finish(*stamp, *target);
-  return status < 0 ? SDL_SetError("Vulkan presentation worker failed") : status;
+  return status < 0 ? failure("Vulkan presentation worker failed") : status;
 }
 int m7_display_timed(const M7Display *d) {
   return d->timing.available;

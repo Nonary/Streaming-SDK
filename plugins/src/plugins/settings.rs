@@ -150,7 +150,7 @@ impl<'a> Page<'a> {
         // Ignore only this retired pin, in the editor and at playback.
         // The next save of this page will drop it from the store.
         if d.id == "core.video-repair.fsr3"
-            && d.contract == "video-repair/1"
+            && d.contract == "video-repair/2"
             && saved.contains_key("threshold_us")
             && !fields.iter().any(|field| field.key == "threshold_us")
         {

@@ -1,4 +1,4 @@
-//! SDL and Vulkan video-repair/1 host. The plugin draws into SDL's current framebuffer
+//! SDL and Vulkan video-repair/2 host. The plugin draws into SDL's current framebuffer
 //! or supplies a motion phase for the Vulkan presenter.
 //! Only this presenter waits and swaps. Targets are monotonic, never scanout data.
 use super::*;
@@ -36,7 +36,7 @@ struct Request {
 }
 
 // Size-checked M7WaylandRepairFrameV1 extension. The base remains usable
-// by an older video-repair/1 provider.
+// by an older video-repair/2 provider.
 #[repr(C)]
 struct WaylandRequest {
     base: Request,
@@ -97,7 +97,9 @@ impl Smoothing {
         profile: Profile,
         tolerance: u32,
     ) -> Result<Self> {
-        if !matches!(canvas.info().name, "opengl" | "opengles2") || profile.ten() || profile.full()
+        if !matches!(canvas.renderer_name.as_str(), "opengl" | "opengles2")
+            || profile.ten()
+            || profile.full()
         {
             return Err(
                 "SDL Frame Smoothing requires OpenGL or OpenGL ES and 8-bit 4:2:0 video".into(),
@@ -170,11 +172,7 @@ impl Smoothing {
         }
         // Recheck after display moves and refresh changes. An unknown display
         // period leaves the clock unarmed.
-        let hz = window
-            .display_index()
-            .ok()
-            .and_then(|i| window.subsystem().current_display_mode(i).ok())
-            .map_or(0, |m| m.refresh_rate);
+        let hz = display_hz(window);
         let refresh = if (20..=1000).contains(&hz) {
             (1_000_000 + hz as u32 / 2) / hz as u32
         } else {

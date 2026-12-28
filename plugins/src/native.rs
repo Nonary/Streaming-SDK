@@ -221,6 +221,117 @@ pub struct Extensions {
     pub battery: Option<BatteryFn>,
 }
 
+pub(crate) fn built_for_sdl2(id: &str) -> String {
+    format!("plugin {id}: built for SDL 2, this player needs SDL 3")
+}
+
+/// Two SDLs in one process fight over the same windows and symbols. A plugin's
+/// contract does not show what it links, so look before and after loading it.
+/// An SDL 2 that was there before, from the application or from a refused
+/// plugin, which dyld never unloads, does not count against the next plugin.
+pub(crate) struct Sdl2Check(bool);
+impl Sdl2Check {
+    pub fn before_loading() -> Self {
+        Self(sdl2_loaded())
+    }
+    pub fn brought_in(self) -> bool {
+        !self.0 && sdl2_loaded()
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn is_sdl2(library: &CStr) -> bool {
+    Path::new(&*library.to_string_lossy())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == "SDL2" || name.starts_with("libSDL2-") || name == "libSDL2.dylib"
+        })
+}
+
+#[cfg(target_vendor = "apple")]
+#[repr(C)]
+struct MachHeader {
+    magic: u32,
+    cpu: [i32; 2],
+    kind: u32,
+    commands: u32,
+    size: u32,
+    flags: u32,
+    reserved: u32,
+}
+#[cfg(target_vendor = "apple")]
+unsafe extern "C" {
+    fn _dyld_image_count() -> u32;
+    fn _dyld_get_image_name(index: u32) -> *const c_char;
+    fn _dyld_get_image_header(index: u32) -> *const MachHeader;
+}
+
+/// Whether a loaded plugin names SDL 2 itself. Only dyld makes this cheap to
+/// tell. Elsewhere a refused plugin's SDL 2 is unloaded again with it.
+pub(crate) fn links_sdl2(path: &Path) -> bool {
+    #[cfg(target_vendor = "apple")]
+    if let Ok(path) = path.canonicalize() {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: the caller holds the plugin, so its image and the load
+        // commands after its header stay mapped. Names end within a command.
+        unsafe {
+            let Some(header) = (0.._dyld_image_count()).find_map(|i| {
+                let name = _dyld_get_image_name(i);
+                let header = _dyld_get_image_header(i);
+                (!name.is_null()
+                    && !header.is_null()
+                    && Path::new(std::ffi::OsStr::from_bytes(CStr::from_ptr(name).to_bytes()))
+                        .canonicalize()
+                        .is_ok_and(|image| image == path))
+                .then_some(header)
+            }) else {
+                return false;
+            };
+            let mut command = header.add(1).cast::<u32>();
+            for _ in 0..(*header).commands {
+                // LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB
+                if matches!(*command, 0xc | 0x8000_0018 | 0x8000_001f) {
+                    let name = command.byte_add(*command.add(2) as usize);
+                    if is_sdl2(CStr::from_ptr(name.cast())) {
+                        return true;
+                    }
+                }
+                command = command.byte_add(*command.add(1) as usize);
+            }
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = path;
+    false
+}
+
+fn sdl2_loaded() -> bool {
+    #[cfg(target_vendor = "apple")]
+    // A bare name does not find an image that was loaded from another folder.
+    // SAFETY: dyld returns NULL for an index that is gone, or a C string.
+    return unsafe {
+        (0.._dyld_image_count()).any(|i| {
+            let name = _dyld_get_image_name(i);
+            !name.is_null() && is_sdl2(CStr::from_ptr(name))
+        })
+    };
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    // SAFETY: RTLD_NOLOAD never loads. A hit takes a reference to give back.
+    return [c"libSDL2-2.0.so.0", c"libSDL2.so"]
+        .iter()
+        .any(|name| unsafe {
+            let library = libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+            !library.is_null() && libc::dlclose(library) == 0
+        });
+    #[cfg(windows)]
+    // SAFETY: a static name; no reference is taken.
+    return !unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(c"SDL2.dll".as_ptr().cast())
+    }
+    .is_null();
+}
+
 struct Library(NonNull<c_void>);
 impl Library {
     fn open(path: &Path) -> Result<Self> {
@@ -256,6 +367,16 @@ impl Library {
         }
     }
 
+    /// Refuses a plugin that needs SDL 2.
+    fn open_plugin(path: &Path, id: &str) -> Result<Self> {
+        let sdl2 = Sdl2Check::before_loading();
+        let library = Self::open(path)?;
+        if sdl2.brought_in() || links_sdl2(path) {
+            return Err(built_for_sdl2(id).into());
+        }
+        Ok(library)
+    }
+
     fn symbol(&self, name: &CStr) -> Context {
         // SAFETY: the handle is live and the name is NUL terminated.
         #[cfg(unix)]
@@ -272,8 +393,13 @@ impl Library {
         .map_or(ptr::null_mut(), |f| f as Context)
     }
 
-    fn load(path: &Path, slot: Slot, contract: &str) -> Result<(Self, Table, Extensions)> {
-        let lib = Self::open(path)?;
+    fn load(
+        path: &Path,
+        slot: Slot,
+        id: &str,
+        contract: &str,
+    ) -> Result<(Self, Table, Extensions)> {
+        let lib = Self::open_plugin(path, id)?;
         let get = lib.symbol(c"m7_get_media_v1");
         let by_contract = lib.symbol(c"m7_get_provider_v1");
         let support = lib.symbol(c"m7_support_v1");
@@ -467,8 +593,9 @@ impl Module {
                 unsafe { Library::validate(slot, get(), ptr::null_mut(), None, feedback)? };
             (None, api, extensions)
         } else {
-            let (lib, api, extensions) = Library::load(provider.path(), slot, &d.contract)
-                .map_err(|e| format!("cannot load {} ({}): {e}", d.id, d.contract))?;
+            let (lib, api, extensions) =
+                Library::load(provider.path(), slot, &d.id, &d.contract)
+                    .map_err(|e| format!("cannot load {} ({}): {e}", d.id, d.contract))?;
             (Some(lib), api, extensions)
         };
         // SAFETY: provider identity strings must be static NUL-terminated UTF-8.
@@ -818,7 +945,7 @@ impl Module {
         }
         let lends = matches!(
             self.contract.as_str(),
-            "video-repair/1" | "video-draw/1" | "video-source/1"
+            "video-repair/2" | "video-draw/2" | "video-source/2"
         );
         info.base.base.size = if !info.owner.is_null() {
             size_of::<OwnerOpen>()
@@ -926,3 +1053,66 @@ fn repair_off(repair: &Selection) -> bool {
 
 mod session;
 pub use session::{CheckedProvider, Session};
+
+#[cfg(all(test, unix, not(target_os = "android")))]
+#[test]
+fn only_a_plugin_that_needs_sdl2_is_refused() -> Result<()> {
+    use std::process::Command;
+    // SDL 2 would stay loaded for the other tests, so use a process of its own.
+    const CHILD: &str = "STREAMING_TEST_SDL2_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "native::only_a_plugin_that_needs_sdl2_is_refused",
+            ])
+            .env(CHILD, "1")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let apple = cfg!(target_vendor = "apple");
+    let build = |name: &str, links: Option<&Path>| -> Result<std::path::PathBuf> {
+        let path = tmp.path().join(name);
+        let mut cc = Command::new("cc");
+        cc.args(["-xc", "/dev/null", "-fPIC", "-o"]).arg(&path);
+        if apple {
+            cc.arg("-dynamiclib")
+                .arg(format!("-Wl,-install_name,{}", path.display()));
+        } else {
+            cc.args(["-shared", "-Wl,--no-as-needed"]).arg(format!(
+                "-Wl,-soname,{name},-rpath,{}",
+                tmp.path().display()
+            ));
+        }
+        if let Some(library) = links {
+            cc.args(["-x", "none"]).arg(library);
+        }
+        assert!(cc.status()?.success());
+        Ok(path)
+    };
+    let sdl2 = build(
+        if apple {
+            "libSDL2-2.0.0.dylib"
+        } else {
+            "libSDL2-2.0.so.0"
+        },
+        None,
+    )?;
+    let old = build("old.plugin", Some(&sdl2))?;
+    let refused = |path: &Path| {
+        Library::open_plugin(path, "old").is_err_and(|e| e.to_string() == built_for_sdl2("old"))
+    };
+    assert!(refused(&old));
+    // dyld keeps the refused plugin's SDL 2.
+    Library::open_plugin(&build("next.plugin", None)?, "next")?;
+    // The application's own.
+    let _host = Library::open(&sdl2)?;
+    assert!(sdl2_loaded());
+    Library::open_plugin(&build("unrelated.plugin", None)?, "unrelated")?;
+    if apple {
+        assert!(refused(&old));
+    }
+    Ok(())
+}

@@ -14,8 +14,9 @@ work=$(cd "$work" && pwd -P)
 package="$work/package"
 mkdir -m 700 "$work/data" "$work/empty" "$package"
 unset STREAMING_MODULES
-flags="-std=c11 -Wall -Wextra -Werror -Iclient/include $(pkg-config --cflags sdl2)"
-libs=$(pkg-config --libs sdl2)
+pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
+flags="-std=c11 -Wall -Wextra -Werror -Iclient/include $(pkg-config --cflags sdl3)"
+libs=$(pkg-config --libs sdl3)
 driver=opengl
 if [ "$(uname -s)" = Darwin ]; then
     libs="$libs -framework OpenGL"
@@ -43,7 +44,7 @@ done
 test=modules/client/tests/plugin_draw.c
 "${CC:-cc}" $flags -fPIC "$shared" -DFAIL_EFFECT "$test" -o "$package/core.video-draw.fail.$ext"
 cat > "$package/video-draw.fail.json" <<'JSON'
-{"id":"core.video-draw.fail","contract":"video-draw/1","name":"Fail once","version":"1.0.0",
+{"id":"core.video-draw.fail","contract":"video-draw/2","name":"Fail once","version":"1.0.0",
  "claims":{"picture.effect":"stackable"},
  "dependencies":{"https://github.com/Nonary/Streaming-SDK/blob/main/client/examples/draw/video-draw.warm.json":"^1"}}
 JSON

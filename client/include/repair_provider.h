@@ -8,7 +8,7 @@ enum { M7_REPAIR_VULKAN_FSR = 8, M7_REPAIR_DEADLINE_SWAP = 16 };
 // A repair provider advertising DEADLINE_SWAP delegates scheduled Vulkan VRR
 // to the host's whole-frame policy. Other modes still call repair normally.
 
-// video-repair/1, on the presenter thread. The host calls once for each
+// video-repair/2, on the presenter thread. The host calls once for each
 // drawn real picture before its HUD. A provider can replace the pixels of
 // this slot only. It has no swap chain and must never call Present.
 typedef struct {

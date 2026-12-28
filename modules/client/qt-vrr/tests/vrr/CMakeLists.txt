@@ -3,7 +3,7 @@ project(m7_vrr_tests LANGUAGES CXX)
 
 # Headless validation only. The plugin does not link Qt or the simulators.
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(PACER_DEPS REQUIRED IMPORTED_TARGET libavutil sdl2)
+pkg_check_modules(PACER_DEPS REQUIRED IMPORTED_TARGET libavutil sdl3>=3.4.0)
 find_package(Qt6 REQUIRED COMPONENTS Core Test)
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 find_package(Threads REQUIRED)

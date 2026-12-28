@@ -25,7 +25,7 @@ static int32_t layer(void *p, const M7DrawFrameV1 *frame, M7LayerV1 *out) {
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
   static const M7DrawMediaV1 api = {
     .base = {.version = M7_MEDIA_ABI, .size = sizeof(api), .id = "core.video-draw.panel",
-             .contract = "video-draw/1", .open = start, .close = finish},
+             .contract = "video-draw/2", .open = start, .close = finish},
     .layer = layer,
   };
   return &api.base;

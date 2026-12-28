@@ -1,6 +1,6 @@
 #pragma once
 #include "draw_inputs.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 // On the thread owning SDL's OpenGL renderer. The stage and its plugins must
 // be released before SDL destroys that context. No swap or readback here.

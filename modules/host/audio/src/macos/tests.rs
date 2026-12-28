@@ -19,7 +19,7 @@ fn receiver(frames: u32) -> MacDesktopAudio {
         session: Some(session),
         cancellation: Cancellation::default(),
         samples: frames as usize * CHANNELS,
-        encoder: Encoder::new().unwrap(),
+        encoder: Encoder::new(None).unwrap(),
         expected: 0,
         logger: dropped_diagnostics(),
     }

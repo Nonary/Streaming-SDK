@@ -28,7 +28,7 @@ libc = "0.2.191"
 mdns-sd = { version = "0.21.7", default-features = false }
 openssl = "0.10.82"
 roxmltree = "0.21.2"
-sdl2 = { version = "0.39.0", features = ["use-pkgconfig"] }
+sdl3 = { version = "=0.24.0", features = ["use-pkg-config"] }
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -56,6 +56,13 @@ vibeshine-sdk-sandbox = { path = "../host/sandbox" }
 
 [profile.release.package.tsuki-core-worker]
 strip = "symbols"
+
+# Opens windows on the main thread and exits 77 when skipped, so it only runs
+# when named: cargo test --release --test sdl_zerocopy -- all
+[[test]]
+name = "sdl_zerocopy"
+harness = false
+test = false
 
 [workspace]
 members = ["streaming", "native/core-builtin", "multiseat", "launch-sdk"]

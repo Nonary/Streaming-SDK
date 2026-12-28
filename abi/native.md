@@ -88,9 +88,9 @@ Pass a reader name or null to `pacing.clock` to attach or detach a reader for an
 
 Use video width, height, format and fps as above with the following extra fields for `media.open`. Window, owner and device resources have length zero. Keep the window, device and current graphics context valid through provider close. An optional `owner` names a `video.owner` object reserved for a linked implementation. Package providers receive the ordinary request.
 
-* For `video-render/1`, `window` names a `video.window` SDL_Window. Send `media.submit` as JSON with id and optional overlay and decoder_output_us, LF, then one exact planar frame. The result indicates whether it was accepted.
-* For `video-draw/1` or `video-source/1`, `detail` selects d3d11 (1), opengl (2), vulkan (3), gles (4) or gl21 (5). The `device` kind is `draw.<backend>.device`. Use the D3D11 device, current GL context or Vulkan device structure specified by [draw_provider.h](../client/include/draw_provider.h) and [draw_vulkan.h](../client/include/draw_vulkan.h).
-* For `video-repair/1`, `detail` is interval tolerance in microseconds. Supply a `repair.d3d11.device` on Windows or `repair.sdl.device` elsewhere. For Vulkan set flags bit 8 and omit the device. Pass `media.repair` a frame name of kind `repair.<backend>.frame` (d3d11, sdl or vulkan). Provide a complete M7RepairFrameV1 with negotiated extensions and writable schedule storage per [repair_provider.h](../client/include/repair_provider.h). Read reconstructed and rtp from the reply and proposals from the schedule.
+* For `video-render/2`, `window` names a `video.window` SDL_Window. Send `media.submit` as JSON with id and optional overlay and decoder_output_us, LF, then one exact planar frame. The result indicates whether it was accepted.
+* For `video-draw/2` or `video-source/2`, `detail` selects d3d11 (1), opengl (2), vulkan (3), gles (4) or gl21 (5). The `device` kind is `draw.<backend>.device`. Use the D3D11 device, current GL context or Vulkan device structure specified by [draw_provider.h](../client/include/draw_provider.h) and [draw_vulkan.h](../client/include/draw_vulkan.h).
+* For `video-repair/2`, `detail` is interval tolerance in microseconds. Supply a `repair.d3d11.device` on Windows or `repair.sdl.device` elsewhere. For Vulkan set flags bit 8 and omit the device. Pass `media.repair` a frame name of kind `repair.<backend>.frame` (d3d11, sdl or vulkan). Provide a complete M7RepairFrameV1 with negotiated extensions and writable schedule storage per [repair_provider.h](../client/include/repair_provider.h). Read reconstructed and rtp from the reply and proposals from the schedule.
 
 `media.viewport` takes `[index,[sx,sy,sw,sh,dx,dy,dw,dh]]` and returns the eight normalized coordinates. Use `media.redraw` with `[index,now_us]` for idle updates. Call `media.effect` or `media.layer` with `[index,frame_name,flags,[x,y,width,height]]`. Only layers use flags and area. A `draw.<backend>.frame` resource points to an M7DrawFrameV1 with live images and context. Supply the allocated byte size of each frame, including any declared tail. The presenter owns GPU completion, ordering and presentation.
 
@@ -117,12 +117,12 @@ The methods below return the peer's bytes. All views expire on callback return. 
 
 ## Complete compositor
 
-Build with the `compositor` feature to run the same [C draw stage](../modules/client/plugin_draw.c) used by application presenters. Windows uses D3D11 and D3DCompiler. Other platforms require SDL2 and OpenGL development files. Linux defaults to desktop GL. Set `STREAMING_DRAW_GL=gl21` or `STREAMING_DRAW_GL=gles` at build time for another plugin profile. Match the profile across the stage, renderer and providers.
+Build with the `compositor` feature to run the same [C draw stage](../modules/client/plugin_draw.c) used by application presenters. Windows uses D3D11 and D3DCompiler. Other platforms require SDL 3 and OpenGL development files. Linux defaults to desktop GL. Set `STREAMING_DRAW_GL=gl21` or `STREAMING_DRAW_GL=gles` at build time for another plugin profile. Match the profile across the stage, renderer and providers.
 
 For example, open the compositor on the render thread with `draw.open` and this object.
 
 ```json
-{"video":{"contract":"video-draw/1","width":1280,"height":720,"format":1,"fps":60},"renderer":"display"}
+{"video":{"contract":"video-draw/2","width":1280,"height":720,"format":1,"fps":60},"renderer":"display"}
 ```
 
 Use a length-zero `draw.sdl.renderer` SDL_Renderer or `draw.d3d11.device` ID3D11Device as display. Keep the renderer and GL context current through `draw.close`. An empty provider selection allows omitting the renderer. The optional `owner` field in `video` names a registered stream owner of kind `video.owner`. Both video-draw and video-source need host authorization. The stage owns their sessions and handles source uploads, effects, layers, viewport selection and provider retirement.

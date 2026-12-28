@@ -54,7 +54,7 @@ static int32_t layer(void *context, const M7DrawFrameV1 *frame, M7LayerV1 *out) 
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
     static const M7DrawMediaV1 table = {
         .base = {.version = M7_MEDIA_ABI, .size = sizeof(table), .id = "core.video-draw.inset",
-                 .contract = "video-draw/1", .open = start, .close = free},
+                 .contract = "video-draw/2", .open = start, .close = free},
         .layer = layer,
     };
     return &table.base;

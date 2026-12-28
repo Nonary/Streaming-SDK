@@ -79,9 +79,11 @@ def test(package, backend, runtime):
 
     def bind(slot):
         name = f"core.{slot}.test"
-        compile_module(name, NATIVE / "tests/media_provider.c", f'-DSLOT="{slot}"')
+        version = "2" if slot == "video-render" else "1"
+        compile_module(name, NATIVE / "tests/media_provider.c", f'-DSLOT="{slot}"',
+                       f'-DVERSION="{version}"')
         (directory / (slot + ".json")).write_text(json.dumps({
-            "id": name, "contract": slot + "/1", "name": slot,
+            "id": name, "contract": f"{slot}/{version}", "name": slot,
             "settings": [{"key": "test", "kind": "choice", "label": "Test",
                           "choices": ["✓", "other"], "default": "✓"}],
         }), encoding="utf-8")
@@ -171,6 +173,26 @@ def test(package, backend, runtime):
     assert video() == [baseline, lighter]
     print("Two filters that do not know each other: the user picks one, and nothing changes before that.")
 
+    # A plugin for SDL 2 is refused by its contract, or else by what it loads.
+    if not WINDOWS:
+        def refused(owner):
+            problem = f"plugin {owner}: built for SDL 2, this player needs SDL 3"
+            assert problem in run("plugins", "check-media", ok=False)
+
+        old = directory / "video-render.json"
+        old.write_text(json.dumps(dict(id="core.video-render.old", name="Old", contract="video-render/1")))
+        refused("core.video-render.old")
+        old.unlink()
+        sdl2 = package / ("libSDL2-2.0.0.dylib" if MACOS else "libSDL2-2.0.so.0")
+        subprocess.run([os.environ.get("CC", "cc"), "-xc", os.devnull, "-fPIC", "-o", sdl2,
+                        *(["-dynamiclib", f"-Wl,-install_name,{sdl2}"] if MACOS else
+                          ["-shared", f"-Wl,-soname,{sdl2.name}"])], check=True)
+        link = [sdl2] if MACOS else ["-Wl,--no-as-needed", sdl2, f"-Wl,-rpath,{package}"]
+        compile_module(LEVELS, EXAMPLES / "levels.c", *link)
+        refused(LEVELS)
+        compile_module(LEVELS, EXAMPLES / "levels.c")
+        assert LEVELS in run("plugins", "check-media")
+
     if WINDOWS:
         assert events() == ["video-render opened 0 0", "video-render closed 60 1"]
     else:
@@ -191,7 +213,7 @@ def test(package, backend, runtime):
     assert "checked 6 package media providers" in run("plugins", "check-media")
     repair = "core.video-repair.fsr3"
     compile_module(repair, NATIVE / "tests/media_provider.c",
-                   '-DSLOT="video-repair"', '-DREPAIR_FIXTURE')
+                   '-DSLOT="video-repair"', '-DVERSION="2"', '-DREPAIR_FIXTURE')
     shutil.copy2(ROOT / "modules/client/core-repair/video-repair.json", directory)
     assert "checked 7 package media providers" in run("plugins", "check-media")
     page = next(p for p in manage("state")["settings"]["pages"] if p["id"] == repair)

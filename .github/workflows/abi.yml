@@ -20,10 +20,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap libseccomp2 libvulkan-dev libavcodec-dev libavformat-dev \
-            libswscale-dev libavutil-dev libssl-dev libsdl2-dev libgl-dev libopus-dev libfreetype-dev \
+            libswscale-dev libavutil-dev libssl-dev libgl-dev libopus-dev libfreetype-dev \
             libasound2-dev libwayland-dev libva-dev libegl-dev libgbm-dev libdrm-dev ffmpeg openssl \
             libgles-dev libgl1-mesa-dri mesa-vulkan-drivers qt6-base-dev glslang-tools glslc \
             libgnustep-base-dev clang libclang-dev
+      - uses: ./.github/actions/sdl3
       - name: Check the C API and generated bindings
         run: |
           python3 -B tools/catalog.py --strict --check

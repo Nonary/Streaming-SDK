@@ -1,7 +1,7 @@
 // The local SDK lends a size-sealed, private XR24 image. No device
 // descriptors or screen capture permissions enter the viewer.
 #define _GNU_SOURCE
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <fcntl.h>
 #include <libswscale/swscale.h>
 #include <sys/mman.h>
@@ -36,23 +36,20 @@ int ml_local_read(int fd, int w, int h, int pitch, uint8_t *dst, size_t size) {
 // Read the composed render target after plugin/HUD draw calls and before swap.
 int ml_local_finish(int fd, int w, int h, int pitch, SDL_Renderer *renderer) {
     int rw, rh;
-    if (SDL_GetRendererOutputSize(renderer, &rw, &rh) || rw <= 0 || rh <= 0 ||
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &rw, &rh) || rw <= 0 || rh <= 0 ||
         rw > 8192 || rh > 8192) return -1;
     size_t length = (size_t)pitch*h;
     void *pixels = mmap(NULL, length, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
     if (pixels == MAP_FAILED) return -1;
     int rc = -1;
-    if (rw == w && rh == h) {
-        rc = SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_XRGB8888, pixels, pitch);
-    } else {
-        SDL_Surface *target = SDL_CreateRGBSurfaceWithFormatFrom(pixels,w,h,32,pitch,SDL_PIXELFORMAT_XRGB8888);
-        SDL_Surface *source = SDL_CreateRGBSurfaceWithFormat(0,rw,rh,32,SDL_PIXELFORMAT_XRGB8888);
-        if (source && target && !SDL_RenderReadPixels(renderer,NULL,source->format->format,
-                                                     source->pixels,source->pitch))
-            rc = SDL_BlitScaled(source,NULL,target,NULL);
-        SDL_FreeSurface(source);
-        SDL_FreeSurface(target);
-    }
+    SDL_Surface *target = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_XRGB8888, pixels, pitch);
+    SDL_Surface *source = SDL_RenderReadPixels(renderer, NULL);
+    // The renderer picks the format, which can carry an alpha channel.
+    if (source && target && SDL_SetSurfaceBlendMode(source, SDL_BLENDMODE_NONE) &&
+        SDL_BlitSurfaceScaled(source, NULL, target, NULL, SDL_SCALEMODE_NEAREST))
+        rc = 0;
+    SDL_DestroySurface(source);
+    SDL_DestroySurface(target);
     munmap(pixels,length);
     return rc;
 }

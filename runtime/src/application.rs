@@ -208,7 +208,7 @@ impl<'a> Application<&'a str> {
         // thread, before SDK calls into SDL. Native Android entry points may
         // bypass SDL_main. SDLActivity can already have marked it ready.
         unsafe {
-            sdl2::sys::SDL_SetMainReady();
+            sdl3::sys::main::SDL_SetMainReady();
         }
         Ok(Client(std::marker::PhantomData))
     }

@@ -1,9 +1,8 @@
 //! Stereo Opus worker and bounded handoff from the native audio callbacks.
 use crate::{control::Result, local_audio::Decoder};
-use sdl2::sys as sdl;
 use std::{
     env,
-    ffi::{CStr, c_int},
+    ffi::c_int,
     fs,
     io::{Read, Write},
     mem::size_of_val,
@@ -30,8 +29,8 @@ const RATE: c_int = 48_000;
 const CHANNELS: c_int = 2;
 const MAX_PACKET: usize = 1275;
 const PACKETS: usize = 8;
-const MAX_SINK_BYTES: u32 = 48_000 * 2 * 2 * 60 / 1000;
-const PREFILL_BYTES: u32 = 48_000 * 2 * 2 * 20 / 1000;
+const MAX_SINK_BYTES: u64 = 48_000 * 2 * 2 * 60 / 1000;
+const PREFILL_BYTES: u64 = 48_000 * 2 * 2 * 20 / 1000;
 const POLL: Duration = Duration::from_millis(20);
 const IPC_TIMEOUT: Duration = Duration::from_millis(500);
 const SINK_START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -204,15 +203,6 @@ pub struct Totals {
     invalid: u64,
 }
 
-struct AudioSubsystem;
-
-impl Drop for AudioSubsystem {
-    fn drop(&mut self) {
-        // SAFETY: corresponding initialization succeeded on this audio thread.
-        unsafe { sdl::SDL_QuitSubSystem(sdl::SDL_INIT_AUDIO) };
-    }
-}
-
 struct PulseSocket {
     path: PathBuf,
     identity: (u64, u64),
@@ -259,101 +249,58 @@ impl PulseSocket {
 }
 
 struct Device {
-    id: u32,
+    stream: crate::sdl_audio::Stream,
     running: bool,
     pulse: Option<PulseSocket>,
-    _subsystem: AudioSubsystem,
 }
 
 impl Device {
     fn open() -> Result<Self> {
-        // SAFETY: one audio worker per process initializes and owns this SDL
-        // subsystem; in a stream it is joined before the main SDL owner exits.
-        if unsafe { sdl::SDL_InitSubSystem(sdl::SDL_INIT_AUDIO) } != 0 {
-            return Err(sdl2::get_error().into());
-        }
-        let subsystem = AudioSubsystem;
         let name = std::ffi::CString::new(crate::application().name)?;
         let stream = std::ffi::CString::new(format!("{} Stereo", crate::application().name))?;
-        // SAFETY: live C strings and queue-mode audio specification;
-        // SDL copies the desired spec and defaults to the normal local device.
-        let id = unsafe {
-            sdl::SDL_SetHint(c"SDL_AUDIO_DEVICE_APP_NAME".as_ptr(), name.as_ptr());
-            sdl::SDL_SetHint(c"SDL_AUDIO_DEVICE_STREAM_NAME".as_ptr(), stream.as_ptr());
-            let spec = sdl::SDL_AudioSpec {
-                freq: RATE,
-                format: sdl::AUDIO_S16SYS as u16,
-                channels: CHANNELS as u8,
-                silence: 0,
-                samples: 512,
-                padding: 0,
-                size: 0,
-                callback: None,
-                userdata: ptr::null_mut(),
-            };
-            sdl::SDL_OpenAudioDevice(ptr::null(), 0, &spec, ptr::null_mut(), 0)
-        };
-        if id == 0 {
-            return Err(sdl2::get_error().into());
+        // SAFETY: SDL copies both live C strings.
+        unsafe {
+            use sdl3::sys::hints::*;
+            SDL_SetHint(SDL_HINT_APP_NAME, name.as_ptr());
+            SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_NAME, stream.as_ptr());
         }
-        // SAFETY: SDL owns the static driver string for the lifetime of the subsystem.
-        let driver = unsafe { CStr::from_ptr(sdl::SDL_GetCurrentAudioDriver()) }.to_string_lossy();
+        let stream = crate::sdl_audio::Stream::open(CHANNELS, RATE)?;
+        let driver = stream.driver();
         println!("[audio] SDL default sink opened ({driver}, 48000 Hz stereo S16)");
         Ok(Self {
-            id,
+            stream,
             running: false,
             pulse: PulseSocket::open(&driver),
-            _subsystem: subsystem,
         })
     }
 }
 
 impl crate::local_audio::Output for Device {
     fn clear(&mut self) {
-        // SAFETY: the audio worker owns the open SDL device.
-        unsafe { sdl::SDL_ClearQueuedAudio(self.id) };
+        self.stream.clear();
     }
 
     fn check(&mut self) -> Result<()> {
         if let Some(pulse) = self.pulse.as_mut() {
             pulse.check()?;
         }
-        // SAFETY: device is open and owned by this worker.
-        if unsafe { sdl::SDL_GetAudioDeviceStatus(self.id) }
-            == sdl::SDL_AudioStatus::SDL_AUDIO_STOPPED
-        {
+        if !self.stream.bound() {
             return Err("SDL audio device stopped".into());
         }
         Ok(())
     }
 
     fn submit(&mut self, samples: &[i16]) -> Result<bool> {
-        let len = size_of_val(samples) as u32;
-        // SAFETY: SDL copies the bounded PCM from the slice before returning.
-        unsafe {
-            let queued = sdl::SDL_GetQueuedAudioSize(self.id);
-            if queued.saturating_add(len) > MAX_SINK_BYTES {
-                return Ok(false);
-            }
-            if sdl::SDL_QueueAudio(self.id, samples.as_ptr().cast(), len) != 0 {
-                return Err(sdl2::get_error().into());
-            }
-            if !self.running && queued + len >= PREFILL_BYTES {
-                sdl::SDL_PauseAudioDevice(self.id, 0);
-                self.running = true;
-            }
+        let total = self.stream.queued()? + size_of_val(samples) as u64;
+        if total > MAX_SINK_BYTES {
+            return Ok(false);
+        }
+        self.stream.put(samples)?;
+        if !self.running && total >= PREFILL_BYTES {
+            self.stream.resume()?;
+            self.running = true;
         }
         Ok(true)
-    }
-}
-
-impl Drop for Device {
-    fn drop(&mut self) {
-        // SAFETY: the audio worker is the unique owner of this device.
-        unsafe {
-            sdl::SDL_ClearQueuedAudio(self.id);
-            sdl::SDL_CloseAudioDevice(self.id);
-        }
     }
 }
 

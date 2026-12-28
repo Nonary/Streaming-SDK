@@ -2,6 +2,7 @@
 #include "../draw_gl_api.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../draw_gl.h"
 
 extern const M7MediaV1 *zoom(void), *warm(void), *split(void), *pattern(void), *vignette(void);
@@ -59,7 +60,7 @@ static int history(void *ctx, const M7DrawFrameV1 *frame) {
 }
 
 int main(void) {
-    if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
+    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
 #if M7_GL_ES
     // Exercise an RGB default framebuffer with the stage's RGBA textures.
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
@@ -67,12 +68,12 @@ int main(void) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 #endif
-    SDL_Window *window = SDL_CreateWindow("draw", 0, 0, W, H, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window *window = SDL_CreateWindow("draw", W, H, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     if (!window) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
-    SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+    SDL_Renderer *renderer = SDL_CreateRenderer(window, NULL);
     if (!renderer) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
     SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    assert(!SDL_RenderClear(renderer));
+    assert(SDL_RenderClear(renderer));
     void *stage = m7_gl_open(renderer);
     assert(stage);
     fprintf(stderr, "OpenGL %s, %s\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
@@ -100,9 +101,9 @@ int main(void) {
     pixel(10, 10, 255,255,128);
     pixel(100, 10, 0,192,0);
     pixel(100, 50, 0,0,192);
-    assert(!SDL_RenderClear(renderer));
+    assert(SDL_RenderClear(renderer));
     SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255);
-    assert(!SDL_RenderFillRect(renderer, &(SDL_Rect){0,0,W/4,H}));
+    assert(SDL_RenderFillRect(renderer, &(SDL_FRect){0,0,W/4,H}));
     z->viewport(za, &in.view);
     b->viewport(ba, &in.view);
     in.moves = 1;
@@ -114,7 +115,7 @@ int main(void) {
     pixel(100, 10, 0,192,0);
 
     sources[0].read = bgra;
-    assert(!SDL_RenderClear(renderer));
+    assert(SDL_RenderClear(renderer));
     assert(m7_gl_draw(stage, &in, &meta, 3, 3000, 0));
     assert(sources[0].result == 1 && layers[0].result == 1);
     pixel(100, 8, 32,0,128);
@@ -122,21 +123,21 @@ int main(void) {
 
     // The wrapper can supply its own target to the warm effect.
     M7SupportedV1 support = {sizeof(support), a->base.id, a->base.contract, "1.0.0", a, aa};
-    assert(!m7_support_v1("video-draw/1", &support, 1));
+    assert(!m7_support_v1("video-draw/2", &support, 1));
     const M7DrawMediaV1 *v = (const M7DrawMediaV1 *)vignette();
     void *va = v->base.open(&info.base);
     assert(va);
     in = (DrawInputs){.effect = {.context = va, .id = v->base.id, .run = v->effect}, .view = all};
     SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    assert(!SDL_RenderClear(renderer));
+    assert(SDL_RenderClear(renderer));
     assert(m7_gl_draw(stage, &in, &meta, 3, 3000, 0));
     pixel(64, 32, 255,255,128);
     pixel(0, 0, 57,57,28);
     v->base.close(va);
 
     // Two libraries each implement both desktop input and drawing.
-    const M7DrawMediaV1 *cursor = (const M7DrawMediaV1 *)get_cursor("video-draw/1");
-    const M7DrawMediaV1 *menu = (const M7DrawMediaV1 *)get_menu("video-draw/1");
+    const M7DrawMediaV1 *cursor = (const M7DrawMediaV1 *)get_cursor("video-draw/2");
+    const M7DrawMediaV1 *menu = (const M7DrawMediaV1 *)get_menu("video-draw/2");
     const M7MediaV1 *watch = get_cursor("desktop-input/1"), *keys = get_menu("desktop-input/1");
     void *wc = watch->open(&info.base), *kc = keys->open(&info.base);
     LayerInput widgets[] = {
@@ -149,7 +150,7 @@ int main(void) {
     assert(watch->desktop(wc, &(M7DesktopEventV1){.kind = M7_MOUSE_MOVE, .x = 50, .y = 16,
         .width = W, .height = H, .flags = M7_ABSOLUTE_POINTER}, NULL, 0) == M7_DESKTOP_DEFAULT);
     assert(menu->redraw(widgets[1].context, 0) && cursor->redraw(widgets[0].context, 0));
-    assert(!SDL_RenderClear(renderer));
+    assert(SDL_RenderClear(renderer));
     assert(m7_gl_draw(stage, &in, &meta, 4, 4000, 0));
     assert(widgets[0].order == 1 && widgets[1].shown == (M7_LAYER_POINTER | M7_LAYER_FOCUS));
     pixel(52, 28, 255,255,255);
@@ -169,7 +170,7 @@ int main(void) {
     };
     in = (DrawInputs){.layer = panels, .layers = 2, .view = all};
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    assert(!SDL_RenderClear(renderer) && !SDL_RenderFlush(renderer));
+    assert(SDL_RenderClear(renderer) && SDL_FlushRenderer(renderer));
     glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
     glActiveTexture(GL_TEXTURE1);
     assert(m7_gl_draw(stage, &in, &meta, 3, 3000, 0));
@@ -184,7 +185,7 @@ int main(void) {
     assert(panels[0].area[0] == 0 && panels[0].area[2] == .5f);
     pixel(10, 8, 64,128,0);
     pixel(10, 45, 0,0,0);
-    assert(!SDL_RenderClear(renderer));
+    assert(SDL_RenderClear(renderer));
     panels[1].raise = 1;
     assert(m7_gl_draw(stage, &in, &meta, 4, 4000, 0));
     assert(panels[1].order == 1);
@@ -194,7 +195,7 @@ int main(void) {
     uint64_t last = 0;
     in = (DrawInputs){.effect = {.context = &last, .id = "history", .run = history,
         .flags = M7_DRAW_PREVIOUS}, .view = all};
-    assert(!SDL_RenderClear(renderer));
+    assert(SDL_RenderClear(renderer));
     assert(m7_gl_draw(stage, &in, &meta, 5, 5000, 0));
     last = 5;
     assert(m7_gl_draw(stage, &in, &(M7FrameMeta){0}, 6, 6000, 0));

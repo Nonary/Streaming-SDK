@@ -190,13 +190,11 @@ fn wayland_feedback_replaces_fixture_surface() -> Result<()> {
     let old_id = output.canvas.window().id();
     drop(output.canvas);
     println!("[test-wayland] creating replacement canvas with same decoder");
-    output.canvas = video
+    let window = video
         .window("Replacement fixture", 1280, 720)
         .resizable()
-        .build()?
-        .into_canvas()
-        .software()
         .build()?;
+    output.canvas = create_renderer(window, Some(c"software"))?;
     assert_ne!(output.canvas.window().id(), old_id);
     output.canvas.clear();
     output.canvas.present();

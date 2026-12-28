@@ -6,7 +6,7 @@ directory to reuse it. The last arguments go to CTest. To rerun only the
 provider test, use `scripts/test-vrr-buffer.sh -R '^scheduled_vrr$'`.
 
 The Linux gate needs CMake, a C++20 compiler, Python 3, pkg-config, libavutil,
-SDL2 and Qt 6 Core and Test. Qt is used by the offline fixtures. The packaged
+SDL 3 and Qt 6 Core and Test. Qt is used by the offline fixtures. The packaged
 provider keeps its existing C++17 build, dependencies and `video-pacing/1` ABI.
 The tests run on a virtual clock without a display, host or live stream.
 Assertions remain enabled in Release builds.

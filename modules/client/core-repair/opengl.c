@@ -3,7 +3,7 @@
 // the pass on the presenter's original GPU planes.
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,7 +90,7 @@ static void *open_repair(const M7OpenV1 *info) {
       threshold < 250 || threshold > 2000 || threshold % 250) return NULL;
   if (info->flags & M7_REPAIR_VULKAN_FSR) {
     if (s->device || !info->width || !info->height) return NULL;
-  } else if (!s->device || SDL_RenderFlush(s->device) || !SDL_GL_GetCurrentContext()) {
+  } else if (!s->device || !SDL_FlushRenderer(s->device) || !SDL_GL_GetCurrentContext()) {
     return NULL;
   }
   Repair *p = calloc(1, sizeof(*p));
@@ -195,7 +195,7 @@ static int32_t repair(void *context, const M7RepairFrameV1 *f, uint32_t *rtp) {
   int w = p->width, h = p->height;
   if (!f || f->size < sizeof(*f) || !f->frame || !f->schedule || !rtp) return -1;
   if (p->renderer) {
-    if (SDL_RenderFlush(p->renderer) || SDL_GetRendererOutputSize(p->renderer, &w, &h)) return -1;
+    if (!SDL_FlushRenderer(p->renderer) || !SDL_GetCurrentRenderOutputSize(p->renderer, &w, &h)) return -1;
     if (w<=0 || h<=0) { reset(p); return 0; }
     if ((w!=p->width || h!=p->height) && !allocate(p,w,h)) return -1;
   }
@@ -251,7 +251,7 @@ M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
 #endif
   static const M7RepairMediaV1 api = {
     .base = {.version=M7_MEDIA_ABI, .size=sizeof(api), .id="core.video-repair.fsr3",
-             .contract="video-repair/1", .capabilities=M7_REPAIR_VULKAN_FSR | M7_REPAIR_DEADLINE_SWAP,
+             .contract="video-repair/2", .capabilities=M7_REPAIR_VULKAN_FSR | M7_REPAIR_DEADLINE_SWAP,
              .open=REPAIR_OPEN, .close=close_repair, .reset=reset},
     .repair=repair
   };

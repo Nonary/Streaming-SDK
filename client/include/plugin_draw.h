@@ -1,7 +1,7 @@
 #pragma once
 // Optional adapter for application-owned renderers. Compile plugin_draw.c
 // from modules/client with the app. Link the plugin manager and either
-// D3D11 + D3DCompiler on Windows, or SDL2 + OpenGL with draw_gl.c elsewhere.
+// D3D11 + D3DCompiler on Windows, or SDL 3 + OpenGL with draw_gl.c elsewhere.
 // Match the GL profile across the adapter, stage and plugins. Defaults are
 // GL 2.1 on macOS, ES 3.0 on Android and GL 3.3 on Linux. Define M7_GLES
 // or M7_GL21 to select ES or GL 2.1 on Linux.

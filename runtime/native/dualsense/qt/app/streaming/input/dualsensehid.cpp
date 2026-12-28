@@ -83,13 +83,13 @@ public:
 #endif
 }
 
-std::unique_ptr<DualSenseHidOutput> openDualSenseBluetoothOutput(SDL_GameController* controller)
+std::unique_ptr<DualSenseHidOutput> openDualSenseBluetoothOutput(SDL_Gamepad* controller)
 {
-#if (defined(_WIN32) || defined(__linux__)) && SDL_VERSION_ATLEAST(2, 24, 0)
-    if (!controller || SDL_GameControllerGetVendor(controller) != 0x054c ||
-        (SDL_GameControllerGetProduct(controller) != 0x0ce6 &&
-         SDL_GameControllerGetProduct(controller) != 0x0df2)) return nullptr;
-    const char* path = SDL_GameControllerPath(controller);
+#if defined(_WIN32) || defined(__linux__)
+    if (!controller || SDL_GetGamepadVendor(controller) != 0x054c ||
+        (SDL_GetGamepadProduct(controller) != 0x0ce6 &&
+         SDL_GetGamepadProduct(controller) != 0x0df2)) return nullptr;
+    const char* path = SDL_GetGamepadPath(controller);
     if (!path) return nullptr;
 
 #ifdef _WIN32
@@ -108,7 +108,7 @@ std::unique_ptr<DualSenseHidOutput> openDualSenseBluetoothOutput(SDL_GameControl
     HIDD_ATTRIBUTES attributes {};
     attributes.Size = sizeof(attributes);
     if (!HidD_GetAttributes(output->device, &attributes) || attributes.VendorID != 0x054c ||
-        attributes.ProductID != SDL_GameControllerGetProduct(controller)) return nullptr;
+        attributes.ProductID != SDL_GetGamepadProduct(controller)) return nullptr;
     PHIDP_PREPARSED_DATA descriptor = nullptr;
     if (!HidD_GetPreparsedData(output->device, &descriptor)) return nullptr;
     HIDP_CAPS caps {};
@@ -129,7 +129,7 @@ std::unique_ptr<DualSenseHidOutput> openDualSenseBluetoothOutput(SDL_GameControl
     if (output->device < 0) return nullptr;
     hidraw_devinfo info {};
     if (ioctl(output->device, HIDIOCGRAWINFO, &info) < 0 || info.bustype != BUS_BLUETOOTH ||
-        info.vendor != 0x054c || info.product != SDL_GameControllerGetProduct(controller)) return nullptr;
+        info.vendor != 0x054c || info.product != SDL_GetGamepadProduct(controller)) return nullptr;
 #endif
     return output;
 #else

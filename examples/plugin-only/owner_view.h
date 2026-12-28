@@ -7,7 +7,7 @@ typedef struct {
 } View;
 
 static const char view_binding[] =
-    "{\"contract\":\"video-draw/1\",\"id\":\"core.video-draw.viewer\","
+    "{\"contract\":\"video-draw/2\",\"id\":\"core.video-draw.viewer\","
     "\"name\":\"Viewer crop\",\"version\":\"1.0.0\",\"claims\":[\"picture.view\"]}";
 
 static void *open_view(const M7OpenV1 *info) {
@@ -33,7 +33,7 @@ static void close_view(void *ctx) {
 static const M7MediaV1 *view_table(void) {
     static const M7DrawMediaV1 table = {
         .base = {.version = M7_MEDIA_ABI, .size = sizeof(table),
-                 .id = "core.video-draw.viewer", .contract = "video-draw/1",
+                 .id = "core.video-draw.viewer", .contract = "video-draw/2",
                  .open = open_view, .close = close_view},
         .viewport = viewport,
     };

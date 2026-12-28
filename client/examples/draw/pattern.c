@@ -1,4 +1,4 @@
-// A test image for video-source/1. A camera or a second stream looks the same:
+// A test image for video-source/2. A camera or a second stream looks the same:
 // hand over the newest pixels, and change the ID when they change.
 #include <stdlib.h>
 #include "draw_provider.h"
@@ -27,7 +27,7 @@ static int32_t read_image(void *context, uint64_t now, M7SourceImageV1 *out) {
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
   static const M7SourceMediaV1 table = {
     .base = {.version = M7_MEDIA_ABI, .size = sizeof(table), .id = "core.video-source.pattern",
-             .contract = "video-source/1", .open = start, .close = free},
+             .contract = "video-source/2", .open = start, .close = free},
     .read = read_image,
   };
   return &table.base;

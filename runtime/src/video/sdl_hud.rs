@@ -229,11 +229,7 @@ impl Hud {
     ) -> Option<TimingSnapshot> {
         let timing = self.timing?.as_ptr();
         let tracker = tracker.map_or(std::ptr::null_mut(), |f| f.0.as_ptr());
-        let hz = window
-            .display_index()
-            .ok()
-            .and_then(|index| window.subsystem().current_display_mode(index).ok())
-            .map_or(0, |mode| mode.refresh_rate.max(0) as u32);
+        let hz = display_hz(window).max(0) as u32;
         let mut snapshot = NativeSnapshot::default();
         // The renderer still owns the tracker and history. Neither pointer
         // escapes to the JSON writer or the presentation worker here.
@@ -359,7 +355,7 @@ impl Hud {
         });
         if bottom < 0 {
             self.failed = true;
-            eprintln!("[stats] overlay disabled: {}", sdl2::get_error());
+            eprintln!("[stats] overlay disabled: {}", sdl3::get_error());
             return 0;
         }
         bottom

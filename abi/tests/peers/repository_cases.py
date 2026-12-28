@@ -52,7 +52,7 @@ def run(Scenario):
                dict(layout=["video-filter", "core.video-filter", "so"],
                     extra=True, supports=True, sharing="exclusive"))
         s.call("slot.beside", "video-filter/1", None)
-        s.call("slot.select", "video-repair/1", None)
+        s.call("slot.select", "video-repair/2", None)
         s.call("slot.arrange", "video-filter/1", {"plugins": [], "chain": {}})
         s.call("slot.end", result=None)
         s.call("face.supported", result=True)

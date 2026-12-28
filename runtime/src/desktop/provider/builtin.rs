@@ -121,6 +121,10 @@ impl Capture {
                 (report.x, report.y) = (input.x, input.y);
             }
             5 => {
+                // SDL 3 also reports motion below one unit.
+                if (input.dx, input.dy) == (0, 0) {
+                    return true;
+                }
                 report.kind = 3;
                 (report.x, report.y) = (input.dx, input.dy);
             }
@@ -190,7 +194,7 @@ mod tests {
             ..Intent::default()
         })
         .unwrap();
-        assert_eq!(ordinary.keys[sdl2::keyboard::Scancode::A as usize], 65);
+        assert_eq!(ordinary.keys[sdl3::keyboard::Scancode::A as usize], 65);
         assert_eq!(customized.keys, ordinary.keys);
         assert_eq!((ordinary.buttons[0], customized.buttons[0]), (1, 3));
         assert_eq!((ordinary.scroll(-5), customized.scroll(-5)), (-5, 5));

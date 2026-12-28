@@ -22,8 +22,10 @@ pub fn build() {
         println!("cargo:rustc-link-lib=d3dcompiler");
     } else {
         draw.includes(
-            pkg_config::probe_library("sdl2")
-                .expect("SDL2 development files")
+            pkg_config::Config::new()
+                .atleast_version("3.4.0")
+                .probe("sdl3")
+                .expect("SDL 3 development files")
                 .include_paths,
         )
         .file("../modules/client/draw_gl.c");

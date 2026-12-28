@@ -109,7 +109,7 @@ after building the C library.
 ## Optional rendering
 
 Add `--draw gl`, `--draw gl21` or `--draw gles` on Linux, `--draw gl21` on
-macOS, or `--draw d3d11` on Windows. The SDL examples require SDL2 development
+macOS, or `--draw d3d11` on Windows. The SDL examples require SDL 3 development
 files, pkg-config and the chosen OpenGL or OpenGL ES backend. Linux uses the
 offscreen SDL driver with software rendering. Windows uses a D3D11 WARP device.
 

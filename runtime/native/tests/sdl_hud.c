@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
     size_t size;
     void *font = SDL_LoadFile("assets/ModeSeven.ttf", &size);
     assert(font);
-    SDL_Surface *screen = SDL_CreateRGBSurfaceWithFormat(0,1280,800,32,SDL_PIXELFORMAT_ARGB8888);
+    SDL_Surface *screen = SDL_CreateSurface(1280,800,SDL_PIXELFORMAT_ARGB8888);
     assert(screen);
     SDL_Renderer *renderer = SDL_CreateSoftwareRenderer(screen);
     assert(renderer);
@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
         }
         assert(ink>50);
     }
-    if (argc>1) assert(SDL_SaveBMP(screen,argv[1])==0);
+    if (argc>1) assert(SDL_SaveBMP(screen,argv[1]));
     // Same history, custom layout and scale, both renderer outputs.
     const uint8_t layout[6] = {125, 4, 1, 3, 2, 8};
     SdlHud *custom = ml_sdl_hud_create(renderer,font,(int)size,timing,layout);
@@ -214,7 +214,7 @@ int main(int argc, char **argv) {
     assert(strstr(hud->compact.policy,"Pixels changed 1.00%"));
     assert(!memcmp(last_row,&hud->pixels[15*STEP],sizeof last_row));
     assert(strstr(hud->compact.latency,"5 s, OS flip") && hud->area.w < WIDTH);
-    if (argc>3) assert(SDL_SaveBMP(screen,argv[3])==0);
+    if (argc>3) assert(SDL_SaveBMP(screen,argv[3]));
     displayHud.buffer_us = -1;
     displayHud.submit_median_us = 0;
     assert(ml_sdl_hud_draw(hud,renderer,2750000,2560,1440,116,"PyroWave",hud)==bottom);
@@ -278,7 +278,7 @@ int main(int argc, char **argv) {
     SDL_RenderClear(renderer);
     int local = ml_sdl_hud_draw(hud,renderer,3000000,2560,1440,116,"PyroWave",hud);
     assert(local > 4*STEP && local < 10*STEP && hud->area.w < WIDTH);
-    if (argc>2) assert(SDL_SaveBMP(screen,argv[2])==0);
+    if (argc>2) assert(SDL_SaveBMP(screen,argv[2]));
     // A hosted viewer replaces its loopback loss and latency. The HUD keeps its height.
     M7RemoteStats remote = {.window_ms=1000,.sent=120,.unusable=3,.repaired=2,.recoveries=1,.acknowledged=12,
                             .delivery_us=8100,.round_trip_us=3000};
@@ -321,7 +321,7 @@ int main(int argc, char **argv) {
     ml_sdl_hud_close(hud);
     ml_timing_close(timing);
     SDL_DestroyRenderer(renderer);
-    SDL_FreeSurface(screen);
+    SDL_DestroySurface(screen);
     SDL_free(font);
     return 0;
 }

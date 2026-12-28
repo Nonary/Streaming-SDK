@@ -58,8 +58,8 @@ fetch ffmpeg 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 \
     https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
 fetch opus 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1 \
     https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
-fetch SDL2 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165 \
-    https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
+fetch SDL3 f07b958a9ac5020fb7a44cadb957f658b2149c3c8abb4f63145fac9303249db7 \
+    https://www.libsdl.org/release/SDL3-3.4.12.tar.gz
 fetch freetype 93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5 \
     https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
 fetch dav1d ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e \
@@ -80,7 +80,7 @@ cmake_android() {
     cmake --install "$dir"
 }
 
-cmake_android SDL2 -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF
+cmake_android SDL3 -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_ANDROID_JAR=OFF
 cmake_android opus -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF
 cmake_android freetype -DBUILD_SHARED_LIBS=OFF -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_HARFBUZZ=ON \
     -DFT_DISABLE_PNG=ON -DFT_DISABLE_BROTLI=ON -DFT_DISABLE_ZLIB=ON
@@ -148,12 +148,13 @@ ninja -C "$builder/dav1d" -j"$jobs" install
 )
 
 # Check the whole dependency set in one target link without running Android code.
-modules=(libavcodec libavutil libswscale sdl2 openssl freetype2 opus)
+modules=(libavcodec libavutil libswscale sdl3 openssl freetype2 opus)
+pkg-config --print-errors --exists 'sdl3 >= 3.4.0'
 pkg-config --modversion "${modules[@]}"
 # shellcheck disable=SC2046
 "$cc" -shared -fPIC -Wl,-z,defs,-z,max-page-size=16384 -x c - \
     -Wl,-z,common-page-size=16384 $(pkg-config --cflags --libs "${modules[@]}") -ldl -lm -o "$builder/libprobe.so" <<'C'
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <libavcodec/avcodec.h>
@@ -162,12 +163,10 @@ pkg-config --modversion "${modules[@]}"
 #include <openssl/ssl.h>
 #include <opus.h>
 int streaming_probe(void) {
-    SDL_version sdl;
     FT_Library ft;
-    SDL_GetVersion(&sdl);
     if (FT_Init_FreeType(&ft)) return 1;
     FT_Done_FreeType(ft);
-    return !sdl.major || !opus_get_version_string() || !TLS_method() ||
+    return !SDL_GetVersion() || !opus_get_version_string() || !TLS_method() ||
            !OpenSSL_version_num() || !swscale_version() || !avutil_version() ||
            !avcodec_find_decoder(AV_CODEC_ID_H264) || !avcodec_find_decoder(AV_CODEC_ID_HEVC) ||
            !avcodec_find_decoder(AV_CODEC_ID_AV1);
@@ -175,7 +174,7 @@ int streaming_probe(void) {
 C
 
 mkdir -p "$work/jniLibs/arm64-v8a"
-cp "$prefix/lib/"{libSDL2,libavcodec,libavutil,libswscale}.so \
+cp "$prefix/lib/"{libSDL3,libavcodec,libavutil,libswscale}.so \
     "${tool%/bin}/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$work/jniLibs/arm64-v8a/"
 for file in "$work"/jniLibs/arm64-v8a/*.so; do
     "$tool/llvm-readelf" -d "$file" | grep -F "Library soname: [${file##*/}]"
@@ -192,7 +191,7 @@ done
     printf 'export ANDROID_API=%q\n' "$api"
     printf 'export STREAMING_ANDROID_PREFIX=%q\n' "$prefix"
     printf 'export STREAMING_ANDROID_JNILIBS=%q\n' "$work/jniLibs"
-    printf 'export STREAMING_SDL_JAVA=%q\n' "$src/SDL2/android-project/app/src/main/java"
+    printf 'export STREAMING_SDL_JAVA=%q\n' "$src/SDL3/android-project/app/src/main/java"
     cat <<'ENV'
 # Source from Bash in the shell used for Android builds.
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME" ANDROID_NDK="$ANDROID_NDK_HOME"

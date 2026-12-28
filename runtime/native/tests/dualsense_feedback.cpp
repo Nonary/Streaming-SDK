@@ -3,7 +3,7 @@
 #include <array>
 #include <cassert>
 
-extern "C" void ml_pad_feedback_select(SDL_GameController*, int, uint16_t*, uint64_t*);
+extern "C" void ml_pad_feedback_select(SDL_Gamepad*, int, uint16_t*, uint64_t*);
 extern "C" void ml_pad_feedback_reset();
 
 struct Outputs {
@@ -13,30 +13,30 @@ struct Outputs {
 };
 
 int main() {
-    assert(SDL_Init(SDL_INIT_GAMECONTROLLER) == 0);
+    assert(SDL_Init(SDL_INIT_GAMEPAD));
     Outputs out;
-    SDL_VirtualJoystickDesc desc{};
-    desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-    desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-    desc.naxes = SDL_CONTROLLER_AXIS_MAX;
-    desc.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     desc.userdata = &out;
     desc.Rumble = [](void* opaque, uint16_t l, uint16_t h) {
-        static_cast<Outputs*>(opaque)->motors = {l, h}; return 0;
+        static_cast<Outputs*>(opaque)->motors = {l, h}; return true;
     };
     desc.RumbleTriggers = [](void* opaque, uint16_t l, uint16_t r) {
-        static_cast<Outputs*>(opaque)->triggers = {l, r}; return 0;
+        static_cast<Outputs*>(opaque)->triggers = {l, r}; return true;
     };
     desc.SetLED = [](void* opaque, uint8_t r, uint8_t g, uint8_t b) {
-        static_cast<Outputs*>(opaque)->led = {r, g, b}; return 0;
+        static_cast<Outputs*>(opaque)->led = {r, g, b}; return true;
     };
     desc.SendEffect = [](void* opaque, const void* data, int size) {
         assert(size == sizeof(DualSenseOutputReport));
-        SDL_memcpy(&static_cast<Outputs*>(opaque)->report, data, size); return 0;
+        SDL_memcpy(&static_cast<Outputs*>(opaque)->report, data, size); return true;
     };
-    const int index = SDL_JoystickAttachVirtualEx(&desc);
-    assert(index >= 0);
-    auto* handle = SDL_GameControllerOpen(index);
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    assert(id);
+    auto* handle = SDL_OpenGamepad(id);
     assert(handle);
     uint16_t caps;
     uint64_t owner;
@@ -78,10 +78,10 @@ int main() {
     assert(out.report.reserved[0] == 100 && out.report.reserved[1] == 99);
     ml_pad_feedback_reset();
     assert(ml_pad_motion_rate(LI_MOTION_TYPE_ACCEL) == 0);
-    // SDL2-compat's virtual driver doesn't reflect zero-motor calls back to
+    // SDL's virtual driver doesn't reflect zero-motor calls back to
     // the fixture. The adaptive clear is observable as a separate HID effect.
     assert(out.report.leftTriggerEffectType == 0 && out.report.rightTriggerEffectType == 0);
-    SDL_GameControllerClose(handle);
-    SDL_JoystickDetachVirtual(index);
+    SDL_CloseGamepad(handle);
+    SDL_DetachVirtualJoystick(id);
     SDL_Quit();
 }

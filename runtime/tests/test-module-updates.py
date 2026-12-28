@@ -13,14 +13,15 @@ sys.path.insert(0, str(ROOT/"modules"))
 from publish import publish
 
 
-def provider(tmp, name, slot):
+def provider(tmp, name, slot, version="1"):
     filename = "stream_provider.c" if slot.endswith("-provider") else "media_provider.c"
     source = (ROOT/"runtime/native/tests"/filename).read_text().replace('"core." SLOT ".test"', f'"{name}"')
     if slot == "video-filter":
         source = (ROOT/"client/examples/levels.c").read_text().replace("core.video-filter.levels", name)
     file = tmp/(name+".so")
     subprocess.run(["cc", "-x", "c", "-", "-std=c11", "-fPIC", "-pthread", "-shared",
-                    f"-I{ROOT/'client/include'}", f"-I{ROOT/'runtime/native/tests'}", f'-DSLOT="{slot}"', "-o", file],
+                    f"-I{ROOT/'client/include'}", f"-I{ROOT/'runtime/native/tests'}", f'-DSLOT="{slot}"',
+                    f'-DVERSION="{version}"', "-o", file],
                    input=source, text=True, check=True)
     return file
 
@@ -78,7 +79,7 @@ def check(tmp, backend, launcher=None):
     assert not updater("rollback", mapping)[mapping]["can_rollback"]
 
     for name, abi, target, _ in entries:
-        slot = abi.split("/")[0]
+        slot, version = abi.split("/")
         if name == "client.decode" or name in policies:
             # These use dedicated ABIs with their own signed provider tests.
             continue
@@ -100,7 +101,7 @@ def check(tmp, backend, launcher=None):
         elif slot == "launcher-ui":
             file = tmp/"core-plugins/core.launcher-ui.rcc"
         else:
-            file = provider(tmp, identity, slot)
+            file = provider(tmp, identity, slot, version)
         publish(tmp/name, key, file, name, abi, target, "7.0.1")
         if name == "client.input" or slot == "launcher-ui":
             row = updater("update", name)[name]

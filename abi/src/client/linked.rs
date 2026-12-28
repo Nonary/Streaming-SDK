@@ -13,7 +13,7 @@ pub(super) struct Linked {
 
 static PEER: OnceLock<Weak<Peer>> = OnceLock::new();
 const FILTER: &str = r#"{"id":"core.video-filter.abi","name":"Application filter","contract":"video-filter/1","version":"1.0.0"}"#;
-const RENDERER: &str = r#"{"id":"core.video-render.abi","name":"Application renderer","contract":"video-render/1","version":"1.0.0"}"#;
+const RENDERER: &str = r#"{"id":"core.video-render.abi","name":"Application renderer","contract":"video-render/2","version":"1.0.0"}"#;
 
 impl Linked {
     pub(super) fn prepare(&self, peer: Option<&Peer>) -> Result<Option<Arc<Peer>>> {
@@ -188,7 +188,7 @@ unsafe extern "C" fn render_entry() -> *const Table {
         version: 1,
         size: size_of::<Table>() as u32,
         id: c"core.video-render.abi".as_ptr(),
-        contract: c"video-render/1".as_ptr(),
+        contract: c"video-render/2".as_ptr(),
         open: Some(start::<false>),
         close: Some(close),
         submit: Some(render),

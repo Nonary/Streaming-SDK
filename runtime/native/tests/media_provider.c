@@ -16,6 +16,9 @@ static Thread current(void) { return pthread_self(); }
 static int on_thread(Thread t) { return pthread_equal(t, current()); }
 #endif
 
+#ifndef VERSION
+#define VERSION "1" // "2" for a slot that is lent SDL objects
+#endif
 #ifdef REPAIR_FIXTURE
 #define ID "core.video-repair.fsr3"
 #else
@@ -165,7 +168,7 @@ M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
     .version = fail("version") ? 2u : M7_MEDIA_ABI,
     .size = fail("short") ? 8 : sizeof(M7MediaV1),
     .id = fail("id") ? "core.fake" : ID,
-    .contract = fail("contract") ? "none/1" : SLOT "/1",
+    .contract = fail("contract") ? "none/1" : SLOT "/" VERSION,
     .open = start, .close = finish, .reset = reset,
   };
   if (timed_renderer()) table.capabilities |= M7_RENDER_DECODE_OUTPUT;

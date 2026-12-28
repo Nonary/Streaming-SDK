@@ -1,4 +1,4 @@
-# Optional Qt launcher input. Playback owns its own SDL2 context.
+# Optional Qt launcher input. Playback owns its own SDL 3 context.
 QT += gui
 CONFIG += c++17
 INCLUDEPATH += $$quote($$PWD/..)

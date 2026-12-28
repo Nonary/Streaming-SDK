@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
             run("objcopy", "--redefine-syms", table, obj)
         options.append("-DM7_STATIC_PYRO")
     av = flags("libavcodec", "libavutil", "libswscale")
-    sdl = flags("sdl2", "freetype2", "gl")
+    sdl = flags("sdl3 >= 3.4.0", "freetype2", "gl")
     run(cc, "-O2", "-fPIC", *options, "-c", sdk/"client/decoder.c", "-o", work/"decoder.o", *av)
     run(cc, "-O2", "-fPIC", "-c", hud, "-o", work/"hud.o", *sdl)
     run(cc, "-O2", "-fPIC", "-c", sdk/"client/draw_gl.c", "-o", work/"draw_gl.o", *sdl)

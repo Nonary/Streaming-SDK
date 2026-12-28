@@ -112,12 +112,15 @@ unsafe extern "C" {
         sample: *mut crate::diagnostics::Sample,
     ) -> i32;
 }
+const DPI_HINT: &str = "SDL_WINDOWS_DPI_AWARENESS";
 pub(super) fn prepare_window() {
     // Embedded clients inherit their host UI's DPI policy. Only the CLI owns
-    // the process and can set a process-wide hint before initializing SDL.
+    // the process. SDL 3 declares per-monitor awareness for the whole process
+    // unless this hint is set to something it does not know.
     if crate::CLI.load(Ordering::Relaxed) {
         unsafe { ml_dxgi_prepare_window() };
-        sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
+    } else {
+        sdl3::hint::set(DPI_HINT, "");
     }
 }
 
@@ -128,10 +131,9 @@ fn embedded_window_preserves_host_dpi_policy() {
         fn GetThreadDpiAwarenessContext() -> *mut c_void;
     }
     let original = unsafe { GetThreadDpiAwarenessContext() };
-    let hint = sdl2::hint::get("SDL_WINDOWS_DPI_AWARENESS");
     prepare_window();
     assert_eq!(unsafe { GetThreadDpiAwarenessContext() }, original);
-    assert_eq!(sdl2::hint::get("SDL_WINDOWS_DPI_AWARENESS"), hint);
+    assert_eq!(sdl3::hint::get(DPI_HINT).as_deref(), Some(""));
 }
 
 pub(super) struct Dxgi {
@@ -150,7 +152,7 @@ pub(super) struct Dxgi {
     direct_shown: bool,
     sample: crate::diagnostics::Sample,
 }
-crate::plugins::builtin!(Dxgi, "dxgi-render", "DirectX renderer", "video-render/1");
+crate::plugins::builtin!(Dxgi, "dxgi-render", "DirectX renderer", "video-render/2");
 
 impl Dxgi {
     pub fn open(

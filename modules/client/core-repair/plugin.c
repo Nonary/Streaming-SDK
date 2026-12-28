@@ -186,7 +186,7 @@ M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
 #endif
   static const M7RepairMediaV1 api = {
     .base = {.version = M7_MEDIA_ABI, .size = sizeof(M7RepairMediaV1),
-             .id = "core.video-repair.fsr3", .contract = "video-repair/1",
+             .id = "core.video-repair.fsr3", .contract = "video-repair/2",
              .open = REPAIR_OPEN, .close = close_repair, .reset = reset},
     .repair = repair
   };

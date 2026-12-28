@@ -1,0 +1,25 @@
+name: SDL 3
+description: Build the pinned SDL 3 for Ubuntu 24.04, which has no package for it.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+          libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin \
+          libegl-dev libgles-dev libgl-dev libgbm-dev libdrm-dev libudev-dev libdbus-1-dev \
+          libasound2-dev libpulse-dev
+    - uses: actions/cache@v4
+      with:
+        path: ~/sdl3
+        key: sdl3-${{ runner.os }}-24.04-${{ hashFiles('scripts/build-sdl3.sh') }}
+    - shell: bash
+      run: |
+        bash "$GITHUB_WORKSPACE/scripts/build-sdl3.sh" "$HOME/sdl3"
+        export PKG_CONFIG_PATH="$HOME/sdl3/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+        echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+        echo "SDL $(pkg-config --modversion sdl3)"
+        # Package checks clear LD_LIBRARY_PATH, so register it like a system library.
+        echo "$HOME/sdl3/lib" | sudo tee /etc/ld.so.conf.d/sdl3.conf
+        sudo ldconfig

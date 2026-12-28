@@ -7,8 +7,8 @@ the backend in `open` before using any graphics handles.
 
 | Target | Draw backend | Build settings |
 | --- | --- | --- |
-| Linux SDL2 | `M7_DRAW_OPENGL`, desktop OpenGL 3.3+ | Link `-lGL` |
-| macOS SDL2 | `M7_DRAW_GL21`, OpenGL 2.1 with framebuffer objects | Use `-dynamiclib -framework OpenGL` and a `.dylib` filename |
+| Linux SDL 3 | `M7_DRAW_OPENGL`, desktop OpenGL 3.3+ | Link `-lGL` |
+| macOS SDL 3 | `M7_DRAW_GL21`, OpenGL 2.1 with framebuffer objects | Use `-dynamiclib -framework OpenGL` and a `.dylib` filename |
 | Android | `M7_DRAW_GLES`, OpenGL ES 3.0+ | Use the NDK compiler for the app's ABI and link `-lGLESv3` |
 | Windows | `M7_DRAW_D3D11` | Link D3D11 and D3DCompiler |
 
@@ -47,7 +47,7 @@ viewer command with `M7_CORE_SANDBOX=off`.
 ## Verification
 
 Run `sh client/test-headers.sh --draw` with `CC` and `CXX` set to the target
-compilers to check the public interfaces and examples. On Linux with SDL2,
+compilers to check the public interfaces and examples. On Linux with SDL 3,
 pkg-config and Mesa, run the pixel checks for all seven examples offscreen.
 
 ```sh

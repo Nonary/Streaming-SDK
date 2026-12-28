@@ -76,7 +76,8 @@ def draw_flags(mode, env, module):
     if WIN:
         return [], sources + [HERE / "draw_win.c"], ["-ld3d11", "-ld3dcompiler"]
 
-    targets = ["sdl2"] if MAC else ["sdl2", "glesv2" if mode == "gles" else "gl"]
+    sdl = "sdl3 >= 3.4.0"
+    targets = [sdl] if MAC else [sdl, "glesv2" if mode == "gles" else "gl"]
 
     def pkg(option):
         return shlex.split(sp.check_output(["pkg-config", option, *targets], text=True))
@@ -210,12 +211,12 @@ def drawing(test, mode, raw):
     test.seal(both)
     cropped = render(warm, "--draw-view")
     check(cropped != after and cropped == render(both), "linked viewport differs from packaged Zoom")
-    print(f"PASS linked video-draw/1 ({mode}) with a packaged effect, identical to packaged Zoom.")
+    print(f"PASS linked video-draw/2 ({mode}) with a packaged effect, identical to packaged Zoom.")
 
     page, = test.manage(warm, "state")["settings"]["pages"]
     test.manage(warm, "save-settings", WARM, page["revision"], '{"enabled":false}')
     check(render(warm) == before, "disabled draw changed the image")
-    print(f"PASS video-draw/1 ({mode}), 60 frames, {len(before)//4:,} pixels. "
+    print(f"PASS video-draw/2 ({mode}), 60 frames, {len(before)//4:,} pixels. "
           "Only blue halved. Disabling restores the original image.")
 
 
@@ -448,7 +449,7 @@ def contracts(test, levels):
     for role, name in (("filter", "wrapper"), ("render", "probe")):
         slot = "video-" + role
         provider = f"core.{slot}.{name}"
-        binding = {"id": provider, "name": name, "contract": slot + "/1", "version": "1.0.0"}
+        binding = {"id": provider, "name": name, "contract": slot + ("/2" if role == "render" else "/1"), "version": "1.0.0"}
         if name == "wrapper":
             binding["supports"] = {LEVELS: "^1"}
         (package / f"{slot}.{name}.json").write_text(json.dumps(binding), encoding="utf-8")

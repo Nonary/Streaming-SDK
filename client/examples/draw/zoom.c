@@ -24,7 +24,7 @@ static void viewport(void *context, M7ViewportV1 *out) {
 M7_MEDIA_EXPORT const M7MediaV1 *m7_get_media_v1(void) {
   static const M7DrawMediaV1 table = {
     .base = {.version = M7_MEDIA_ABI, .size = sizeof(table), .id = "core.video-draw.zoom",
-             .contract = "video-draw/1", .open = start, .close = free},
+             .contract = "video-draw/2", .open = start, .close = free},
     .viewport = viewport,
   };
   return &table.base;

@@ -47,7 +47,7 @@ pub enum Slot {
 /// damaged directory cannot turn into an unbounded scan.
 const MAX_PROVIDERS: usize = 16;
 
-/// video-draw/1: change the picture itself, choose the part that shows, and
+/// video-draw/2: change the picture itself, choose the part that shows, and
 /// choose where it goes.
 pub const EFFECT: &str = "picture.effect";
 pub const VIEW: &str = "picture.view";
@@ -229,7 +229,7 @@ fn metadata(manager: &Manager) -> impl Iterator<Item = Provider> + '_ {
 fn defaults(manager: &Manager, slot: Slot) -> impl Iterator<Item = Provider> + '_ {
     metadata(manager).filter_map(move |mut p| {
         let d = &p.descriptor;
-        let contract = format!("{}/1", slot.layout().0);
+        let contract = slot.contract();
         if d.contract != contract && !(slot == Slot::VideoFilter && d.id == "core.grayscale") {
             return None;
         }
@@ -664,12 +664,28 @@ pub fn module_command(manager: &Manager, action: &str, id: &str) -> Result<()> {
 impl Slot {
     /// Look up a versioned binding contract without opening its library.
     pub fn from_contract(name: &str) -> Option<Self> {
-        let stem = name.strip_suffix("/1")?;
         Self::MEDIA
             .iter()
             .chain(Self::HOST)
             .copied()
-            .find(|s| s.layout().0 == stem)
+            .find(|s| s.contract() == name)
+    }
+
+    /// The versioned name that bindings and provider tables declare.
+    pub(crate) fn contract(self) -> String {
+        format!(
+            "{}/{}",
+            self.layout().0,
+            if self.lends_sdl() { 2 } else { 1 }
+        )
+    }
+
+    /// Version 1 of these contracts lent SDL 2 objects.
+    fn lends_sdl(self) -> bool {
+        matches!(
+            self,
+            Self::Renderer | Self::VideoRepair | Self::VideoSource | Self::VideoDraw
+        )
     }
 
     const HOST: &[Self] = &[Self::LauncherUi, Self::ClientProtocol, Self::Pacing];
@@ -1078,7 +1094,10 @@ impl Slot {
     fn validate_binding(self, p: &mut Provider, name: &str) -> Result<()> {
         let (slot, family, ext) = self.layout();
         let d = &mut p.descriptor;
-        if d.contract != format!("{slot}/1")
+        if self.lends_sdl() && d.contract == format!("{slot}/1") {
+            return Err(crate::native::built_for_sdl2(&d.id).into());
+        }
+        if d.contract != self.contract()
             || !manifest::text(&d.name, 128, false)
             || d.id.len() > 64
             || !valid_slot_id(&d.id, family)
@@ -1403,7 +1422,7 @@ pub(super) fn inventory(manager: &Manager) -> Vec<Provider> {
             .all_beside_backend(manager)
             .unwrap_or_else(|e| vec![Err(e)]);
         if !found.is_empty() {
-            let contract = format!("{}/1", slot.layout().0);
+            let contract = slot.contract();
             providers.retain(|old| {
                 old.descriptor.contract != contract
                     && !found
@@ -1741,7 +1760,14 @@ mod tests {
                 format!("core.{slot}")
             };
             let id = format!("{family}{name}");
-            let mut b = serde_json::json!({"id":id,"name":file,"version":"1.9.7","contract":format!("{slot}/1")});
+            let contract = Slot::MEDIA
+                .iter()
+                .chain(Slot::HOST)
+                .find(|s| s.layout().0 == slot)
+                .unwrap()
+                .contract();
+            let mut b =
+                serde_json::json!({"id":id,"name":file,"version":"1.9.7","contract":contract});
             b.as_object_mut()
                 .unwrap()
                 .extend(more.as_object().unwrap().clone());
@@ -1815,7 +1841,7 @@ mod tests {
             serde_json::json!([
                 {"id": "client.vrr", "contract": "video-pacing/1",
                  "target": streaming_updates::TARGET, "bundled": "1.9.7"},
-                {"id": owner, "contract": "video-draw/1",
+                {"id": owner, "contract": "video-draw/2",
                  "target": streaming_updates::TARGET, "bundled": "1.9.7"}
             ])
         );
@@ -2179,6 +2205,32 @@ mod tests {
     }
 
     #[test]
+    fn bindings_for_sdl2_are_refused_before_their_library_loads() {
+        let tmp = tempfile::tempdir().unwrap();
+        for slot in [
+            Slot::Renderer,
+            Slot::VideoRepair,
+            Slot::VideoSource,
+            Slot::VideoDraw,
+        ] {
+            let (stem, family, _) = slot.layout();
+            assert_eq!(Slot::from_contract(&format!("{stem}/1")), None);
+            assert_eq!(Slot::from_contract(&format!("{stem}/2")), Some(slot));
+            let id = format!("{family}.old");
+            fs::write(
+                tmp.path().join(format!("{stem}.json")),
+                serde_json::json!({"id":id,"name":"Old","contract":format!("{stem}/1")})
+                    .to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                slot.resolve(tmp.path()).err().unwrap().to_string(),
+                format!("plugin {id}: built for SDL 2, this player needs SDL 3")
+            );
+        }
+    }
+
+    #[test]
     fn inventory_and_binding_follow_the_packaged_slot_only() {
         let tmp = tempfile::tempdir().unwrap();
         for (slot, stem, family, ext) in [
@@ -2202,7 +2254,7 @@ mod tests {
                 .unwrap()
             };
             let id = format!("{family}.alternative");
-            let contract = format!("{stem}/1");
+            let contract = slot.contract();
             bind(&id, &contract, Some("2.3.4-beta.1"));
             assert!(slot.resolve(tmp.path()).is_err());
             fs::write(tmp.path().join(format!("{id}.{ext}")), []).unwrap();

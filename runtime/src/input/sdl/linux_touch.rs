@@ -1,6 +1,7 @@
 //! Linux evdev splits DualSense touch and click from the mapped joystick.
 //! Read only the matching controller's reports when SDL lacks that surface.
-use super::{Contact, Touchpad, sys};
+use super::{Contact, Touchpad};
+use sdl3::sys::gamepad::*;
 use std::{
     ffi::CStr,
     fs,
@@ -16,16 +17,16 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub(super) fn open(handle: NonNull<sys::SDL_GameController>) -> Option<Self> {
+    pub(super) fn open(handle: NonNull<SDL_Gamepad>) -> Option<Self> {
         // SAFETY: called with an open controller under SDL's joystick lock.
         let path = unsafe {
             let h = handle.as_ptr();
-            if sys::SDL_GameControllerGetVendor(h) != 0x054c
-                || !matches!(sys::SDL_GameControllerGetProduct(h), 0x0ce6 | 0x0df2)
+            if SDL_GetGamepadVendor(h) != 0x054c
+                || !matches!(SDL_GetGamepadProduct(h), 0x0ce6 | 0x0df2)
             {
                 return None;
             }
-            let path = sys::SDL_GameControllerPath(h);
+            let path = SDL_GetGamepadPath(h);
             if path.is_null() {
                 return None;
             }

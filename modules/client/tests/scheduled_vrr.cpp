@@ -2,8 +2,8 @@
 // All deadlines and feedback in this file live on the same virtual clock.
 #include "../pacing_provider.h"
 #include "score_reference.h"
-#include <SDL_loadso.h>
-#include <SDL_error.h>
+#include <SDL3/SDL_loadso.h>
+#include <SDL3/SDL_error.h>
 #include "../presentation_timing.h"
 #include "../qt-vrr/app/settings/vrrtimingoptions.h"
 
