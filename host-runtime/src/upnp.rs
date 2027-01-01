@@ -1,5 +1,5 @@
 //! Router leases are owned by one running group of streaming sockets.
-//! Never request a mapping for management or phone approval.
+//! Only explicit Internet access adds management. Phone approval remains LAN-only.
 use igd_next::{
     Gateway, GetGenericPortMappingEntryError, PortMappingEntry, PortMappingProtocol as Protocol,
     SearchOptions, search_gateway,
@@ -14,16 +14,20 @@ use streaming_host_sdk::logging::Logger;
 
 type Port = (Protocol, u16);
 const LEASE: u32 = 3600;
-fn ports(base: u16) -> [Port; 6] {
+fn ports(base: u16, forward_admin: bool) -> Vec<Port> {
     use Protocol::{TCP, UDP};
-    [
+    let mut ports = vec![
         (TCP, base - 5),
         (TCP, base),
         (TCP, base + 21),
         (UDP, base + 9),
         (UDP, base + 10),
         (UDP, base + 11),
-    ]
+    ];
+    if forward_admin {
+        ports.push((TCP, base + 1));
+    }
+    ports
 }
 
 pub(super) struct Mappings {
@@ -38,7 +42,7 @@ impl Drop for Mappings {
     }
 }
 impl Mappings {
-    pub fn start(base: u16, logger: Logger) -> Option<Self> {
+    pub fn start(base: u16, forward_admin: bool, logger: Logger) -> Option<Self> {
         let (stop, signal) = mpsc::channel();
         let (finished, done) = mpsc::channel();
         let log = logger.clone();
@@ -47,7 +51,7 @@ impl Mappings {
             .spawn(move || {
                 let mut router = None;
                 loop {
-                    let result = refresh(&mut router, base, &signal, &log);
+                    let result = refresh(&mut router, base, forward_admin, &signal, &log);
                     let interval = match result {
                         Ok(()) => {
                             let _ =
@@ -175,6 +179,7 @@ impl Router {
 fn refresh(
     router: &mut Option<Router>,
     base: u16,
+    forward_admin: bool,
     stop: &mpsc::Receiver<()>,
     log: &Logger,
 ) -> Result<(), String> {
@@ -193,7 +198,7 @@ fn refresh(
         }
     };
     let mut failures = Vec::new();
-    for (proto, port) in ports(base) {
+    for (proto, port) in ports(base, forward_admin) {
         if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             break;
         }
@@ -247,8 +252,11 @@ mod tests {
     #[test]
     fn maps_only_actual_streaming_ports() {
         use Protocol::{TCP, UDP};
+        let mut expected = ports(48989, false);
+        expected.push((TCP, 48990));
+        assert_eq!(ports(48989, true), expected);
         assert_eq!(
-            ports(48989),
+            ports(48989, false),
             [
                 (TCP, 48984),
                 (TCP, 48989),
@@ -319,6 +327,8 @@ mod gateway_tests {
                     }
                 } else if request.contains("AddPortMapping") {
                     assert!(!request.contains(">47989<"));
+                    assert!(!request.contains(">47991<"));
+                    assert_eq!(request.contains(">47990<"), added == 10);
                     if added == 0 && !static_retry {
                         static_retry = true;
                         fault(725)
@@ -355,12 +365,12 @@ mod gateway_tests {
         });
         let (_stop, signal) = mpsc::channel();
         let log = Logger::new(|_| Ok(()));
-        for _ in 0..2 {
-            refresh(&mut router, 47989, &signal, &log).unwrap();
+        for forward in [false, true] {
+            refresh(&mut router, 47989, forward, &signal, &log).unwrap();
         }
         let r = router.unwrap();
-        assert_eq!(r.owned.len(), 5);
+        assert_eq!(r.owned.len(), 6);
         r.release(&log);
-        assert_eq!(server.join().unwrap(), (10, 1));
+        assert_eq!(server.join().unwrap(), (11, 1));
     }
 }

@@ -128,6 +128,7 @@ fn validate_option(key: &str, value: &Value) -> bool {
                 Some(-1 | 0 | 90 | 180 | 270)
             );
         }
+        "web_ui_access" => return matches!(value.as_str(), Some("pc" | "network" | "internet")),
         "dd_mode_remapping" => return value.is_object(),
         "session_token_ttl_seconds" | "remember_me_refresh_token_ttl_seconds" => {
             let minimum = field["min"].as_u64().unwrap_or(1);
@@ -151,21 +152,55 @@ fn validate_option(key: &str, value: &Value) -> bool {
 
 use crate::logging::parse_log_level;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WebUiAccess {
+    Local,
+    #[default]
+    Network,
+    Internet,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetworkOptions {
+    pub remote_streaming: bool,
+    pub upnp: bool,
+    pub phone_pairing: bool,
+    pub web_ui: WebUiAccess,
+}
+
 impl Settings {
     pub(crate) fn pairing_limit(&self) -> usize {
         policy::current().limit(self.options.get(policy::FIELD))
     }
 
-    pub(crate) fn network_options(&self) -> (bool, bool, bool) {
+    pub(crate) fn network_options(&self) -> NetworkOptions {
         let enabled = |key| self.option(key).and_then(Value::as_bool).unwrap_or(false);
-        (
-            enabled("remote_streaming"),
-            enabled("upnp"),
-            enabled("phone_pairing"),
-        )
+        NetworkOptions {
+            remote_streaming: enabled("remote_streaming"),
+            upnp: enabled("upnp"),
+            phone_pairing: enabled("phone_pairing"),
+            // Legacy origin settings never grant administrative access.
+            web_ui: match self.option("web_ui_access").and_then(Value::as_str) {
+                Some("network") => WebUiAccess::Network,
+                Some("internet") => WebUiAccess::Internet,
+                _ => WebUiAccess::Local,
+            },
+        }
     }
 
     pub fn option(&self, key: &str) -> Option<&Value> {
+        // Preserve a previously saved PC-only restriction. A legacy WAN
+        // value never grants Internet administration or a router mapping.
+        if key == "web_ui_access"
+            && !self.options.contains_key(key)
+            && self
+                .options
+                .get("origin_web_ui_allowed")
+                .and_then(Value::as_str)
+                == Some("pc")
+        {
+            return self.options.get("origin_web_ui_allowed");
+        }
         let default = default_setting(key)?;
         Some(self.options.get(key).unwrap_or(default))
     }
@@ -197,6 +232,9 @@ impl Settings {
                 .unwrap()
                 .clone(),
         );
+        if let Some(access) = self.option("web_ui_access") {
+            result.insert("web_ui_access".into(), access.clone());
+        }
         // Preserve retired options for imports even when their owner is disabled.
         // They are never rendered or accepted as new core settings.
         result.retain(|key, _| catalog().contains_key(key));
@@ -327,6 +365,40 @@ impl CoreConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internet_web_ui_requires_separate_explicit_consent() {
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "origin_web_ui_allowed":"wan","remote_streaming":true,"upnp":true
+        }))
+        .unwrap();
+        assert_eq!(
+            Settings::default().network_options().web_ui,
+            WebUiAccess::Network
+        );
+        assert_eq!(settings.network_options().web_ui, WebUiAccess::Network);
+        settings
+            .options
+            .insert("origin_web_ui_allowed".into(), Value::from("pc"));
+        assert_eq!(settings.wire()["web_ui_access"], "pc");
+        assert_eq!(settings.network_options().web_ui, WebUiAccess::Local);
+        for (value, expected) in [
+            ("network", WebUiAccess::Network),
+            ("internet", WebUiAccess::Internet),
+            ("pc", WebUiAccess::Local),
+        ] {
+            settings
+                .options
+                .insert("web_ui_access".into(), Value::from(value));
+            assert_eq!(settings.network_options().web_ui, expected);
+            assert!(settings.network_options().phone_pairing);
+        }
+        settings
+            .options
+            .insert("web_ui_access".into(), Value::Bool(true));
+        assert!(settings.validate().is_err());
+        assert_eq!(settings.network_options().web_ui, WebUiAccess::Local);
+    }
 
     #[test]
     fn advertised_name_defaults_to_product_and_preserves_custom_values() {

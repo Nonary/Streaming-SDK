@@ -942,6 +942,10 @@
     "kind": "boolean",
     "default": false
   },
+  "web_ui_access": {
+    "kind": "select",
+    "default": "network"
+  },
   "wgc_direct_encoder_input": {
     "kind": "boolean",
     "default": true

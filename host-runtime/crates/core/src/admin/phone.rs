@@ -1,4 +1,4 @@
-//! Restricted HTTPS entry point for phone pairing. The local management listener
+//! Restricted HTTPS entry point for phone pairing. The management listener
 //! retains its separate bind, peer grant, host checks and administrator scope.
 use super::*;
 use crate::{ApprovalRequest, PairingService};
@@ -13,7 +13,7 @@ impl AdminService {
         network: &dyn TcpServiceNetwork,
         bind: SocketAddr,
     ) -> Result<SocketAddr, Error> {
-        if !pairing.handler.pairing.network_options()?.2 {
+        if !pairing.handler.pairing.network_options()?.phone_pairing {
             return Err("LAN phone pairing is disabled".into());
         }
         if !Arc::ptr_eq(&self.console.pairing, &pairing.handler.pairing) {
@@ -28,7 +28,7 @@ impl AdminService {
             "phone",
             address.port(),
             listener.into_polling()?,
-            move |_, wire, logger| handler.serve(wire, logger, Some(address.port())),
+            move |peer, wire, logger| handler.serve(wire, logger, Some(address.port()), peer),
         )?;
         pairing.set_qr_port(address.port())?;
         Ok(address)

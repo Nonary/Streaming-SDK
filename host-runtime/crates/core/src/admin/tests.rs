@@ -58,7 +58,12 @@ fn management_tls_read_failure_is_not_a_malformed_request() {
         }
         Ok(())
     });
-    let result = admin.console.serve(Box::new(RejectedTls), &logger, None);
+    let result = admin.console.serve(
+        Box::new(RejectedTls),
+        &logger,
+        None,
+        Ipv4Addr::LOCALHOST.into(),
+    );
     let error = complete_connection(&logger, result).unwrap_err();
     let error = error.downcast_ref::<io::Error>().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);

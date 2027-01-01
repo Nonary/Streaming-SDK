@@ -16,6 +16,7 @@ mod capture_plugins;
 mod catalog_store;
 mod client;
 mod config;
+pub use config::{NetworkOptions, WebUiAccess};
 mod pairing_policy;
 pub use pairing_policy::install_host_data;
 

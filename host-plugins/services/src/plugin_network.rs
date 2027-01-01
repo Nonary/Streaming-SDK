@@ -76,6 +76,13 @@ impl PluginNetworkGrants {
         }
     }
 
+    /// Separate grant for an explicitly enabled HTTPS management listener.
+    pub fn allow_remote_management(&mut self, bind: SocketAddr) {
+        if let Some(peers) = self.tcp_listeners.get_mut(&bind) {
+            peers.remote_ipv4 = true;
+        }
+    }
+
     /// Independently opt a specific RTSP listener into local subnet admission.
     pub fn allow_rtsp_lan(
         &mut self,

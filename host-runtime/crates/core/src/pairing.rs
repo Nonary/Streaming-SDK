@@ -599,7 +599,8 @@ impl Pairing {
     }
 
     pub(crate) fn qr_allowed(&self) -> bool {
-        self.network_options().is_ok_and(|(_, _, phone)| phone)
+        self.network_options()
+            .is_ok_and(|options| options.phone_pairing)
             && self.protocol.settings().is_ok_and(|s| s.enable_pairing)
     }
 
@@ -1132,7 +1133,7 @@ impl Pairing {
     }
 
     /// Snapshot of operator choices for the next listener generation.
-    pub fn network_options(&self) -> Result<(bool, bool, bool), Error> {
+    pub fn network_options(&self) -> Result<crate::NetworkOptions, Error> {
         Ok(self.config.snapshot()?.value.network_options())
     }
 

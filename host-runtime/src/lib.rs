@@ -1037,7 +1037,22 @@ fn serve_with_operator(
         let (bound, next) = std::sync::mpsc::sync_channel(1);
         let next_console = Arc::new(std::sync::Mutex::new(Some(next)));
         let preferred = pairing.configured_port()?;
-        let (remote_requested, upnp_requested, phone_enabled) = pairing.network_options()?;
+        let options = pairing.network_options()?;
+        let remote_requested = options.remote_streaming;
+        let upnp_requested = options.upnp;
+        let phone_enabled = options.phone_pairing;
+        let internet_admin = options.web_ui == streaming_host_core::WebUiAccess::Internet;
+        let admin_requested = options.web_ui != streaming_host_core::WebUiAccess::Local;
+        let remote_admin = admin_requested
+            && (lan || managed)
+            && !background
+            && greeter.is_none()
+            && (!internet_admin || AdminService::configured(&pairing, protected.clone())?);
+        if internet_admin && !remote_admin && !background && greeter.is_none() {
+            let _ = port_logger.log_warning("Remote Web UI unavailable",
+                "Network launch permission and a configured administrator are required",
+                "Use the local console to finish setup, then restart with a managed network or --lan.");
+        }
         let remote = (lan || managed)
             && !background
             && greeter.is_none()
@@ -1053,7 +1068,8 @@ fn serve_with_operator(
             select_service_ports(preferred, &port_logger, |port, streaming| {
                 let http = SocketAddr::from((bind, port));
                 let https = SocketAddr::from((bind, port - 5));
-                let admin = SocketAddr::from((loopback, port + 1));
+                let admin =
+                    SocketAddr::from((if remote_admin { bind } else { loopback }, port + 1));
                 let mut grants = PluginNetworkGrants::default();
                 for addr in [http, https] {
                     grants.allow_tcp_listen(addr, peers.iter().copied());
@@ -1064,6 +1080,17 @@ fn serve_with_operator(
                     }
                 }
                 grants.allow_tcp_listen(admin, [loopback.into()]);
+                if remote_admin {
+                    if internet_admin {
+                        grants.allow_remote_management(admin);
+                    } else {
+                        grants.allow_tcp_lan(
+                            admin,
+                            streaming_host_core::lan_netmask,
+                            managed.then_some(peers.as_slice()),
+                        );
+                    }
+                }
                 let phone = port
                     .checked_add(2)
                     .filter(|_| phone_enabled)
@@ -1123,6 +1150,7 @@ fn serve_with_operator(
                     &assets,
                     preferred,
                     AdminRuntime {
+                        web_ui_access: remote_admin.then_some(options.web_ui),
                         moonlight_http_port: Some(moonlight.http_addr().port()),
                         audit: Some(audit.clone()),
                         updates: Some(updates.clone()),
@@ -1180,7 +1208,9 @@ fn serve_with_operator(
             let _ = port_logger.info(format!("Selected Moonlight base port {actual} instead of {preferred}. Connect using host:{actual}."));
         }
         let _mappings = if remote && upnp_requested && media {
-            upnp::Mappings::start(actual, port_logger.clone())
+            let forward_admin =
+                remote_admin && options.web_ui == streaming_host_core::WebUiAccess::Internet;
+            upnp::Mappings::start(actual, forward_admin, port_logger.clone())
         } else {
             None
         };

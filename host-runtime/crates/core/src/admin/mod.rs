@@ -1,5 +1,5 @@
-//! Local HTTPS management service. Its exact bind and peer grant are independent
-//! of the Moonlight listeners. The browser and JSON API share one origin.
+//! HTTPS management uses a separate listener and peer policy from Moonlight.
+//! The browser and JSON API share one origin.
 mod assets;
 mod auth;
 mod core_updates;
@@ -69,6 +69,16 @@ impl AdminService {
         )
     }
 
+    /// Never publish the first-run account setup endpoint.
+    pub fn configured(
+        pairing: &Pairing,
+        protected: Arc<dyn ProtectedStateStore>,
+    ) -> Result<bool, Error> {
+        Ok(Auth::open(protected, &pairing.host.id)?
+            .context("", false)?
+            .0)
+    }
+
     pub fn start_managed(
         pairing: Arc<Pairing>,
         protected: Arc<dyn ProtectedStateStore>,
@@ -78,8 +88,20 @@ impl AdminService {
         running_port: u16,
         runtime: AdminRuntime,
     ) -> Result<Self, Error> {
-        if !bind.ip().is_loopback() {
-            return Err("management bind must be a loopback address".into());
+        let network_options = pairing.network_options()?;
+        let auth = Auth::open(protected, &pairing.host.id)?;
+        let remote_admin = !bind.ip().is_loopback();
+        if remote_admin
+            && (runtime.web_ui_access != Some(network_options.web_ui)
+                || network_options.web_ui == crate::WebUiAccess::Local
+                || !bind.is_ipv4()
+                || (network_options.web_ui == crate::WebUiAccess::Internet
+                    && !auth.context("", false)?.0))
+        {
+            return Err(
+                "Remote management requires a matching listener grant and local setup before Internet access"
+                    .into(),
+            );
         }
         let selected = crate::pairing_policy::console();
         let assets = if selected.is_some() {
@@ -99,8 +121,12 @@ impl AdminService {
             vec![pairing.host.cert.clone()],
             pairing.host.key.clone_key().into(),
         )?;
-        let listener = network.listen_tcp(bind, &Purpose::new("Local HTTPS host management")?)?;
-        let addr = listener.local_addr();
+        let listener = network.listen_tcp(bind, &Purpose::new("HTTPS host management")?)?;
+        let mut addr = listener.local_addr();
+        // The local tray and restart URLs must never point at 0.0.0.0.
+        if addr.ip().is_unspecified() {
+            addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+        }
         let console = Arc::new(Console {
             plugins: plugins::Plugins::new(pairing.plugin_manager()),
             library: library::Library::new(
@@ -111,8 +137,9 @@ impl AdminService {
             steam_sync: Mutex::new(()),
             telemetry: telemetry::Telemetry::default(),
             runtime,
-            auth: Auth::open(protected, &pairing.host.id)?,
-            network_options: pairing.network_options()?,
+            auth,
+            network_options,
+            remote_admin,
             pairing,
             assets,
             updated_ui: if selected.is_some() {
@@ -142,7 +169,7 @@ impl AdminService {
             "admin",
             addr.port(),
             listener.into_polling()?,
-            move |_, wire, logger| handler.serve(wire, logger, None),
+            move |peer, wire, logger| handler.serve(wire, logger, None, peer),
         )?;
         Ok(Self {
             addr,
@@ -186,6 +213,8 @@ impl AdminService {
 
 #[derive(Default)]
 pub struct AdminRuntime {
+    /// Embedders remain loopback-only unless they supply a matching network policy.
+    pub web_ui_access: Option<crate::WebUiAccess>,
     /// The selected listener may differ from the configured restart preference.
     pub moonlight_http_port: Option<u16>,
     pub audit: Option<Arc<streaming_host_services::MemoryAuditRecorder>>,
@@ -209,7 +238,8 @@ struct Console {
     updated_ui: Option<assets::Assets>,
     addr: SocketAddr,
     running_port: u16,
-    network_options: (bool, bool, bool),
+    network_options: crate::NetworkOptions,
+    remote_admin: bool,
     tls: Arc<ServerConfig>,
 }
 
@@ -219,12 +249,13 @@ impl Console {
         stream: Box<dyn TcpConnection>,
         logger: &Logger,
         phone_port: Option<u16>,
+        peer: std::net::IpAddr,
     ) -> Result<Decision, Error> {
         let mut wire = StreamOwned::new(ServerConnection::new(self.tls.clone())?, stream);
         let mut response = match Request::read(&mut wire) {
             Ok(None) => return Ok(Decision::fulfilled()),
             Ok(Some(request)) => self
-                .route(&request, phone_port)
+                .route(&request, phone_port, peer)
                 .unwrap_or_else(Fault::response),
             Err(RequestReadError::InvalidFraming) => Fault::Invalid.response(),
             Err(RequestReadError::Transport(error)) => return Err(error.into()),
@@ -266,13 +297,48 @@ impl Console {
         Ok(decision)
     }
 
-    fn route(&self, req: &Request, phone_port: Option<u16>) -> Result<Response, Fault> {
+    fn route(
+        &self,
+        req: &Request,
+        phone_port: Option<u16>,
+        peer: std::net::IpAddr,
+    ) -> Result<Response, Fault> {
         let host = req.header("host");
+        let remote = phone_port.is_none() && !peer.is_loopback();
         if let Some(port) = phone_port {
             self.check_phone_request(req, port)?;
-        } else if host != self.addr.to_string() && host != format!("localhost:{}", self.addr.port())
-        {
-            return Err(Fault::Forbidden);
+        } else {
+            // Keep the Host allowlist literal. A routed client can use the
+            // public NAT address or a VPN IP without accepting arbitrary DNS.
+            let literal = host.parse::<SocketAddr>().is_ok_and(|address| {
+                address.is_ipv4()
+                    && address.port() == self.addr.port()
+                    && !address.ip().is_unspecified()
+                    && !address.ip().is_multicast()
+                    && !address.ip().is_loopback()
+                    && address.to_string() == host
+            });
+            let local = !remote
+                && (host == self.addr.to_string()
+                    || host == format!("localhost:{}", self.addr.port()));
+            if !local && !(self.remote_admin && literal) {
+                return Err(Fault::Forbidden);
+            }
+            if remote {
+                let current = self
+                    .pairing
+                    .config
+                    .snapshot()?
+                    .value
+                    .network_options()
+                    .web_ui;
+                if current == crate::WebUiAccess::Local
+                    || (self.network_options.web_ui == crate::WebUiAccess::Internet
+                        && current != self.network_options.web_ui)
+                {
+                    return Err(Fault::Forbidden);
+                }
+            }
         }
         let path = req.path.as_str();
         let method = req.method.as_str();
@@ -285,6 +351,9 @@ impl Console {
         }
         let id = cookie_id(req.header("cookie"));
         let (configured, session, csrf) = self.auth.context(id, phone_port.is_some())?;
+        if remote && !configured {
+            return Err(Fault::Forbidden);
+        }
         let bearer = req.header("authorization").strip_prefix("Bearer ");
         if let Some(raw) = bearer {
             self.auth.authorize_token(raw, path, method)?;
