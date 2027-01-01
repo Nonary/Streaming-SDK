@@ -28,7 +28,7 @@ serde_json="1"
 rustix={{version="1.1",features=["process","thread"]}}
 libc="0.2"
 """)
-shutil.copyfile(image,out/"console-transport")
+shutil.copy(image,out/"console-transport")
 (out/"build.rs").write_text('fn main(){std::fs::copy("console-transport", std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("console-transport")).unwrap();}')
 for file in ["admin/transport_windows.rs","admin/operator.rs","admin/operator/windows.rs","admin/operator/macos.rs","desktop_identity.rs"]:
     dst=out/"src"/file.removeprefix("admin/")

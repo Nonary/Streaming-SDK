@@ -64,3 +64,23 @@ pub(super) fn read() -> Option<Vec<u8>> {
     protected(&file, false)?;
     Some(bytes)
 }
+
+#[cfg(test)]
+#[test]
+fn protected_recovery_directories_and_non_operator_record() {
+    for path in ["/", "/private", "/private/etc"] {
+        let directory = File::open(path).unwrap();
+        assert!(protected(&directory, true).is_some(), "{path}");
+    }
+    let path = std::env::temp_dir().join(format!("owner-test-{}", std::process::id()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    file.set_len(212).unwrap();
+    let accepted = protected(&file, false).is_some();
+    std::fs::remove_file(path).unwrap();
+    assert!(!accepted);
+}

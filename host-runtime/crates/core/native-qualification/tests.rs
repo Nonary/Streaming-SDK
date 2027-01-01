@@ -29,6 +29,20 @@ fn ordinary_desktop_child() {
     child.kill().unwrap();
     child.wait().unwrap();
     verified.expect("suspended child must have the same standard desktop principal");
+    // A separate child actually executes and checks its own WTS desktop token.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "running_desktop_child", "--ignored"])
+        .creation_flags(0x08000000)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "invoked only as the desktop child"]
+fn running_desktop_child() {
+    profile::verify_desktop_user().expect("child must run as the standard interactive user");
 }
 #[cfg(target_os = "macos")]
 #[test]
