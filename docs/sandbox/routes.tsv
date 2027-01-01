@@ -2507,3 +2507,8 @@ worker.grant	host.pcm_filter	pcm_filter
 worker.policy	host.pcm_filter	pcm_filter
 rust.base	host.pcm_filter	streaming_host_sdk::session::worker::add_pcm_filter
 rust.base	host.pcm_filter_owner	streaming_host_audio::processing::AudioProcessing::filter streaming_host_plugins::interfaces::SessionInterfaces::builtin_for_pcm_stage streaming_host_plugins::interfaces::SessionInterfaces::exclusive_pcm_filter
+contract	host.linux-seat-image	linux-seat-worker/1
+release	release.owner	host.session.seats
+tsuki.LauncherPreferences.property	tsuki.pref-admin	automaticPluginUpdates
+tsuki.LauncherPreferences.signal	tsuki.pref-admin	automaticPluginUpdatesChanged
+tsuki.WorkerBridge.signal	tsuki.pref-display	windowModeRequested

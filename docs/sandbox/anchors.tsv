@@ -742,3 +742,7 @@ feedback-sample	host-runtime/crates/core/src/moonlight/extensions/processing/obs
 filter-owner	modules/host/audio/src/processing.rs	pub fn filter(	Attach the host-owned equal-length stage before channel limits
 filter-queue	host-runtime/crates/core/src/moonlight/extensions/processing/observations/filter.rs	fn transform(	Accept only a complete replacement for a single live packet
 filter-router	host/src/session/worker.rs	fn add_pcm_filter	Require a typed worker callback from the authenticated host
+linux-seat-image	host-runtime/crates/linux-seat/src/image.rs	fn selected()	Resolve the signed, target-specific private desktop worker
+linux-seat-bind	host-runtime/crates/linux-seat/src/lib.rs	let worker_exe = selected	Select once when the host creates a new desktop namespace
+tsuki-auto-setting	Tsuki/ui/windows/launcherpreferences.h	void setAutomaticPluginUpdates(	Reject isolated changes to the plugin update schedule
+tsuki-window-mode	Tsuki/ui/windows/isolated/scene.cpp	kind == "windowMode" && !LauncherDefaults::validMode(mode)	Check the hosted scene's requested presentation mode
