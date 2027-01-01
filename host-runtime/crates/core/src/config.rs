@@ -52,9 +52,8 @@ fn catalog() -> &'static BTreeMap<String, Value> {
             // desktop into a request for an unavailable private monitor.
             catalog.get_mut("virtual_display_mode").unwrap()["default"] = "disabled".into();
         }
-        if let Some(control) = policy::current().control() {
-            catalog.insert(policy::FIELD.to_owned(), control);
-        }
+        // Verified policy controls may appear or disappear during a live
+        // update. Only cache the immutable, linked settings here.
         catalog
     })
 }
@@ -238,8 +237,12 @@ impl Settings {
         // Preserve retired options for imports even when their owner is disabled.
         // They are never rendered or accepted as new core settings.
         result.retain(|key, _| catalog().contains_key(key));
-        if result.contains_key(policy::FIELD) {
-            result.insert(policy::FIELD.to_owned(), Value::from(self.pairing_limit()));
+        let policy = policy::current();
+        if policy.control().is_some() {
+            result.insert(
+                policy::FIELD.to_owned(),
+                Value::from(policy.limit(self.options.get(policy::FIELD))),
+            );
         }
         Value::Object(result)
     }
@@ -292,13 +295,17 @@ impl CoreConfig {
         let mut live_changed = false;
         let mut deferred = false;
         let patch = body.as_object().ok_or(StateError::InvalidValue)?;
+        let policy = policy::current();
+        let editable = |key: &str| {
+            catalog().contains_key(key) || (key == policy::FIELD && policy.control().is_some())
+        };
         let saved = self.0.update(revision, |current| {
             let mut fields = if replace {
                 Value::Object(
                     current
                         .options
                         .iter()
-                        .filter(|(k, _)| !catalog().contains_key(*k))
+                        .filter(|(k, _)| !editable(k))
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect(),
                 )
@@ -306,7 +313,7 @@ impl CoreConfig {
                 serde_json::to_value(current).map_err(|_| StateError::InvalidValue)?
             };
             for (key, value) in patch {
-                if !catalog().contains_key(key) {
+                if !editable(key) {
                     return Err(StateError::InvalidValue);
                 }
                 if key == "min_log_level"
@@ -319,7 +326,7 @@ impl CoreConfig {
                 if value.is_null() || value.as_str() == Some("") {
                     fields.as_object_mut().unwrap().remove(key);
                 } else {
-                    if key == policy::FIELD && !policy::current().accepts(value) {
+                    if key == policy::FIELD && !policy.accepts(value) {
                         return Err(StateError::InvalidValue);
                     }
                     if !valid_new_encoder_value(key, value) {
@@ -332,13 +339,13 @@ impl CoreConfig {
                 serde_json::from_value(fields).map_err(|_| StateError::InvalidValue)?;
             settings.validate()?;
             live_changed = current.sunshine_name != settings.sunshine_name
-                || current.pairing_timeout_seconds != settings.pairing_timeout_seconds;
+                || current.pairing_timeout_seconds != settings.pairing_timeout_seconds
+                || current.options.get(policy::FIELD) != settings.options.get(policy::FIELD);
             for key in catalog().keys() {
                 if current.option(key) == settings.option(key) {
                     continue;
                 }
-                if key == policy::FIELD
-                    || key.starts_with("steam_")
+                if key.starts_with("steam_")
                     || key.starts_with("lutris_")
                     || key.starts_with("realtime_stats_")
                     || matches!(
