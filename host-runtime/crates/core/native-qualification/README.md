@@ -1,0 +1,11 @@
+# Native console qualification
+
+Run from the core crate as a standard logged-in desktop user on an idle test machine. Use a disposable directory in a private, non-group-writable home directory. The fixture has no network listener and does not start the host, change a service, or write an operator grant.
+
+Build the transport for the matching target using its locked manifest. Prefer the exact worker from the host build output when qualifying a package. The Windows image is embedded in the signed native host generation. macOS signs the worker before embedding and bundles an identical copy. On macOS verify the application and nested executable signatures and compare the bundled worker with that build output before testing.
+
+Run `python3 native-qualification/prepare.py NEW_DIRECTORY WORKER`. The fixture takes the original transport source, token and permission checks from this checkout. The alternate provider type is reduced to the two fields used by the verification function. The fixture does not exercise a trusted native provider or an installed service. Generate a lockfile in the new directory and build the tests with `cargo test --release --locked --no-run`. On macOS place a copy of that same signed worker named `console-transport` next to the reported test executable and preserve its execute bits. Run the test executable with `--test-threads=1`.
+
+Windows tests check the actual desktop token, a suspended child, a missing handle, AppContainer token and SID, empty capabilities, IPC readiness, unexpected messages, and kernel access checks against the machine approval ACL in memory. The test runner terminates only its own suspended child. Temporary AppContainer profiles and staged images are removed on normal exit.
+
+macOS tests require the logged-in console UID, a matching worker and a successful deny-by-default sandbox startup. Keep the real recovery store untouched. Qualifying the actual operator tools requires separate disposable administrator machines. Test cancellation, an exact pending request, withdrawal, account mismatch, completed recovery and replay with a test-only account. Recheck recovery after restarting into the matching package. Never reuse a production account, recovery verifier or certificate.

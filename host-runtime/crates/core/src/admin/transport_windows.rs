@@ -17,7 +17,8 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation},
     Security::{
-        FreeSid, GetTokenInformation, Isolation::DeriveAppContainerSidFromAppContainerName,
+        FreeSid, GetTokenInformation,
+        Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
         SECURITY_CAPABILITIES, TOKEN_QUERY, TokenIsAppContainer,
     },
     System::{Pipes::CreatePipe, Threading::*},
@@ -54,6 +55,23 @@ pub(super) struct Worker {
     _process: Process,
     _stop: mpsc::Sender<()>,
     _image: Image,
+    _profile: ContainerProfile,
+}
+impl Worker {
+    pub(super) fn startup_failure(&self, error: io::Error) -> io::Error {
+        let mut code = 0;
+        // SAFETY: Worker owns the child until after this diagnostic.
+        unsafe {
+            let process = self._process.0.as_raw_handle();
+            if WaitForSingleObject(process, 250) == 0 && GetExitCodeProcess(process, &mut code) != 0
+            {
+                return io::Error::other(format!(
+                    "console worker exited before readiness ({code:#x})"
+                ));
+            }
+        }
+        error
+    }
 }
 fn pair(input: bool) -> io::Result<(File, File)> {
     let (mut r, mut w) = (null_mut(), null_mut());
@@ -73,6 +91,16 @@ fn pair(input: bool) -> io::Result<(File, File)> {
             return Err(io::Error::last_os_error());
         }
         Ok((child, host))
+    }
+}
+struct ContainerProfile(Vec<u16>);
+impl Drop for ContainerProfile {
+    fn drop(&mut self) {
+        // Delete only a profile this invocation successfully created, after
+        // the pinned worker has exited and the image has been retired.
+        unsafe {
+            DeleteAppContainerProfile(self.0.as_ptr());
+        }
     }
 }
 struct Sid(*mut std::ffi::c_void);
@@ -267,6 +295,44 @@ fn stage(sid: &Sid, bytes: &[u8]) -> io::Result<Image> {
     file.sync_all()?;
     Ok(image)
 }
+// CreateProcess constructs container-specific paths from known directories.
+// Pass only those non-secret OS locations. Never inherit the host environment.
+fn environment() -> io::Result<Vec<u16>> {
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
+    let mut block = Vec::new();
+    for (key, id) in [
+        ("APPDATA=", FOLDERID_RoamingAppData),
+        ("LOCALAPPDATA=", FOLDERID_LocalAppData),
+        ("ProgramData=", FOLDERID_ProgramData),
+        ("SystemRoot=", FOLDERID_Windows),
+        ("TEMP=", FOLDERID_LocalAppData),
+        ("TMP=", FOLDERID_LocalAppData),
+        ("USERPROFILE=", FOLDERID_Profile),
+        ("windir=", FOLDERID_Windows),
+    ] {
+        block.extend(key.encode_utf16());
+        let mut value = null_mut();
+        // SAFETY: the known folder API returns a COM-allocated UTF-16 string.
+        unsafe {
+            if SHGetKnownFolderPath(&id, 0, null_mut(), &mut value) < 0 || value.is_null() {
+                return Err(invalid());
+            }
+            let mut n = 0;
+            while *value.add(n) != 0 {
+                block.push(*value.add(n));
+                n += 1;
+            }
+            CoTaskMemFree(value.cast());
+        }
+        if key == "TEMP=" || key == "TMP=" {
+            block.extend("\\Temp".encode_utf16());
+        }
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
 pub(super) fn spawn() -> io::Result<Worker> {
     let name: Vec<u16> = format!("Streaming.Console.{}", unique()?)
         .encode_utf16()
@@ -276,17 +342,38 @@ pub(super) fn spawn() -> io::Result<Worker> {
     // We retain the suspended process until the OS token has been checked.
     unsafe {
         let mut sid = null_mut();
-        if DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) < 0 || sid.is_null() {
-            return Err(invalid());
+        // A derived SID alone need not have an OS container namespace.
+        // Never adopt an existing profile, even after a name collision.
+        let hr = CreateAppContainerProfile(
+            name.as_ptr(),
+            name.as_ptr(),
+            name.as_ptr(),
+            null(),
+            0,
+            &mut sid,
+        );
+        if hr != 0 || sid.is_null() {
+            return Err(io::Error::other(format!(
+                "create isolated console profile ({hr:#x})"
+            )));
         }
+        let profile = ContainerProfile(name);
         let sid = Sid(sid);
         let binary = include_bytes!(concat!(env!("OUT_DIR"), "/console-transport"));
-        let image = stage(&sid, binary)?;
+        let image = stage(&sid, binary)
+            .map_err(|e| io::Error::other(format!("stage restricted console: {e}")))?;
         let path = image.0.join("console-transport.exe");
         // Hold a read-only, non-replaceable handle across verification and launch.
         let _pin = OpenOptions::new().read(true).share_mode(1).open(&path)?;
         verify_installed(&path, binary)?;
-        let exe: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let full: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let dos = full.strip_prefix(&[92u16, 92, 63, 92]).unwrap_or(&full);
+        let exe: Vec<u16> = dos.iter().copied().chain([0]).collect();
+        let mut command: Vec<u16> = [34]
+            .into_iter()
+            .chain(dos.iter().copied())
+            .chain([34, 0])
+            .collect();
         let directory: Vec<u16> = path
             .parent()
             .ok_or_else(invalid)?
@@ -322,24 +409,27 @@ pub(super) fn spawn() -> io::Result<Worker> {
         startup.StartupInfo.hStdInput = handles[0];
         startup.StartupInfo.hStdOutput = handles[1];
         let mut pi = PROCESS_INFORMATION::default();
-        let env = [0u16, 0];
+        let env = environment()?;
         if CreateProcessW(
             exe.as_ptr(),
-            null_mut(),
+            command.as_mut_ptr(),
             null(),
             null(),
             1,
             CREATE_SUSPENDED
                 | CREATE_UNICODE_ENVIRONMENT
                 | EXTENDED_STARTUPINFO_PRESENT
-                | CREATE_NO_WINDOW,
+                | DETACHED_PROCESS,
             env.as_ptr().cast(),
             directory.as_ptr(),
             &startup.StartupInfo,
             &mut pi,
         ) == 0
         {
-            return Err(io::Error::last_os_error());
+            return Err(io::Error::other(format!(
+                "launch restricted console: {}",
+                io::Error::last_os_error()
+            )));
         }
         let process = Process(Arc::new(OwnedHandle::from_raw_handle(pi.hProcess)));
         let thread = OwnedHandle::from_raw_handle(pi.hThread);
@@ -359,6 +449,75 @@ pub(super) fn spawn() -> io::Result<Worker> {
             _process: process,
             _stop: stop,
             _image: image,
+            _profile: profile,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, *},
+        System::Registry::*,
+    };
+    // Ask the Windows access checker about our actual restricted worker and
+    // test account tokens. No registry key is created or modified.
+    fn access(process: HANDLE, desired: u32) -> io::Result<bool> {
+        let (mut raw, mut copy, mut sd) = (null_mut(), null_mut(), null_mut());
+        // SAFETY: owned token handles are released after the access check.
+        // The identification copy is never applied to a thread or process.
+        unsafe {
+            if OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &mut raw) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = OwnedHandle::from_raw_handle(raw);
+            if DuplicateToken(token.as_raw_handle(), SecurityIdentification, &mut copy) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let check = OwnedHandle::from_raw_handle(copy);
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                windows_sys::w!("O:BAG:BAD:P(A;;KA;;;BA)(A;;KA;;;SY)(A;;KR;;;BU)"),
+                1,
+                &mut sd,
+                null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let mapping = GENERIC_MAPPING {
+                GenericRead: KEY_READ,
+                GenericWrite: KEY_WRITE,
+                GenericExecute: KEY_EXECUTE,
+                GenericAll: KEY_ALL_ACCESS,
+            };
+            let mut buffer = [0usize; 128];
+            let (mut len, mut granted, mut ok) = (size_of_val(&buffer) as u32, 0, 0);
+            let result = AccessCheck(
+                sd,
+                check.as_raw_handle(),
+                desired,
+                &mapping,
+                buffer.as_mut_ptr().cast(),
+                &mut len,
+                &mut granted,
+                &mut ok,
+            );
+            let err = io::Error::last_os_error();
+            LocalFree(sd);
+            if result == 0 {
+                return Err(err);
+            }
+            Ok(ok != 0 && granted & desired == desired)
+        }
+    }
+    #[test]
+    fn machine_approval_is_unavailable_to_the_transport() {
+        let worker = super::super::ready().expect("confined process");
+        let handle = worker._process.0.as_raw_handle();
+        assert!(!access(handle, KEY_QUERY_VALUE).unwrap());
+        assert!(!access(handle, KEY_SET_VALUE).unwrap());
+        assert!(access(unsafe { GetCurrentProcess() }, KEY_QUERY_VALUE).unwrap());
     }
 }

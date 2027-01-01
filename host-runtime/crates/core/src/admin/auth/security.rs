@@ -313,7 +313,7 @@ impl Auth {
 
     // Only local recovery can use offline codes. Each code is 128 random
     // bits and consumed in a protected compare-and-swap before dispatch.
-    fn consume_code(&self, raw: &str) -> Result<(), Fault> {
+    fn consume_code(&self, raw: &str, recovery: Option<(&str, String)>) -> Result<(), Fault> {
         let hash = fingerprint(raw);
         self.edit(|a| {
             if let Some(i) = a
@@ -329,8 +329,18 @@ impl Auth {
             // random code digest outside the browser, for one use only.
             if raw.len() == 32
                 && raw.bytes().all(|b| b.is_ascii_hexdigit())
-                && std::env::var("STREAMING_ADMIN_RECOVERY_SHA256")
-                    .is_ok_and(|v| bool::from(v.as_bytes().ct_eq(hash.as_bytes())))
+                && recovery.is_some_and(|(selector, account)| {
+                    #[cfg(any(test, windows, target_os = "macos"))]
+                    {
+                        super::super::operator::approved(selector, &account, &hash)
+                    }
+                    #[cfg(all(not(test), target_os = "linux"))]
+                    {
+                        let _ = (selector, account);
+                        std::env::var("STREAMING_ADMIN_RECOVERY_SHA256")
+                            .is_ok_and(|v| bool::from(v.as_bytes().ct_eq(hash.as_bytes())))
+                    }
+                })
                 && !a.security.used_recovery.contains(&hash)
             {
                 a.security.used_recovery.push(hash);
@@ -367,7 +377,18 @@ impl Auth {
                     return Err(Fault::Forbidden);
                 }
                 self.throttle(peer)?;
-                self.consume_code(raw)?;
+                let recovery = if action == Action::Identity
+                    && req.method == "POST"
+                    && req.path == "/api/security/recover"
+                {
+                    Some((
+                        id,
+                        fingerprint(req.json()?["newUsername"].as_str().ok_or(Fault::Invalid)?),
+                    ))
+                } else {
+                    None
+                };
+                self.consume_code(raw, recovery)?;
                 self.success(peer);
                 return Ok(None);
             }
@@ -427,7 +448,7 @@ impl Auth {
             }
             let web = verifier(rp.ok_or(Fault::EnrollmentRequired)?, &audience.host)?;
             self.throttle(peer)?;
-            self.consume_code(req.header("x-owner-code"))?;
+            self.consume_code(req.header("x-owner-code"), None)?;
             self.success(peer);
             let excluded = keys.iter().map(|k| k.cred_id().clone()).collect();
             let (options, state) = web
@@ -465,7 +486,9 @@ impl Auth {
             },
         );
         let mut response = Response::json(
-            json!({"challenge":id,"action":action.name(),"registration":action==Action::Enroll,"options":options,"offline":allow_code && local}),
+            json!({"challenge":id,"action":action.name(),"registration":action==Action::Enroll,"options":options,"offline":allow_code && local,
+                "operatorRecovery":cfg!(any(windows,target_os="macos")) && allow_code && local &&
+                    action==Action::Identity && req.method=="POST" && req.path=="/api/security/recover"}),
         );
         response.status = "428 Precondition Required";
         Ok(Some(response))

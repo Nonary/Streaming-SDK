@@ -252,6 +252,94 @@ fn admitted_lan_browser_is_limited_and_does_not_inherit_owner_authority() {
     }
     console.auth.logout(id).unwrap();
     assert!(invoke(Operation::PatchConfig, json!({"locale":"fr"})).is_err());
+    // Machine-issued recovery is separate from the user's saved codes.
+    // Exercise the same typed broker and real account store, substituting
+    // only the OS-owned file/registry value for this test thread.
+    let (_, _, recovery_csrf) = console.auth.context("", &local).unwrap();
+    let recover = |challenge: &str, code: &str, account: &str| {
+        let body = serde_json::to_vec(
+            &json!({"newUsername":account,"newPassword":password,"confirmNewPassword":password}),
+        )
+        .unwrap();
+        let call = Call {
+            operation: Operation::PostSecurityRecover,
+            length: body.len(),
+            query: String::new(),
+            headers: [
+                ("host".into(), local.host.clone()),
+                ("content-type".into(), "application/json".into()),
+                ("x-csrf-token".into(), recovery_csrf.clone()),
+                ("x-owner-challenge".into(), challenge.into()),
+                ("x-owner-code".into(), code.into()),
+            ]
+            .into(),
+        };
+        let req = transport::validated(call, body).unwrap();
+        console.management(&req, None, bind.ip())
+    };
+    let next = || {
+        let reply = recover("", "", "successor").unwrap();
+        assert!(reply.status.starts_with("428"));
+        serde_json::from_slice::<Value>(&reply.body).unwrap()["challenge"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let code = "c".repeat(32);
+    let approve = |challenge: &str, user: &str| {
+        let hash = |s: &str| {
+            data_encoding::HEXLOWER.encode(
+                aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, s.as_bytes()).as_ref(),
+            )
+        };
+        let value = format!(
+            "recover-owner-v1\n{challenge}\n{}\n{}\n",
+            hash(user),
+            hash(&code)
+        );
+        operator::MACHINE_RECORD.set(Some(value.into_bytes()));
+    };
+    let ticket = next();
+    approve(&ticket, "other");
+    assert!(matches!(
+        recover(&ticket, &code, "successor"),
+        Err(Fault::ProofFailed)
+    ));
+    let ticket = next();
+    approve(&ticket, "successor");
+    operator::MACHINE_RECORD.set(None);
+    assert!(matches!(
+        recover(&ticket, &code, "successor"),
+        Err(Fault::ProofFailed)
+    ));
+    let ticket = next();
+    approve(&ticket, "successor");
+    assert!(matches!(
+        recover(&ticket, &code, "different"),
+        Err(Fault::ProofFailed)
+    ));
+    let ticket = next();
+    approve(&ticket, "successor");
+    let recovered = recover(&ticket, &code, "successor").unwrap();
+    assert!(recovered.status.starts_with("200"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&recovered.body).unwrap()["ownerCodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
+    assert!(matches!(
+        recover(&ticket, &code, "successor"),
+        Err(Fault::ProofFailed)
+    ));
+    let ticket = next();
+    approve(&ticket, "successor");
+    assert!(matches!(
+        recover(&ticket, &code, "successor"),
+        Err(Fault::ProofFailed)
+    ));
+    operator::MACHINE_RECORD.set(None);
     drop(service);
     fs::remove_dir_all(assets).unwrap();
 }

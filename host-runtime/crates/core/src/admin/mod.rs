@@ -9,6 +9,7 @@ pub(crate) mod isolated;
 pub use core_updates::CoreUpdates;
 mod display_layout;
 mod library;
+mod operator;
 mod phone;
 mod plugins;
 #[cfg(target_os = "linux")]

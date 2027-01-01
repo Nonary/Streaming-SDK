@@ -155,7 +155,10 @@ pub(super) fn validated(call: Call, body: Vec<u8>) -> io::Result<Request> {
 
 fn ready() -> io::Result<process::Worker> {
     let mut worker = process::spawn()?;
-    if protocol::expect(&mut worker.pipe, Tag::Ready, 32)? != b"owner-console/1" {
+    let greeting = protocol::expect(&mut worker.pipe, Tag::Ready, 32);
+    #[cfg(windows)]
+    let greeting = greeting.map_err(|error| worker.startup_failure(error));
+    if greeting? != b"owner-console/1" {
         return Err(invalid());
     }
     Ok(worker)
