@@ -295,13 +295,46 @@ impl Package {
 
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn installed_worker(&self) -> Result<Option<VerifiedModule>, Error> {
+        Ok(self.verified_selection()?.and_then(|(_, module)| module))
+    }
+
+    fn verified_selection(&self) -> Result<Option<(Release, Option<VerifiedModule>)>, Error> {
         let Some(release) = self.selected()? else {
             return Ok(None);
         };
-        self.verify_image(
-            &release,
-            read_regular_file(&self.image(&release), self.limit())?,
-        )
+        let open = |candidate: &Release| {
+            self.verify_image(
+                candidate,
+                read_regular_file(&self.image(candidate), self.limit())?,
+            )
+        };
+        match open(&release) {
+            Ok(module) => Ok(Some((release, module))),
+            Err(error) if self.drivers.is_none() => Err(error),
+            Err(error) => {
+                // Leave installed.json as the replay floor and expose the broken
+                // selection to diagnostics. Reverify the backup under the current
+                // pin. ConfiguredPackage still requires an exact permission review
+                // for this digest and scope, never grants from the failed image.
+                let Some(previous) = self.read("previous.json")? else {
+                    return Err(error);
+                };
+                let v = version(&previous.version)?;
+                if v <= self.base || v >= version(&release.version)? {
+                    return Err(error);
+                }
+                let Some(module) = open(&previous)?.filter(|m| m.privilege_request().is_some())
+                else {
+                    return Err(error);
+                };
+                let _ = crate::diagnostic_logger("package-updates").log_warning(
+                    "The installed worker failed verification",
+                    "The host verified the previous signed worker",
+                    "The previous build still requires its own approved permissions.",
+                );
+                Ok(Some((previous, Some(module))))
+            }
+        }
     }
 
     /// Only the explicitly pinned distribution bundle can start outside a sandbox.
@@ -318,14 +351,9 @@ impl Package {
     }
 
     pub fn verified_version(&self) -> Result<String, Error> {
-        let Some(release) = self.selected()? else {
-            return Ok(self.base.to_string());
-        };
-        self.verify_image(
-            &release,
-            read_regular_file(&self.image(&release), self.limit())?,
-        )?;
-        Ok(release.version)
+        Ok(self
+            .verified_selection()?
+            .map_or_else(|| self.base.to_string(), |(release, _)| release.version))
     }
 
     pub fn newer(&self, release: &Release) -> Result<bool, Error> {
@@ -503,12 +531,13 @@ impl Package {
         let reviewed = self.check_selection(release, db, true)?;
         let retiring = if reviewed {
             let previous = self.read("previous.json")?;
+            let working = self.verified_selection()?.map(|(release, _)| release);
             atomic_write(
                 &self.directory.join("previous.json"),
-                &serde_json::to_vec(&old)?,
+                &serde_json::to_vec(&working)?,
                 false,
             )?;
-            previous
+            if working == old { previous } else { old }
         } else {
             old
         };

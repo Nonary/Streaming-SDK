@@ -940,6 +940,27 @@ fn signed_updates_carry_only_current_grants_from_original_through_automatic_inst
     assert!(same["error"].is_null());
     assert_ne!(current().artifact, renewed.artifact);
     assert_eq!(current().approved, renewed.approved);
+    // Simulate loss of the new image after selection. A verified, approved
+    // worker must survive, without lowering the installation replay floor.
+    let store = fs::read_dir(fixture.root.join("store"))
+        .unwrap()
+        .map(|dir| dir.unwrap().path())
+        .find(|dir| dir.join("previous.json").is_file())
+        .unwrap();
+    let latest = package
+        .verify_release(&fs::read(store.join("installed.json")).unwrap())
+        .unwrap();
+    let file = store.join(latest.filename().trim_end_matches(".bin"));
+    let saved = fs::read(&file).unwrap();
+    fs::write(&file, b"incomplete").unwrap();
+    let recovered = current();
+    assert_eq!(recovered.artifact, renewed.artifact);
+    assert_eq!(recovered.status, Status::Approved);
+    assert_eq!(recovered.approved, renewed.approved);
+    assert_eq!(package.verified_version().unwrap(), "2.0.0");
+    assert!(!package.newer(&latest).unwrap());
+    fs::write(file, saved).unwrap();
+
     let reduced = update("2.0.2", &image(4, &[], &[]));
     assert_eq!(reduced["installed"], "2.0.2");
     assert!(current().approved.is_empty());
