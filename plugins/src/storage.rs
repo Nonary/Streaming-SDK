@@ -252,6 +252,24 @@ fn android_launcher(exe: &Path) -> bool {
             .is_some_and(|name| name.as_encoded_bytes().starts_with(b"app_process"))
 }
 
+// A frozen portable install keeps all generations under its own data
+// directory. Only derive this from the canonical executable, never metadata.
+fn portable_root(package: &Path) -> Option<&Path> {
+    let id = package.parent()?;
+    let store = id.parent()?;
+    let data = store.parent()?;
+    let digest = id.file_name()?.to_str()?;
+    (package.file_name()? == "image"
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && store.file_name()? == ".generations"
+        && data.file_name()? == "data")
+        .then(|| data.parent())
+        .flatten()
+}
+
 fn resolve(
     id: &str,
     exe: &Path,
@@ -262,6 +280,7 @@ fn resolve(
     // Use the actual executable, not cwd (nor argv[0], launcher path, or a path in metadata).
     let exe = exe.canonicalize()?;
     let package = exe.parent().ok_or("backend directory unavailable")?;
+    let package = portable_root(package).unwrap_or(package);
     let portable = !system_launcher(&exe)
         && match fs::symlink_metadata(package.join("portable.dat")) {
             Ok(m) if m.is_file() && plain(&m) => true,
@@ -612,6 +631,20 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(portable, pkg.canonicalize().unwrap().join("data/plugins"));
+        let image = pkg
+            .join("data/.generations")
+            .join("a".repeat(64))
+            .join("image");
+        fs::create_dir_all(&image).unwrap();
+        let backend = image.join("backend");
+        fs::write(&backend, []).unwrap();
+        assert_eq!(
+            resolve(APP_ID, &backend, Platform::Xdg, &|_| None, true)
+                .unwrap()
+                .unwrap(),
+            portable
+        );
+        assert!(portable_root(&image.join("subdir")).is_none());
         fs::write(portable.join("fixture"), b"portable copy").unwrap();
         let moved = tmp.path().join("moved package");
         fs::rename(pkg, &moved).unwrap();
@@ -625,7 +658,7 @@ mod tests {
         );
         assert_eq!(fs::read(pair).unwrap(), b"existing identity");
         assert_eq!(fs::read(pending).unwrap(), b"pending approval");
-        assert_eq!(fs::read_dir(moved.join("data")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(moved.join("data")).unwrap().count(), 2);
     }
 
     #[test]

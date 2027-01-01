@@ -1,4 +1,5 @@
 #pragma once
+#include "generationpath.h"
 #include "closingprocesses.h"
 #include "pluginsandbox.h"
 #include <QDir>
@@ -519,7 +520,7 @@ public:
   }
   Q_INVOKABLE QVariantMap localFilters() const {
     if (!localFiltersAllowed()) return {};
-    const auto package = QFileInfo(program).absolutePath();
+    const auto package = StreamingQt::portablePackage(QFileInfo(program).absolutePath());
     const auto data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (data.isEmpty()) return {};
     const bool portable = QFile::exists(package + "/portable.dat");
