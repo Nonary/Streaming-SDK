@@ -1168,6 +1168,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-bootstrap"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "streaming-client-decode"
 version = "0.1.0"
 dependencies = [
