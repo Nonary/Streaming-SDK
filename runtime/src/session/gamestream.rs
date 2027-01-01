@@ -650,15 +650,19 @@ impl SessionProvider for Session {
             requested,
         }))
     }
-    fn desktop(&self) -> crate::desktop::Link {
-        crate::desktop::Link::new(send_desktop, || {
-            (if extended::active() {
-                extended::flags()
-            } else {
-                unsafe { LiGetHostFeatureFlags() }
-            }) & 1
-                != 0
-        })
+    fn desktop(&self, allow_input: bool) -> crate::desktop::Link {
+        crate::desktop::Link::new(
+            send_desktop,
+            || {
+                (if extended::active() {
+                    extended::flags()
+                } else {
+                    unsafe { LiGetHostFeatureFlags() }
+                }) & 1
+                    != 0
+            },
+            allow_input,
+        )
     }
     fn run(self: Box<Self>, io: StreamIo<'_>) -> Result<()> {
         let Self {

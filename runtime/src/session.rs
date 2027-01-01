@@ -216,6 +216,7 @@ pub struct Options {
     pub verify_rgb: bool,
     pub stereo: bool,
     pub pad: crate::input::Intent,
+    pub no_input: bool,
     #[cfg(sdl_controllers)]
     pub haptics: Option<crate::HapticsOutput>,
     pub desktop: crate::desktop::Intent,
@@ -332,7 +333,11 @@ pub fn stream(
     let output = options.video_output(mode, providers);
     let mut reveal_on_connect = output.hide_until_connected;
     #[cfg(sdl_controllers)]
-    let haptics = options.haptics.take().or_else(crate::HapticsOutput::probe);
+    let haptics = if options.no_input {
+        None
+    } else {
+        options.haptics.take().or_else(crate::HapticsOutput::probe)
+    };
     let result = with_output(false, signal, &options.decoder, output, |playback| {
         if playback.quit_requested(signal) {
             return Ok(());
@@ -358,7 +363,7 @@ pub fn stream(
                     ),
                 );
         }
-        let desktop = session.desktop();
+        let desktop = session.desktop(!options.no_input);
         #[cfg(windows)]
         desktop.set_hosted(options.hosted_pointer);
         playback.capture(desktop.clone(), options.desktop, desktop_mappers)?;
@@ -463,13 +468,23 @@ pub fn stream(
             }
         }
         #[cfg(sdl_controllers)]
-        let (mut pad_capture, pad_feed, pad_intent, pads) = crate::input::Capture::open(
-            options.pad,
-            playback.input_focused(),
-            controllers,
-            plan.attributes,
-            haptics,
-        )?;
+        let (mut pad_capture, pad_feed, pad_intent, pads) = if options.no_input {
+            (
+                None,
+                crate::input::PadFeed::default(),
+                crate::input::Intent::default(),
+                crate::input::LaunchPads::default(),
+            )
+        } else {
+            let (capture, feed, intent, pads) = crate::input::Capture::open(
+                options.pad,
+                playback.input_focused(),
+                controllers,
+                plan.attributes,
+                haptics,
+            )?;
+            (Some(capture), feed, intent, pads)
+        };
         #[cfg(not(sdl_controllers))]
         let (pad_intent, pads) = (options.pad, crate::input::LaunchPads::default());
         let cancellation = Cancellation::default();
@@ -531,22 +546,28 @@ pub fn stream(
                     break Ok(());
                 }
                 #[cfg(sdl_controllers)]
-                if let Err(e) = pad_capture.refresh_viewer(
-                    playback.input_focused(),
-                    playback.pad_buttons(),
-                    &playback.viewer,
-                    playback.focused_panel(),
-                ) {
+                if let Some(capture) = pad_capture.as_mut()
+                    && let Err(e) =
+                        capture.refresh_viewer(
+                            playback.input_focused(),
+                            playback.pad_buttons(),
+                            &playback.viewer,
+                            playback.focused_panel(),
+                        )
+                {
                     // Follow the same teardown path as a failed video frame.
                     break Err(e);
                 }
                 #[cfg(sdl_controllers)]
-                if pad_capture.feedback_ready()
+                if pad_capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.feedback_ready())
                     && let Some((at, report)) = desktop.take_feedback().or(wire::take_feedback())
                     && desktop.live()
                     && playback.input_focused()
+                    && let Some(capture) = pad_capture.as_mut()
                 {
-                    pad_capture.local_feedback(at, report);
+                    capture.local_feedback(at, report);
                 }
                 if let Some(oracle) = playback.oracle.as_ref()
                     && let Err(error) = oracle.check_deadline()

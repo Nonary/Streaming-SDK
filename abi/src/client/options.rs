@@ -191,6 +191,7 @@ impl Options {
                     .ok_or_else(|| Error::invalid("invalid desktop settings"))?,
                 None => Default::default(),
             },
+            no_input: false,
             face_map: self.face_map.map(|s| SignedFaceMap {
                 directory: s.directory,
                 publisher_key: s.publisher_key,

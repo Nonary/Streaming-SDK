@@ -171,7 +171,7 @@ struct State {
     held: Held,
 }
 #[derive(Clone)]
-pub struct Link(Arc<Mutex<State>>);
+pub struct Link(Arc<Mutex<State>>, bool);
 pub struct Live(Link);
 impl Drop for Live {
     fn drop(&mut self) {
@@ -186,6 +186,7 @@ impl Link {
     pub(crate) fn new(
         send: impl Fn(Message<'_>) -> bool + Send + Sync + 'static,
         contacts: fn() -> bool,
+        allow_input: bool,
     ) -> Self {
         Self(Arc::new(Mutex::new(State {
             active: false,
@@ -201,7 +202,7 @@ impl Link {
                 keys: Default::default(),
                 buttons: Default::default(),
             },
-        })))
+        })), allow_input)
     }
     // This hint comes from the authenticated launch, never a saved user
     // preference. Keep it scoped to the link and out of public DesktopOptions.
@@ -235,7 +236,8 @@ impl Link {
         self.0.lock().ok()?.feedback.take()
     }
     fn use_active(&self, f: impl FnOnce(&mut Held)) {
-        if let Ok(mut s) = self.0.lock()
+        if self.1
+            && let Ok(mut s) = self.0.lock()
             && s.active
         {
             f(&mut s.held)
@@ -954,6 +956,7 @@ mod tests {
                 true
             },
             || false,
+            true,
         );
         let live = link.open();
         let mappers =
@@ -1109,7 +1112,7 @@ mod tests {
     }
     #[test]
     fn local_feedback_is_bounded_and_owned_by_the_active_link() {
-        let link = Link::new(|_| true, || false);
+        let link = Link::new(|_| true, || false, true);
         let pulse = LocalFeedback {
             low: 7,
             high: 9,
@@ -1132,7 +1135,7 @@ mod tests {
     }
     #[test]
     fn stopped_link_never_accepts_reports() {
-        let l = Link::new(|_| true, || false);
+        let l = Link::new(|_| true, || false, true);
         let mut count = 0;
         l.use_active(|_| count += 1);
         let live = l.open();
@@ -1140,6 +1143,16 @@ mod tests {
         drop(live);
         l.use_active(|_| count += 1);
         assert_eq!(count, 1)
+    }
+    #[test]
+    fn no_input_link_drops_reports_while_the_stream_stays_live() {
+        let link = Link::new(|_| true, || false, false);
+        let live = link.open();
+        let mut called = false;
+        link.use_active(|_| called = true);
+        assert!(link.live());
+        assert!(!called);
+        drop(live);
     }
 }
 
@@ -1154,6 +1167,7 @@ fn remapped_keys_release_the_held_destination_once() {
             true
         },
         || false,
+        true,
     );
     let _live = link.open();
     link.use_active(|h| {

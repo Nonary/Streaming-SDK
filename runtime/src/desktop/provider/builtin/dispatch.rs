@@ -20,6 +20,7 @@ fn replay(video: &sdl2::VideoSubsystem, custom: bool) -> Result<()> {
             true
         },
         || false,
+        true,
     );
     let _live = link.open();
     let p = Intent {

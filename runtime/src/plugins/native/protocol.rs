@@ -326,11 +326,12 @@ impl SessionProvider for Native {
             ..Default::default()
         })
     }
-    fn desktop(&self) -> crate::desktop::Link {
+    fn desktop(&self, allow_input: bool) -> crate::desktop::Link {
         let tx = self.events.clone();
         crate::desktop::Link::new(
             move |m| tx.send(m),
             if self.contacts { || true } else { || false },
+            allow_input,
         )
     }
     fn run(self: Box<Self>, io: StreamIo<'_>) -> Result<()> {

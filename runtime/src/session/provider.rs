@@ -36,7 +36,7 @@ pub(crate) trait SessionProvider: Send {
     ) -> Option<Box<dyn Outputs>> {
         None
     }
-    fn desktop(&self) -> Link;
+    fn desktop(&self, allow_input: bool) -> Link;
     fn run(self: Box<Self>, io: StreamIo<'_>) -> Result<()>;
 }
 
@@ -188,7 +188,7 @@ pub(crate) fn check_ingress(pump: impl FnOnce(&StreamIo<'_>) -> i32) {
     let _guard = super::tests::TRANSPORT.lock().unwrap();
     let cancellation = Cancellation::default();
     let progress = ConnectionProgress::default();
-    let link = Link::new(|_| false, || false);
+    let link = Link::new(|_| false, || false, true);
     let _live = link.open();
     let io = StreamIo {
         cancellation: &cancellation,
@@ -237,7 +237,7 @@ pub(crate) fn without_video(
 ) -> Result<()> {
     let cancellation = Cancellation::default();
     let progress = ConnectionProgress::default();
-    let desktop = session.desktop();
+    let desktop = session.desktop(!options.no_input);
     let (sound, mut output) = sound();
     let io = StreamIo {
         cancellation: &cancellation,

@@ -131,7 +131,7 @@ const USAGE: &str = "Usage: {program} <command>\n\
       [--presentation=MODE,VSYNC,PACING] [--vrr=SETTINGS] [--ultra-low-latency | --fixed-composition-control (Windows)]
       [--stats] [--overlay] [--stats-layout=JSON-FILE] [--timing-feed=NEW-FILE] [--trace-dir=DIR]
       [--audio | --channels=N | --channel-mask=MASK] [--host-speakers] [--mute-inactive] [--optimize]
-      [--pad=SWAP,FORCE,BACKGROUND,MOUSE] [--desktop=ABSOLUTE,SWAP,REVERSE,GRAB,TRACKPAD]
+      [--pad=SWAP,FORCE,BACKGROUND,MOUSE] [--desktop=ABSOLUTE,SWAP,REVERSE,GRAB,TRACKPAD] [--no-input]
       [--managed-plugins] [--grayscale | --post-process=DIR --plugin-key=TRUSTED-PUBLIC.pem]
       [--pad-map=DIR (requires --plugin-key)]
       SDL options [--repair-tolerance-us=US] [--verify-rgb] Linux options [--vaapi[=DEVICE]] [--wayland-feedback]\n\

@@ -52,6 +52,7 @@ fn delivery(root: &Path, sandbox: bool) -> Result<()> {
             true
         },
         || false,
+        true,
     );
     let live = link.open();
     let slot = Slot::Desktop;

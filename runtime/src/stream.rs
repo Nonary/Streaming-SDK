@@ -101,6 +101,8 @@ pub struct Stream {
     /// Keyboard and pointer behavior. Set `grab` to 0 for off, 1 for
     /// fullscreen only or 2 for always.
     pub desktop: DesktopOptions,
+    /// Drop all keyboard, pointer, touch, pen and controller input for this stream.
+    pub no_input: bool,
     pub managed_plugins: bool,
     pub post_process: Option<PostProcess>,
     /// Cannot be combined with another controller map or the built-in swap.
@@ -216,6 +218,7 @@ impl Stream {
             options.haptics = self.haptics;
         }
         options.desktop = self.desktop;
+        options.no_input = self.no_input;
         options.mode = self.mode;
         options.profile_name = self.profile;
         options.bitrate_kbps = self.bitrate_kbps;
@@ -333,6 +336,7 @@ impl Stream {
                     request.desktop =
                         DesktopOptions::parse(value).ok_or("invalid mouse and keyboard request")?
                 }
+                ("--no-input", None) if !request.no_input => request.no_input = true,
                 ("--pad", Some(value)) => {
                     request.controller =
                         ControllerOptions::parse(value).ok_or("invalid controller request")?
@@ -400,6 +404,7 @@ mod tests {
                 grab: 2,
                 trackpad: true,
             },
+            no_input: true,
             resume: Some(false),
             library_host: Some("a".into()),
             invocation: Some(vec![0, 0xff]),
@@ -419,6 +424,7 @@ mod tests {
             "--grayscale",
             "--pad=1,0,1,1",
             "--desktop=1,1,1,2,1",
+            "--no-input",
             "--launch",
             "--library-host=61",
             "--invocation=00ff",
@@ -440,6 +446,7 @@ mod tests {
             let desktop = options.desktop;
             assert!(desktop.absolute && desktop.swap && desktop.reverse && desktop.trackpad);
             assert_eq!(desktop.grab, 2);
+            assert!(options.no_input);
             assert_eq!(options.resume_requested, Some(false));
             assert_eq!(options.library_host.as_deref(), Some("a"));
             assert_eq!(options.invocation, Some(vec![0, 0xff]));
@@ -458,6 +465,7 @@ mod tests {
             assert_eq!(options.channels, Some(300));
             assert_eq!(options.bitrate_kbps, Some(7_000_000_000));
             assert_eq!(options.pad.force, cfg!(windows));
+            assert!(!options.no_input);
             assert!(options.decoder_policy.is_none());
             assert!(!options.stereo && !options.stats && !options.launcher_handoff);
         }
@@ -485,6 +493,7 @@ mod tests {
             ["--audio", "--channels=2"],
             ["--audio", "--channel-mask=3"],
             ["--decoder=auto", "--decoder=hardware"],
+            ["--no-input", "--no-input"],
             ["--launch", "--resume"],
             ["--ultra-low-latency", "--fixed-composition-control"],
         ] {
@@ -495,6 +504,7 @@ mod tests {
             "--trace-dir=relative",
             "--pad=2,0,0,1",
             "--desktop=0,0,0,3,0",
+            "--no-input=false",
             "--decoder",
             "--audio=false",
             "--stats=no",
