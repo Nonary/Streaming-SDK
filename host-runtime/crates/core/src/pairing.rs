@@ -64,6 +64,7 @@ impl GreeterClient {
 
 /// Shared by both listeners and the host's local operator interface.
 pub struct Pairing {
+    pub(crate) activity: crate::activity::Activity,
     pub(crate) discovery_only: bool,
     #[cfg(moonlight_host)]
     pub(crate) handoff: Option<Arc<crate::handoff::ConsoleHandoff>>,
@@ -343,6 +344,7 @@ impl Pairing {
             library_source: Box::new(streaming_host_steam_library::SteamProvider::default()),
             steam_artwork_broker: None,
             host,
+            activity: Default::default(),
             attempts: Mutex::default(),
             #[cfg(moonlight_host)]
             extensions: Default::default(),
@@ -677,7 +679,7 @@ impl Pairing {
         {
             let mut attempts = self.live();
             self.check_pairing()?;
-            if server_stopping.load(Ordering::Acquire) {
+            if server_stopping.load(Ordering::Acquire) || self.activity.enter().is_none() {
                 let _ = self.logger.log_warning(
                     "Could not start pairing",
                     "The web service is shutting down",
@@ -1094,6 +1096,14 @@ impl Pairing {
                 .and_then(serde_json::Value::as_bool)
                 == Some(true)
         })
+    }
+
+    /// Close admission atomically with the last session, retained game,
+    /// worker, calibration and outstanding pairing exchange leaving.
+    pub fn retire_for_update(&self) -> bool {
+        let Ok(attempts) = self.attempts.try_lock() else { return false };
+        let now = Instant::now();
+        !attempts.values().any(|a| a.expires > now) && self.activity.retire_if_idle()
     }
 
     pub fn session_status(&self) -> SessionStatus {

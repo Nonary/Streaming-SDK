@@ -173,7 +173,7 @@ impl Workers {
         // Keep discovery and certificate confirmation available even at the
         // maximum live PIN capacity. The admin listener never waits for a PIN.
         let count = if matches!(protocol, "http" | "https") {
-            crate::pairing_policy::current().listener_threads()
+            crate::pairing_policy::listener_threads()
         } else {
             4
         };

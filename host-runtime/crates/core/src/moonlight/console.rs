@@ -109,6 +109,7 @@ impl Sessions {
         uuid: &str,
         fields: &BTreeMap<String, String>,
     ) -> Result<(), StartError> {
+        let activity = pairing.activity.enter().ok_or(StartError::Busy)?;
         let client = pairing
             .request_with_signal(
                 None,
@@ -202,6 +203,8 @@ impl Sessions {
         let game = shared::Game::default();
         // The application worker retains this reservation until its provider
         // has actually released it. Never retry a command once started.
+        let mut hooks = extensions::Bindings::default();
+        hooks.activity = Some(activity.clone());
         let running = application::launch_for_play_with_hooks(
             || {
                 let provider =
@@ -218,7 +221,7 @@ impl Sessions {
             self.logger.clone(),
             library::resource(&app),
             Instant::now() + PLAY_PREPARATION,
-            extensions::Bindings::default(),
+            hooks,
         )
         .map_err(|_| StartError::Unavailable)?;
         let _slot = self.lock();
@@ -226,6 +229,7 @@ impl Sessions {
             return Err(StartError::Busy);
         }
         *self.paused() = Some(Paused {
+            _activity: activity,
             game,
             owner: None,
             watch: extensions::Watch::default(),

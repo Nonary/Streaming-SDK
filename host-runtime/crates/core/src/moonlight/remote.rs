@@ -56,6 +56,7 @@ struct Retained {
     monitor: Monitor,
     display: media::DisplayHold,
     app: library::App,
+    _activity: crate::activity::Lease,
 }
 
 pub(super) struct GameTile {
@@ -201,6 +202,7 @@ impl State {
         self.retained().insert(
             (launch.owner, monitor.slot),
             Retained {
+                _activity: launch.activity.clone(),
                 generation: Arc::downgrade(&launch.cancelled),
                 game: launch.game.clone(),
                 watch,

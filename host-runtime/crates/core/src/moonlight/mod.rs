@@ -145,6 +145,7 @@ fn effective_hdr_request(client: bool, policy: Option<&str>) -> bool {
 }
 
 pub(crate) struct Sessions {
+    activity: crate::activity::Activity,
     parallel: bool,
     primary: Arc<Channel>,
     #[cfg(any(windows, target_os = "macos"))]
@@ -181,6 +182,7 @@ struct Paused {
     mode: Mode,
     player_one: Option<input::PlayerOne>,
     limiter_backend: Arc<OnceLock<frame_limiter::Backend>>,
+    _activity: crate::activity::Lease,
 }
 
 /// An instance's cancellation flag doubles as its identity on asynchronous
@@ -211,6 +213,7 @@ struct Launch {
     display_policy: windows_display::Policy,
     limiter: Option<frame_limiter::Policy>,
     limiter_backend: Arc<OnceLock<frame_limiter::Backend>>,
+    activity: crate::activity::Lease,
 }
 
 impl Launch {
@@ -358,6 +361,7 @@ impl Sessions {
         let (finished, completion) = mpsc::channel();
         let logger = streaming_host_module_state::diagnostic_logger("moonlight-session");
         let sessions = Arc::new(Self {
+            activity: pairing.activity.clone(),
             parallel,
             primary: Arc::new(Channel::new(media_sockets, ports, logger.clone())),
             remote: remote::State::default(),
@@ -485,6 +489,7 @@ impl Sessions {
     /// Checking and setting the reservation under the launch mutex prevents a
     /// pending or active stream from racing with a new probe.
     pub(crate) fn try_calibration(&self) -> Option<CalibrationPermit<'_>> {
+        let activity = self.activity.enter()?;
         let slot = self.lock();
         if slot.is_some()
             || self.console_busy()
@@ -498,7 +503,7 @@ impl Sessions {
         }
         self.calibration_cancelled.store(false, Ordering::Release);
         drop(slot);
-        Some(CalibrationPermit { sessions: self })
+        Some(CalibrationPermit { sessions: self, _activity: activity })
     }
 
     pub(crate) fn calibration_local_ip(&self, peer: IpAddr) -> io::Result<IpAddr> {
@@ -806,6 +811,7 @@ impl Sessions {
     ) -> Result<LaunchReply, Failure> {
         use protocol::hooks::{Outcome, Stage};
         use selection::Role;
+        let _admission = pairing.activity.enter().ok_or(Failure::StreamCapacity("Host is retiring"))?;
         if pairing.handoff.as_ref().is_some_and(|h| !h.admitting()) {
             return Err(Failure::Forbidden(
                 "Console handoff already owns this stream",
@@ -1410,6 +1416,7 @@ impl Sessions {
             },
         );
         let launch = Launch {
+            activity: pairing.activity.enter().ok_or(Failure::StreamCapacity("Host is retiring"))?,
             attempt,
             game,
             display: shared_display,
@@ -1728,6 +1735,7 @@ impl Sessions {
             retained_id,
             deadline,
         );
+        hooks.activity = Some(claim.activity.clone());
         hooks.connection_id = Some(attempt);
         hooks.client = extension.clone();
         #[cfg(target_os = "linux")]
@@ -2039,6 +2047,7 @@ impl Sessions {
 }
 
 pub(crate) struct CalibrationPermit<'a> {
+    _activity: crate::activity::Lease,
     sessions: &'a Sessions,
 }
 
@@ -2138,6 +2147,7 @@ struct PlayClaim {
     channel: Arc<Channel>,
     generation: Arc<AtomicBool>,
     sockets: Option<Arc<Sockets>>,
+    activity: crate::activity::Lease,
 }
 
 impl PlayClaim {
@@ -2148,6 +2158,7 @@ impl PlayClaim {
             runtime: runtime.clone(),
             channel: channel.clone(),
             generation: launch.cancelled.clone(),
+            activity: launch.activity.clone(),
             sockets: Some(launch.sockets.take().expect("verified pending launch")),
         }
     }
@@ -2253,6 +2264,7 @@ impl PlayClaim {
             let mut watch = self.watch.take();
             watch.pause();
             *paused = Some(Paused {
+                _activity: launch.activity.clone(),
                 game: launch.game.clone(),
                 watch,
                 owner: (!removed).then_some(launch.owner),
@@ -2275,6 +2287,7 @@ impl PlayClaim {
         finish: impl FnOnce(&Sockets) -> Result<(), Error>,
         retirement: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<(), Error> {
+        let _retiring = self.activity.clone();
         let result = finish(self.sockets());
         // After the last socket operation, only the retiring providers own
         // resources. Their cleanup must not hold admission for the next launch.
@@ -2462,6 +2475,7 @@ mod tests {
         let host = NetworkHost::new(audit.clone(), Arc::new(StderrEmergencyLog));
         let stopping = Arc::new(AtomicBool::new(false));
         let sessions = Arc::new(Sessions {
+            activity: Default::default(),
             parallel: false,
             primary: Arc::new(Channel::new(
                 Arc::new(Sockets::bind(ip, [0; 3]).unwrap()),
@@ -2664,8 +2678,10 @@ mod tests {
             .unwrap_or_else(|_| panic!("launch refused"))
             .sent();
         assert_eq!(pairing.session_status(), crate::SessionStatus::default());
+        assert!(!pairing.retire_for_update(), "pending negotiation");
         let claim = claim_play(&sessions);
         assert!(claim.activate());
+        assert!(!pairing.retire_for_update(), "active");
         let live = pairing.session_status();
         assert_eq!(live.active_sessions, 1);
         assert_eq!(live.application.as_deref(), Some("Desktop"));
@@ -2675,8 +2691,11 @@ mod tests {
         claim.retain_game(&mut None, display, None);
         drop(claim);
         assert!(pairing.session_status().paused());
+        assert!(!pairing.retire_for_update(), "retained game");
         assert!(sessions.cancel_paired(Some(1)).is_ok());
         assert_eq!(pairing.session_status(), crate::SessionStatus::default());
+        assert!(pairing.retire_for_update());
+        assert!(reserve_desktop(&sessions, &pairing).is_err());
     }
 
     #[test]
@@ -3008,6 +3027,7 @@ mod tests {
         started_cleanup
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
+        assert!(!pairing.retire_for_update(), "transport retirement");
         let next = reserve_desktop(&sessions, &pairing);
         release.send(()).unwrap();
         transport.join().unwrap();
@@ -3219,6 +3239,7 @@ mod tests {
         let register = || {
             let generation = Arc::new(AtomicBool::new(false));
             *sessions.lock() = Some(Launch {
+                activity: Default::default(),
                 attempt: 1,
                 game: Default::default(),
                 display: None,
@@ -3257,6 +3278,7 @@ mod tests {
                 },
             });
             PlayClaim {
+                activity: Default::default(),
                 attempt: 1,
                 watch: RefCell::default(),
                 runtime: sessions.clone(),

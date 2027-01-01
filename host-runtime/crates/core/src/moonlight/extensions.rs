@@ -612,6 +612,7 @@ pub(crate) struct Bindings {
     #[cfg(windows)]
     pub(super) session_audio: bool,
     pub(super) client: Option<Arc<crate::client::stream::Session>>,
+    pub(super) activity: Option<crate::activity::Lease>,
 }
 
 struct Bound {

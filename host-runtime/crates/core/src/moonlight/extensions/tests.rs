@@ -50,6 +50,7 @@ fn claim(sessions: &Arc<Sessions>, pairing: &Pairing) -> PlayClaim {
     let mut slot = sessions.lock();
     let launch = slot.as_mut().unwrap();
     PlayClaim {
+        activity: launch.activity.clone(),
         attempt: launch.attempt,
         watch: RefCell::new(watch),
         runtime: sessions.clone(),

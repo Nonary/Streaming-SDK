@@ -671,7 +671,7 @@ impl Console {
         }) {
             return Err(Fault::NotFound);
         }
-        // Resolve one complete release per listener, including phone approval.
+        // Resolve one complete release per request, including phone approval.
         // Never fill a missing updated resource from a different build.
         let selected = crate::pairing_policy::console();
         let file = if selected.is_some() || self.updated_ui.is_some() {

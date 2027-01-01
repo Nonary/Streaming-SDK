@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-pub use streaming_host_core::Error;
+pub use streaming_host_core::{Error, HostData};
 use streaming_host_core::{AdminRuntime, AdminService, Pairing, PairingService, Product};
 use streaming_host_module_state::logging::owner as log_owner;
 use streaming_host_sdk::{

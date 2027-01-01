@@ -40,6 +40,7 @@ struct Seat {
     disconnect: AtomicBool,
     initial: u32,
     access: AtomicU32,
+    _activity: crate::activity::Lease,
 }
 struct Call {
     cancel: bool,
@@ -338,6 +339,7 @@ impl Broker {
         fields: &compatibility::Fields<'_>,
         resume: bool,
     ) -> Result<LaunchReply, Failure> {
+        let activity = pairing.activity.enter().ok_or(Failure::StreamCapacity(BUSY))?;
         let client = pairing.request_client(
             Some(cert),
             if resume { "/resume" } else { "/launch" },
@@ -502,6 +504,7 @@ impl Broker {
             aws_lc_rs::rand::fill(&mut generation)
                 .map_err(|_| Failure::DesktopWorker("Cannot allocate desktop generation".into()))?;
             let seat = Arc::new(Seat {
+                _activity: activity,
                 generation: data_encoding::HEXLOWER.encode(&generation),
                 preferences,
                 requests,

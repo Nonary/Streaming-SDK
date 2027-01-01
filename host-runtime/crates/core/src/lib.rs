@@ -1,6 +1,7 @@
 //! Built-in Moonlight Gen 7 pairing over host-granted HTTP and HTTPS listeners.
 // Pull the C symbol provider into the embedded host.
 extern crate streaming_abi as _;
+mod activity;
 mod admin;
 mod artwork;
 #[cfg(target_os = "linux")]
@@ -18,7 +19,7 @@ mod client;
 mod config;
 pub use config::{NetworkOptions, WebUiAccess};
 mod pairing_policy;
-pub use pairing_policy::install_host_data;
+pub use pairing_policy::{HostData, install_host_data};
 
 /// A verified deployment supplies the console for the entire host lifetime.
 pub fn has_verified_host_data() -> bool {
