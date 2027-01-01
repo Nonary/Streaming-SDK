@@ -131,7 +131,11 @@ impl Sessions {
         let mut app = library::catalog(pairing)
             .map_err(|_| StartError::Unavailable)?
             .into_iter()
-            .find(|app| app.monitor_overrides.is_none() && app.uuid.eq_ignore_ascii_case(uuid))
+            .find(|app| {
+                !app.hosted_viewer
+                    && app.monitor_overrides.is_none()
+                    && app.uuid.eq_ignore_ascii_case(uuid)
+            })
             .ok_or(StartError::Missing)?;
         let requested = if fields.contains_key("mode") {
             profile.selection.display

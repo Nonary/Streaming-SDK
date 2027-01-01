@@ -1,5 +1,5 @@
 //! Windows desktop preparation. Every capture alternative stays bound to the
-//! same selected output and only a route delivering a coded picture can PLAY.
+//! same selected output. PLAY requires a coded picture or a verified local texture.
 mod recovery;
 use super::super::windows_display::Policy;
 use super::*;
@@ -237,6 +237,13 @@ impl DisplayHold {
 }
 
 impl Prepared {
+    pub(in crate::moonlight) fn local_source(&self) -> Option<Arc<super::super::local::Source>> {
+        let desktop = self.desktop.as_ref()?;
+        let mode = desktop.display.mode;
+        super::super::local::Source::new(mode.width, mode.height, desktop.local_adapter.clone()?)
+            .ok()
+    }
+
     pub(in crate::moonlight) fn virtual_display_active(&self) -> bool {
         self.desktop
             .as_ref()
@@ -267,8 +274,8 @@ impl Prepared {
     }
 }
 
-pub(super) struct SessionFrame {
-    frame: EncoderFrame,
+pub(in crate::moonlight) struct SessionFrame {
+    pub(in crate::moonlight) frame: EncoderFrame,
     replay: bool,
     pub(super) sequence: u64,
     pub(super) timestamp_ns: u64,
@@ -283,7 +290,10 @@ pub(super) fn from_encoder_frame(frame: EncoderFrame) -> Option<SessionFrame> {
     Some(wrap_frame(frame, None))
 }
 
-fn wrap_frame(frame: EncoderFrame, adapter: Option<Arc<str>>) -> SessionFrame {
+pub(in crate::moonlight) fn wrap_frame(
+    frame: EncoderFrame,
+    adapter: Option<Arc<str>>,
+) -> SessionFrame {
     SessionFrame {
         replay: false,
         sequence: frame.sequence(),
@@ -754,6 +764,7 @@ pub(in crate::moonlight) fn prepare(
     };
     let mut control = Control::new(key, config.connect_data)?;
     control.capture_timing = config.capture_timing;
+    control.delivery_reports = config.delivery_reports;
     request.advance_exchange_preparation(
         "The required Windows input provider did not finish preparing",
     );
@@ -863,7 +874,16 @@ pub(in crate::moonlight) fn prepare(
         .collect();
     let mut earlier_encode_inconclusive = false;
     let mut last_error: Error = io::Error::from(io::ErrorKind::Interrupted).into();
+    let mut grant = ctx
+        .pairing
+        .extensions
+        .local_video
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .and_then(|video| video.grant);
     let count = routes.len();
+
     for (index, (route, synthesis)) in routes.into_iter().enumerate() {
         if ctx.stopped() || Instant::now() >= deadline {
             break;
@@ -914,6 +934,39 @@ pub(in crate::moonlight) fn prepare(
             cause = "capture did not return a matching first frame";
             let first = wait_for_first_frame(ctx, &capture, candidate, deadline)?;
             let hdr_state = picture_hdr_state(&first, candidate);
+            let local_adapter = (!config.hdr_requested
+                && config.pyrowave.is_none()
+                && first.frame.kind()
+                    == FrameKind::Native(NativeFormat::D3d11Texture(PixelFormat::Bgra8))
+                && first.frame.dimensions() == (config.mode.width, config.mode.height))
+                .then(|| first.adapter.clone())
+                .flatten();
+            if let Some(grant) = grant.take() {
+                if let Some(adapter) = &local_adapter
+                    && let Ok(sink) = super::super::local::Sink::open(
+                        &grant,
+                        &first.frame,
+                        adapter,
+                        ctx.logger.clone(),
+                        deadline,
+                    )
+                {
+                    return Ok((
+                        capture,
+                        Output::Local(sink, Mutex::new(attempt.target())),
+                        VecDeque::new(),
+                        Vec::new(),
+                        trace::Frames::new(config.encoding_fps()),
+                        hdr_state,
+                        None,
+                    ));
+                }
+                ctx.warn(
+                    "The local D3D11 texture or processor could not be qualified for this capture",
+                    "The isolated desktop keeps ordinary encoded video",
+                );
+            }
+
             let mut encode_config = encoder_configuration(
                 candidate,
                 config.mode.width,
@@ -982,15 +1035,24 @@ pub(in crate::moonlight) fn prepare(
             )?;
             Ok::<_, Error>((
                 capture,
+                Output::Coded(encoder),
+                hdr_states,
+                initial_units,
+                video_traces,
+                hdr_state,
+                local_adapter,
+            ))
+        })();
+        match result {
+            Ok((
+                capture,
                 encoder,
                 hdr_states,
                 initial_units,
                 video_traces,
                 hdr_state,
-            ))
-        })();
-        match result {
-            Ok((capture, encoder, hdr_states, initial_units, video_traces, hdr_state)) => {
+                local_adapter,
+            )) => {
                 if config.hdr_requested || config.pyrowave.is_some() {
                     control.set_hdr(hdr_state);
                 }
@@ -1042,6 +1104,7 @@ pub(in crate::moonlight) fn prepare(
                     synthetic: None,
                     capture: Some(capture),
                     desktop: Some(Desktop {
+                        local_adapter,
                         retained,
                         recovery: Recovery::new(
                             route,

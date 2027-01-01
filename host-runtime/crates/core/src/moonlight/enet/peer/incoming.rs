@@ -191,6 +191,12 @@ impl Peer {
         }) else {
             return Ok(());
         };
+        // The acknowledgement names one transmission, so a retry is not ambiguous.
+        let sample = u32::from((self.now as u16).wrapping_sub(sent_time)) * 1000;
+        self.round_trip_us = Some(
+            self.round_trip_us
+                .map_or(sample, |mean| mean - mean / 8 + sample / 8),
+        );
         let pending = self.pending.remove(index);
         match pending.command.body {
             CommandBody::VerifyConnect(_) if self.state == State::AwaitingVerifyAck => {

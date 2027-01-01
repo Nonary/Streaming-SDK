@@ -13,6 +13,16 @@ pub const FRAME_PLAN: crate::interfaces::extensions::Hook<StreamInfo, ColorMatri
 
 pub mod desktop;
 
+/// A desktop provider's optional console launcher. The broker supplies the
+/// bound port, encoded host identity and application ID after the switch.
+#[derive(Clone)]
+pub struct LocalViewer {
+    pub uuid: &'static str,
+    pub name: &'static str,
+    pub switch: &'static str,
+    pub executable: std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>,
+}
+
 /// Bounded media copies for an independently authorized observer process.
 #[cfg(feature = "worker")]
 pub mod media_copy;

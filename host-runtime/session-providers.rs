@@ -23,10 +23,25 @@ pub(super) fn configure(pairing: Pairing, _host: &NetworkHost) -> Result<(Pairin
             return Err("Desktop declarations must belong to the linked provider".into());
         }
         let binding = r.feature.exclusive.ok_or("Missing desktop selector")?;
+        let schema = streaming_host_sdk::settings::Schema::from_fields(
+            "Multiuser",
+            linux::viewer::fields(),
+        )?;
+        let settings = pairing.register_plugin_settings_with_peer_edits(
+            linux::ID,
+            schema,
+            streaming_host_sdk::settings::PeerEdits::Deny,
+        )?;
         let pairing = pairing
             .with_client_feature(r.feature)?
             .with_device_status(r.status, r.device_status)?
-            .with_desktop_worker(linux::ID, binding.namespace, r.target, r.factory)?;
+            .with_desktop_worker(linux::ID, binding.namespace, r.target, r.factory)?
+            .with_local_viewer(
+                linux::ID,
+                binding.namespace,
+                r.target,
+                linux::viewer::launcher(settings),
+            )?;
         Ok((pairing, false))
     }
     #[cfg(all(windows, target_arch = "x86_64", feature = "multiuser"))]
@@ -77,7 +92,11 @@ fn install(
         }
         Ok(f)
     };
-    let settings = pairing.register_plugin_settings(MODULE_ID, plugin::settings()?)?;
+    let settings = pairing.register_plugin_settings_with_peer_edits(
+        MODULE_ID,
+        plugin::settings()?,
+        streaming_host_sdk::settings::PeerEdits::Deny,
+    )?;
     let mut pairing = pairing.with_client_feature(owned(feature)?)?;
     if let Some(hooks) = controller.preparation() {
         pairing = pairing.with_mediated_stream_hooks(
@@ -109,7 +128,13 @@ fn install(
                 pairing = pairing
                     .with_client_extension(MODULE_ID, plugin::DesktopAccounts)?
                     .with_device_status(owned(plugin::managed_status())?, plugin::worker_status())?
-                    .with_session_worker(MODULE_ID, binding.namespace, target, start)?;
+                    .with_session_worker(MODULE_ID, binding.namespace, target, start)?
+                    .with_local_viewer(
+                        MODULE_ID,
+                        binding.namespace,
+                        target,
+                        plugin::viewer::launcher(settings.clone()),
+                    )?;
             }
             pairing = pairing.with_device_status(
                 owned(plugin::local_status())?,

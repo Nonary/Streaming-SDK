@@ -375,6 +375,8 @@ fn exercise_rtx_transitions(ctx: &Context<'_>, prepared: &mut Prepared, mut conf
         assert_eq!(
             prepared
                 .encoder
+                .coded()
+                .unwrap()
                 .control(EncoderControl::SetRtxHdr(settings))
                 .unwrap(),
             ControlResult::Applied
@@ -382,7 +384,7 @@ fn exercise_rtx_transitions(ctx: &Context<'_>, prepared: &mut Prepared, mut conf
         let units = qualify_capture_encoder(
             ctx,
             capture,
-            &prepared.encoder,
+            prepared.encoder.coded().unwrap(),
             next(false),
             config,
             Instant::now() + Duration::from_secs(4),

@@ -419,7 +419,7 @@ impl PairingService {
         let bind = self.http_addr();
         let handler = Arc::get_mut(&mut self.handler).ok_or("Pairing service already shared")?;
         handler.sessions = Some(crate::moonlight::Sessions::start(
-            bind,
+            (bind, handler.https_port),
             rtsp,
             handler.authority.clone(),
             network,
@@ -455,7 +455,7 @@ impl PairingService {
             return Err("Parallel target unavailable or already started".into());
         }
         handler.parallel = Some(crate::moonlight::Sessions::start(
-            bind,
+            (bind, handler.https_port),
             rtsp,
             handler.authority.clone(),
             network,
@@ -1102,6 +1102,17 @@ impl PairingHandler {
         } = incoming;
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         #[cfg(moonlight_host)]
+        let delegated = self
+            .sessions
+            .as_ref()
+            .and_then(|sessions| sessions.launcher_client(ip, transport.leaf().ok()?, path));
+        #[cfg(not(moonlight_host))]
+        let delegated: Option<Arc<[u8]>> = None;
+        let client_certificate = || match delegated.as_deref() {
+            Some(owner) => Ok(owner),
+            None => transport.leaf(),
+        };
+        #[cfg(moonlight_host)]
         let (path, alias) = launch_route(path);
         #[cfg(moonlight_host)]
         let stream_request = matches!(path, "/launch" | "/resume");
@@ -1176,7 +1187,7 @@ impl PairingHandler {
                 .is_some_and(|s| s == broker.capability)
             && (stream_request || matches!(path, "/serverinfo" | "/cancel") && alias.is_some())
         {
-            let leaf = transport.leaf()?;
+            let leaf = client_certificate()?;
             self.pairing.authorize_launch(leaf, || Ok(()))?;
             if fields.keys().any(|k| {
                 k != broker.selector && crate::moonlight::extensions::selector_version(k).is_some()
@@ -1197,6 +1208,7 @@ impl PairingHandler {
                     leaf,
                     &fields,
                     path == "/resume",
+                    delegated.is_some(),
                 )?;
                 let xml = std::mem::take(&mut reply.xml);
                 *launch = Some(reply);
@@ -1362,7 +1374,7 @@ impl PairingHandler {
                 if self.sessions.is_some() =>
             {
                 let sessions = selected.expect("streaming enabled");
-                let leaf = transport.leaf()?;
+                let leaf = client_certificate()?;
                 if matches!(path, "/launch" | "/resume") {
                     let mut reply = sessions.reserve(
                         &self.pairing,
@@ -1403,7 +1415,9 @@ impl PairingHandler {
                 let profile = &client.profile;
                 let grants = profile.policy.grants();
                 match path {
-                    "/applist" => sessions.app_list(&self.pairing, profile, leaf),
+                    "/applist" => {
+                        sessions.app_list(&self.pairing, profile, leaf, delegated.is_some())
+                    }
                     "/appasset" => {
                         if !grants.catalog() {
                             return Err(Failure::Forbidden(
@@ -1435,7 +1449,7 @@ impl PairingHandler {
             }
             "/serverinfo" => {
                 let paired = if matches!(transport, Transport::Https(_)) {
-                    if !host.trusted(transport.leaf()?)? {
+                    if !host.trusted(client_certificate()?)? {
                         return Err(Failure::Deny(
                             ReasonCode::AuthInvalid,
                             "Unpaired TLS certificate",
@@ -1517,7 +1531,7 @@ impl PairingHandler {
                     ("7.1.431.0", String::new())
                 };
                 let cert = if paired == 1 {
-                    Some(transport.leaf()?)
+                    Some(client_certificate()?)
                 } else {
                     None
                 };

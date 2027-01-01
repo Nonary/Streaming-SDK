@@ -160,6 +160,7 @@ impl Sessions {
                 "The host could not resolve the requested application from its local catalog",
                 || library::find_app(pairing, t.id),
             )?
+            .filter(|app| !app.hosted_viewer || (!self.parallel && grants.catalog()))
         } else {
             None
         };

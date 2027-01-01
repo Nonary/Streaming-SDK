@@ -7,6 +7,10 @@ pub mod android;
 mod blank;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod dmabuf;
+#[cfg(all(feature = "worker", target_os = "linux"))]
+pub mod local;
+#[cfg(feature = "worker")]
+pub mod shared_texture;
 pub use blank::BlackFrames;
 
 /// Preserve the provider's cause, including an SDK network denial and audit ID.
@@ -431,7 +435,23 @@ pub trait InputProvider {
     }
 }
 
+/// Edit tightly packed SDR XRGB8888 bytes in place. Arguments are capture
+/// sequence, monotonic timestamp in nanoseconds, dimensions and pixels.
+/// The editor borrows the storage for the duration of this synchronous call.
+#[cfg(target_os = "linux")]
+pub type LocalEditor =
+    std::sync::Arc<dyn Fn(u64, u64, u32, u32, &mut [u8]) -> std::io::Result<()> + Send + Sync>;
+
 pub trait CaptureProvider {
+    /// Install a trusted, session-scoped editor for disposable XRGB8888
+    /// pictures before device upload. Return false for incompatible sources.
+    /// Call the editor on the capture thread before publishing each picture.
+    /// A failed edit must never publish partially written pixels.
+    #[cfg(target_os = "linux")]
+    fn set_local_editor(&mut self, _editor: LocalEditor) -> bool {
+        false
+    }
+
     /// Called once on the layer thread after helpers exit, including on
     /// operation panic. Report a log-safe warning if resource release fails.
     fn cleanup(&mut self) -> crate::lifecycle::CleanupResult {

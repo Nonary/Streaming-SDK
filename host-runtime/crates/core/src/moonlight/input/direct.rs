@@ -137,7 +137,12 @@ impl Route {
         *self.helper.lock().unwrap_or_else(|e| e.into_inner()) = helper;
     }
 
-    pub(in crate::moonlight) fn submit(&self, session: &Session, event: Event, logger: &Logger) {
+    pub(in crate::moonlight) fn submit(
+        &self,
+        session: &Session,
+        event: Event,
+        logger: &Logger,
+    ) -> bool {
         let cause = if !session.direct_allowed(event.permission()) {
             "This connection has no active grant for the requested pointer device"
         } else {
@@ -150,7 +155,7 @@ impl Route {
             }) {
                 Some(Ok(())) => {
                     self.warned.store(false, Ordering::Release);
-                    return;
+                    return true;
                 }
                 Some(Err(_)) => "The pointer queue stopped accepting events",
                 None => "The pointer helper is unavailable",
@@ -163,6 +168,7 @@ impl Route {
                 "The host skips this event while the stream continues",
             );
         }
+        false
     }
 }
 

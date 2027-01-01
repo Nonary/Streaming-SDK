@@ -25,6 +25,7 @@ mod linked;
 pub use linked::{offers_profiles, session_worker, worker_command};
 mod registration;
 mod seat;
+pub mod viewer;
 pub use registration::*;
 #[cfg(windows)]
 pub use seat::{run_seat, run_seat_for};

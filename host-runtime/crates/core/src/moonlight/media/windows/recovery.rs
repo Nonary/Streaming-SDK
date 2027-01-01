@@ -132,6 +132,20 @@ impl Drop for Recovery {
 }
 
 impl Recovery {
+    /// Windows Graphics Capture keeps producing frames even when nobody calls
+    /// TryGetNextFrame. Retire it and any probe while a local source is live.
+    /// Reopen the same verified route on the first poll after the handoff.
+    pub(in crate::moonlight::media) fn suspend(&mut self, now: Instant) {
+        self.retire_source();
+        self.probe = None;
+        self.pending_since = None;
+        self.empty_since = None;
+        self.replayed = false;
+        self.retry = now;
+        self.next_poll = now;
+        self.next_route = Some(self.active);
+    }
+
     pub(super) fn new(active: WindowsRoute, ddx: bool, initial: Observation, now: Instant) -> Self {
         let mut saver = Saver::default();
         saver.observe(now, initial.saver, true);

@@ -70,7 +70,7 @@ pub fn settings() -> Result<Schema, streaming_host_sdk::settings::Error> {
         }).with_description("Charge private XInput players for their own account’s GPU work on this desktop. Remote desktops use their session’s work. Requires the seat pacing ReShade add-on and an active frame limiter. The FPS limit sets the ceiling."),
         Field::new(BORROW, "Borrow unused GPU capacity", FieldKind::Boolean{ default:false })
             .with_description("Let this player exceed the budget while the GPU has spare capacity. Return to the configured budget when other players need it."),
-    ])
+    ].into_iter().chain(super::viewer::fields()))
 }
 
 #[cfg(windows)]

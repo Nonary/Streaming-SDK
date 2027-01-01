@@ -18,6 +18,7 @@ pub(crate) mod remote;
 pub(crate) use projection::{advertisements, discovery_on};
 mod client_plan;
 mod crypto;
+pub(crate) mod delivery;
 #[cfg(any(windows, target_os = "macos"))]
 mod display_request;
 mod enet;
@@ -34,6 +35,13 @@ pub(crate) use input::direct::Route as PointerRoute;
 pub(crate) use input::vhf::{Preference as WindowsGamepad, inspect_driver};
 mod client_library;
 mod library;
+#[cfg(target_os = "linux")]
+mod local;
+#[cfg(windows)]
+#[path = "local_windows.rs"]
+mod local;
+mod local_session;
+
 #[cfg(all(test, unix))]
 pub(crate) use library::{lock_test_preparation, wait_for_test_preparation_cleanup};
 mod media;
@@ -160,6 +168,7 @@ pub(crate) struct Sessions {
     calibration_cancelled: AtomicBool,
     calibration_preempting: AtomicBool,
     bind: SocketAddr,
+    https_port: u16,
     rtsp_port: u16,
     host: NetworkHost,
     stopping: Arc<AtomicBool>,
@@ -333,7 +342,7 @@ pub(crate) fn monitor_cover(pairing: &Pairing) -> Option<crate::artwork::Cover> 
 
 impl Sessions {
     pub(crate) fn start(
-        bind: SocketAddr,
+        (bind, https_port): (SocketAddr, u16),
         rtsp: SocketAddr,
         host: NetworkHost,
         network: &PluginNetwork,
@@ -375,6 +384,7 @@ impl Sessions {
             calibration_cancelled: AtomicBool::new(false),
             calibration_preempting: AtomicBool::new(false),
             bind,
+            https_port,
             rtsp_port: server.local_addr().port(),
             host,
             probes: console.map_or_else(
@@ -569,6 +579,7 @@ impl Sessions {
         pairing: &Pairing,
         profile: &client::Profile,
         certificate: &[u8],
+        isolated_games: bool,
     ) -> Result<String, Failure> {
         if !profile.policy.grants().catalog() {
             let _ = self.logger.log_warning(
@@ -642,6 +653,27 @@ impl Sessions {
                 Vec::new()
             }
         };
+        if isolated_games {
+            // Only ordinary launch targets can be sent to a desktop worker.
+            // In particular, do not project a second copy of the running console app.
+            apps.retain(|app| client_library::game(pairing, app));
+            if !profile.active {
+                return Ok(library::xml(&apps, hdr_supported));
+            }
+            if profile.catalog.saved_order {
+                apps.sort_by_key(|app| app.order);
+            }
+            let mut entries = vec![profile.desktop()];
+            entries.extend(apps.iter().map(library::App::entry));
+            return Ok(projection::list(
+                profile,
+                &entries,
+                &apps,
+                None,
+                hdr_supported,
+                &self.logger,
+            ));
+        }
         let record = pairing.device_record(certificate)?;
         let permits = |op: &str| pairing.protocol.permits(&record, op);
         let buttons = &pairing.protocol.buttons;
@@ -1302,6 +1334,7 @@ impl Sessions {
             );
         }
         let mut negotiation = Negotiator::new(mode, channel.ports, nonce);
+        negotiation.delivery_reports = pairing.extensions.managed_desktop && peer.is_loopback();
         negotiation.set_rates(std::mem::take(&mut session.rates));
         negotiation.channels = session.channels.clone();
         if profile.direct_pointers
@@ -1944,6 +1977,36 @@ impl Sessions {
             {
                 selected.environment = session.environment.clone();
             }
+            selected.bind_viewer(self.bind.port(), &pairing.host.id);
+            if selected.hosted_viewer {
+                match claim.launcher_grant(pairing) {
+                    Ok(grant) => selected.launcher_grant = Some(grant),
+                    Err(error) => {
+                        let _ = self.logger.log_warning(
+                            "Local viewer launch authorization failed",
+                            "The host could not bind a private launcher identity to this active device",
+                            "The requested launcher cannot start. Other applications remain available",
+                        );
+                        return Ok(claim.application_failed(error));
+                    }
+                }
+                #[cfg(any(windows, target_os = "linux"))]
+                match prepared
+                    .local_source()
+                    .and_then(|source| claim.local_viewer(source).ok())
+                {
+                    Some(source) => {
+                        selected.local_video = Some(source);
+                    }
+                    None => {
+                        let _ = self.logger.log_warning(
+                            "Launcher local video unavailable",
+                            "The console has no compatible SDR output or private frame channel",
+                            "The launcher uses ordinary isolated playback",
+                        );
+                    }
+                }
+            }
             let app_id = selected.id;
             let resource = library::resource(&selected);
             let launch_plan = hooks.launch_plan();
@@ -2501,6 +2564,7 @@ mod tests {
             calibration_active: AtomicBool::new(false),
             calibration_cancelled: AtomicBool::new(false),
             calibration_preempting: AtomicBool::new(false),
+            https_port: 0,
             bind: SocketAddr::new(ip, 0),
             rtsp_port: 0,
             host,

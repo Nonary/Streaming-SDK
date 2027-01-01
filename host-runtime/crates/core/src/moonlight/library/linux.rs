@@ -467,6 +467,16 @@ impl Running {
         });
         let mut command = shell(&app.command, app.directory.as_deref());
         command.envs(environment);
+        // Keep the launcher capability out of prep commands, launch plans,
+        // detached children and lifecycle hooks.
+        if let Some(grant) = &app.launcher_grant {
+            command.env(super::super::local_session::ENV, grant.value());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(source) = &app.local_video {
+            command.env(crate::moonlight::local::ENV, source.environment());
+        }
+
         if let Some(anchor) = self.anchor.as_ref() {
             command.process_group(anchor.id() as i32);
         }

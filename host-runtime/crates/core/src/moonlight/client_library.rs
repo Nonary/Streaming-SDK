@@ -21,8 +21,9 @@ pub(super) fn details(p: &Installed, app: &library::App) -> GameDetails {
     }
 }
 
-fn game(pairing: &Pairing, app: &library::App) -> bool {
-    !app.preset
+pub(super) fn game(pairing: &Pairing, app: &library::App) -> bool {
+    !app.hosted_viewer
+        && !app.preset
         && app.monitor_overrides.is_none()
         && app.visible_in_catalog(&pairing.protocol.buttons)
 }

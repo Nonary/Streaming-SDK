@@ -1740,6 +1740,7 @@ dependencies = [
  "streaming-host-encode-pyrowave",
  "streaming-host-gamepad-reports",
  "streaming-host-input-devices",
+ "streaming-host-linux-seat",
  "streaming-host-module-state",
  "streaming-host-multiuser",
  "streaming-host-network-reporting",

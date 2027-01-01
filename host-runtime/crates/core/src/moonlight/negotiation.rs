@@ -96,6 +96,7 @@ pub(super) struct Config {
     pub audio_encrypted: bool,
     pub haptics_pcm: bool,
     pub capture_timing: bool,
+    pub delivery_reports: bool,
     /// The client requested HDR-capable launch; actual output color depends on
     /// the display and captured frame, not on this flag or bit depth alone.
     pub hdr_requested: bool,
@@ -306,6 +307,7 @@ pub(super) struct Negotiator {
     pub(super) channels: std::sync::Arc<crate::client::channels::Channels>,
     rates: Vec<streaming_host_sdk::client::RateRule>,
     direct_pointers: bool,
+    pub(super) delivery_reports: bool,
     ports: [u16; 3],
     next: Step,
     previous: Option<NegotiatedStep>,
@@ -381,6 +383,7 @@ impl Negotiator {
             channels: Default::default(),
             rates: Vec::new(),
             direct_pointers: false,
+            delivery_reports: false,
             ports,
             next: Step::Options,
             previous: None,
@@ -501,6 +504,9 @@ impl Negotiator {
                 } else {
                     String::from(DESCRIPTOR)
                 };
+                if self.delivery_reports {
+                    descriptor.push_str("a=x-ss-video.deliveryReports:1\r\n");
+                }
                 if self.standard_codec_profiles & HEVC_PROFILES != 0 {
                     // GameStream clients use this legacy marker to detect HEVC.
                     descriptor.push_str("sprop-parameter-sets=AAAAAU\r\n");
@@ -920,6 +926,8 @@ impl Negotiator {
             audio_encrypted: encryption & 4 != 0 || feature_flags & 0x20 != 0,
             haptics_pcm,
             capture_timing,
+            delivery_reports: self.delivery_reports
+                && matches!(number("x-ml-video.deliveryReports"), Ok(Some(1))),
             // A launch can advertise HDR-capable formats even when the peer
             // ultimately selects an 8-bit profile. Only 10-bit profiles can
             // use HDR capture, and may still carry SDR when it is unavailable.
@@ -1560,6 +1568,21 @@ mod tests {
                 assert_eq!(announce(&n, &attributes).unwrap().hdr_requested, depth == 1);
             }
         }
+    }
+
+    #[test]
+    fn delivery_reports_need_a_local_viewer_and_its_consent() {
+        const OFFER: &str = "a=x-ss-video.deliveryReports:1\r\n";
+        const ACCEPT: &str = "a=x-ml-video.deliveryReports:1\r\n";
+        let mut local = negotiator(0);
+        assert!(!announce(&local, ACCEPT).unwrap().delivery_reports);
+        assert!(!describe(negotiator(0)).contains(OFFER));
+        local.delivery_reports = true;
+        assert!(!announce(&local, "").unwrap().delivery_reports);
+        assert!(announce(&local, ACCEPT).unwrap().delivery_reports);
+        let twice = format!("{ACCEPT}{ACCEPT}");
+        assert!(!announce(&local, &twice).unwrap().delivery_reports);
+        assert!(describe(local).contains(OFFER));
     }
 
     #[test]

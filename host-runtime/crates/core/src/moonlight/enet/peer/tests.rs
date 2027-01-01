@@ -372,6 +372,47 @@ fn negotiated_reliable_window_defers_fragments_until_ack() {
 }
 
 #[test]
+fn pings_keep_the_round_trip_current_beside_other_traffic() {
+    let mut peer = connected();
+    let mut answered = 0;
+    let mut pings = 0;
+    for now in 2..2_002 {
+        peer.send(0, b"busy", Delivery::Unsequenced, now).unwrap();
+        peer.poll(now).unwrap();
+        while let Some(data) = peer.pop_datagram() {
+            let sent = decode(&data, &Limits::default()).unwrap();
+            for ping in sent
+                .commands
+                .into_iter()
+                .filter(|c| c.body == CommandBody::Ping)
+            {
+                pings += 1;
+                answered = now + 12;
+                let ack = Command {
+                    channel_id: CONTROL_CHANNEL,
+                    reliable_sequence: 0,
+                    flags: 0,
+                    body: CommandBody::Acknowledge {
+                        received_sequence: ping.reliable_sequence,
+                        received_sent_time: sent.header.sent_time.unwrap(),
+                    },
+                };
+                // The peer clock may not move back, so answer from its future.
+                peer.receive(&packet(vec![ack], answered as u16), answered)
+                    .unwrap();
+            }
+        }
+        if answered > now {
+            break;
+        }
+    }
+    assert_eq!(pings, 1);
+    // The connection's own acknowledgement took one millisecond.
+    let trip = peer.round_trip().unwrap().as_micros();
+    assert!((2_000..=12_000).contains(&trip), "{trip}");
+}
+
+#[test]
 fn incomplete_reliable_gap_times_out_even_with_peer_pings() {
     let mut peer = connected();
     peer.receive(&packet(vec![reliable(2, b"gap")], 2), 2)

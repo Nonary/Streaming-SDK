@@ -18,9 +18,9 @@ use streaming_host_sdk::{
     session::{ClientFeature, DesktopWorkerFactory, ExclusiveLaunch},
 };
 
+mod image;
 #[cfg(seat_native)]
 mod native;
-mod image;
 pub use image::MODULE;
 mod output;
 mod pads;
@@ -29,6 +29,8 @@ mod profile;
 mod providers;
 mod registration;
 mod session;
+#[path = "../../multiuser/src/viewer.rs"]
+pub mod viewer;
 pub use providers::{Input, Screen};
 pub use registration::{Invocation, Registration, command, configure};
 const AVAILABLE: bool = cfg!(seat_native);
@@ -557,6 +559,20 @@ mod native {
             &mut self,
             _: &streaming_host_sdk::stream::dmabuf::DmaBufFrame,
         ) -> Option<Vec<u8>> {
+            None
+        }
+        pub fn calibrated_pixels(
+            &mut self,
+            _: &streaming_host_sdk::stream::dmabuf::DmaBufFrame,
+        ) -> Option<Vec<u8>> {
+            None
+        }
+        pub fn upload(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: &[u8],
+        ) -> Option<streaming_host_sdk::stream::dmabuf::DmaBufFrame> {
             None
         }
     }

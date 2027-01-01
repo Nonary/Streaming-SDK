@@ -14,6 +14,53 @@ pub struct Screen {
     pictures: u32,
     size: (u32, u32),
     logger: Logger,
+    editor: Option<Composition>,
+}
+
+// DRM reports only new presentations. The viewer still has its own UI to
+// render while a game is paused. Retain only private, unedited pixels, never
+// the scanout lease or a previously composited overlay.
+struct Composition {
+    display: Display,
+    edit: streaming_host_sdk::stream::LocalEditor,
+    original: Option<Vec<u8>>,
+    sequence: u64,
+    last: std::time::Instant,
+}
+
+impl Composition {
+    fn render(
+        &mut self,
+        frame: Option<&DmaBufFrame>,
+        (w, h): (u32, u32),
+    ) -> std::io::Result<Option<DmaBufFrame>> {
+        let now = std::time::Instant::now();
+        if let Some(frame) = frame {
+            self.original = self.display.calibrated_pixels(frame);
+            if self.original.is_none() {
+                return Err(std::io::Error::other("Could not copy private picture"));
+            }
+        } else if self.last.elapsed() < std::time::Duration::from_millis(250) {
+            return Ok(None);
+        }
+        let Some(mut pixels) = self.original.clone() else {
+            return Ok(None);
+        };
+        self.last = now;
+        self.sequence = self.sequence.wrapping_add(1);
+        let stamp = frame.map_or_else(
+            || {
+                let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+                t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+            },
+            |frame| frame.timestamp_ns,
+        );
+        (self.edit)(self.sequence, stamp, w, h, &mut pixels)?;
+        self.display
+            .upload(self.sequence, stamp, &pixels)
+            .map(Some)
+            .ok_or_else(|| std::io::Error::other("Could not upload private picture"))
+    }
 }
 
 impl Screen {
@@ -28,18 +75,37 @@ impl Screen {
             pictures: 0,
             size: (w, h),
             logger,
+            editor: None,
         })
     }
 }
 
 impl CaptureProvider for Screen {
     type Frame = DmaBufFrame;
-    fn capture(&mut self, decision: &mut Decision) -> ProviderResult<Option<Self::Frame>> {
-        let Some(frame) = self.source.capture(decision)? else {
-            return Ok(None);
+    fn set_local_editor(&mut self, editor: streaming_host_sdk::stream::LocalEditor) -> bool {
+        let (w, h) = self.size;
+        let Some(display) = std::env::var("SEAT_RENDER_NODE")
+            .ok()
+            .and_then(|node| Display::open(w, h, Some(&node)))
+        else {
+            warn("The local editor could not open a private copy of the virtual frame");
+            return false;
         };
-        if (frame.width, frame.height) != self.size {
-            *decision = Decision::explained(
+        self.editor = Some(Composition {
+            display,
+            edit: editor,
+            original: None,
+            sequence: 0,
+            last: std::time::Instant::now(),
+        });
+        true
+    }
+
+    fn capture(&mut self, decision: &mut Decision) -> ProviderResult<Option<Self::Frame>> {
+        let frame = self.source.capture(decision)?;
+        if let Some(frame) = frame.as_ref() {
+            if (frame.width, frame.height) != self.size {
+                *decision = Decision::explained(
                 &self.logger,
                 Warning::new(
                     "Private display mode changed",
@@ -48,35 +114,56 @@ impl CaptureProvider for Screen {
                 )
                 .for_operation("multiseat.capture", FailureAction::FailOperation),
             );
-            return Err("Unexpected private display dimensions".into());
+                return Err("Unexpected private display dimensions".into());
+            }
+            if self.first {
+                self.first = false;
+                self.sampled = std::time::Instant::now();
+                let pq = matches!(
+                    frame.color,
+                    streaming_host_sdk::stream::dmabuf::FrameColor::Bt2020Pq(_)
+                );
+                if pq {
+                    self.editor = None;
+                }
+                let _ = self.logger.info(format!(
+                    "VDisplay DMA-BUF {}x{} fourcc={:?} BT2020_PQ={pq} LUT={} fence={}",
+                    frame.width,
+                    frame.height,
+                    frame.fourcc.to_le_bytes(),
+                    frame.gamma_lut.is_some(),
+                    frame.planes[0].acquire_fence.is_some()
+                ));
+            }
+            self.pictures += 1;
+            let elapsed = self.sampled.elapsed().as_secs_f64();
+            if elapsed >= 10.0 {
+                let _ = self.logger.info(format!(
+                    "VDisplay capture {:.2} fps over {elapsed:.2}s",
+                    f64::from(self.pictures) / elapsed
+                ));
+                self.pictures = 0;
+                self.sampled = std::time::Instant::now();
+            }
         }
-        if self.first {
-            self.first = false;
-            self.sampled = std::time::Instant::now();
-            let pq = matches!(
-                frame.color,
-                streaming_host_sdk::stream::dmabuf::FrameColor::Bt2020Pq(_)
-            );
-            let _ = self.logger.info(format!(
-                "VDisplay DMA-BUF {}x{} fourcc={:?} BT2020_PQ={pq} LUT={} fence={}",
-                frame.width,
-                frame.height,
-                frame.fourcc.to_le_bytes(),
-                frame.gamma_lut.is_some(),
-                frame.planes[0].acquire_fence.is_some()
-            ));
+        let Some(editor) = &mut self.editor else {
+            return Ok(frame);
+        };
+        match editor.render(frame.as_ref(), self.size) {
+            Ok(result) => Ok(result),
+            Err(_) => {
+                *decision = Decision::explained(
+                    &self.logger,
+                    Warning::new(
+                        "Local frame processing interrupted",
+                        "The private SDR frame could not be copied or edited",
+                        "This picture is discarded. The leased scanout remains unchanged.",
+                    )
+                    .for_operation("multiseat.capture", FailureAction::Degrade),
+                );
+                Ok(None)
+            }
         }
-        self.pictures += 1;
-        let elapsed = self.sampled.elapsed().as_secs_f64();
-        if elapsed >= 10.0 {
-            let _ = self.logger.info(format!(
-                "VDisplay capture {:.2} fps over {elapsed:.2}s",
-                f64::from(self.pictures) / elapsed
-            ));
-            self.pictures = 0;
-            self.sampled = std::time::Instant::now();
-        }
-        Ok(Some(frame))
     }
     fn cleanup(&mut self) -> streaming_host_sdk::lifecycle::CleanupResult {
         self.source.cleanup()

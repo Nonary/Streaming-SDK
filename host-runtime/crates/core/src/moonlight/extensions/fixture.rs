@@ -16,6 +16,7 @@ pub(super) fn config() -> Config {
         audio_encrypted: true,
         haptics_pcm: true,
         capture_timing: false,
+        delivery_reports: false,
         hdr_requested: false,
         rtx_hdr: None,
         video: Default::default(),

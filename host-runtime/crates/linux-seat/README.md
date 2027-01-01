@@ -16,3 +16,9 @@ Build with KWin and Qt 6 development headers, XCB with XTEST, GBM, EGL, GLESv2 a
 In Amaterasu, use `bash packaging/linux/deploy-virtual-screen --private-seats` while idle, or pass `--private-seats` to the staged Virtual Screen installer. Use the same service UID for the capture and seat sockets. Set `AMATERASU_SEAT_RENDER_NODE` if the private compositor should use a different GPU. Run `vibeshine-core linux-seat-check` as the service account before enabling the provider. This check uses a disposable home and an offline fixture. It does not start a game. For a service with NoNewPrivileges, set `AMATERASU_SEAT_PAD_SOCKET` to the per-user gamepad service socket when configured.
 
 Set `VIBESHINE_MULTIUSER=1` on the graphical host process and reopen the library. Use `vibeshine-core modules list` to inspect the worker contract. Build the signed feed inputs with the SDK's normal host release builder. A worker update does not change which hosts have Multiuser enabled.
+
+## Tsuki as a Service
+
+For a device without a native Tsuki build, enable **Tsuki as a Service** in the host's Multiuser settings. Set **Tsuki launcher path** to the absolute path of the trusted host executable, without arguments. Enable GameStream and Multiseat in the host copy of Tsuki. Refresh the paired streaming client's app list and open **Tsuki**. The option defaults to off.
+
+Tsuki runs on the console and launches the selected game on a private desktop. It can apply UI plugins and renderers before the host sends the final picture. Input plugins see events after the remote client processes them. Stats overlays cannot measure the remote device's decoder or display. The launcher receives temporary access bound to the active stream and its paired device. It does not need a separate permanent pairing.

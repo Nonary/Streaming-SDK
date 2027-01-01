@@ -328,6 +328,15 @@ impl Provider {
         );
         if self.app.has_command() {
             check_request(request, &self.app)?;
+            if let Some(grant) = &self.app.launcher_grant {
+                environment.insert(
+                    crate::moonlight::local_session::ENV.into(),
+                    grant.value().into(),
+                );
+            }
+            if let Some(source) = &self.app.local_video {
+                environment.insert(crate::moonlight::local::ENV.into(), source.environment());
+            }
             self.start_command(&environment, external)?;
         }
         if let Some((_, _, backend)) = &self.limiter

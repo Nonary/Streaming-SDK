@@ -8,6 +8,8 @@ use streaming_host_sdk::client::SessionAction;
 use streaming_host_sdk::{frame_limiter::AutomaticPolicy, state::StateError};
 
 mod launch_plan;
+mod viewer;
+pub(super) use viewer::Viewer;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -78,6 +80,11 @@ pub(super) struct App {
     pub(super) sign_in_record: Option<std::sync::Arc<Value>>,
     pub compatibility: crate::client::policy::AppPolicy,
     pub client_values: streaming_host_sdk::settings::Values,
+    pub hosted_viewer: bool,
+    pub(super) launcher_grant: Option<super::local_session::LauncherGrant>,
+    pub(super) launcher_device: Option<super::local_session::LauncherDevice>,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub local_video: Option<std::sync::Arc<super::local::Source>>,
     pub preset: bool,
     pub monitor_overrides: Option<serde_json::Map<String, Value>>,
     pub environment: crate::client::actions::Environment,
@@ -107,7 +114,8 @@ pub(super) struct App {
 
 impl App {
     pub(super) fn sign_in_eligible(&self, pairing: &crate::Pairing) -> bool {
-        pairing.deferred_library()
+        !self.hosted_viewer
+            && pairing.deferred_library()
             && self.id > 1
             && !self.preset
             && self.monitor_overrides.is_none()
@@ -226,6 +234,11 @@ pub(super) fn desktop() -> App {
         uuid: String::new(),
         order: 0,
         sign_in_record: None,
+        hosted_viewer: false,
+        launcher_grant: None,
+        launcher_device: None,
+        #[cfg(any(windows, target_os = "linux"))]
+        local_video: None,
         compatibility: Default::default(),
         client_values: Default::default(),
         preset: false,
@@ -260,10 +273,22 @@ pub(super) fn catalog(pairing: &crate::Pairing) -> Result<Vec<App>, StateError> 
     let records = crate::catalog_store::CatalogStore::new(pairing.host.database.clone())
         .snapshot()?
         .value;
-    Ok(available_apps(&records, &pairing.protocol.buttons))
+    let mut apps = available_apps(&records, &pairing.protocol.buttons);
+    if let Some(viewer) = &pairing.extensions.viewer {
+        viewer.append(pairing, &records, &mut apps);
+    }
+    Ok(apps)
 }
 
 pub(super) fn find_app(pairing: &crate::Pairing, id: u32) -> Result<Option<App>, StateError> {
+    if pairing
+        .extensions
+        .viewer
+        .as_ref()
+        .is_some_and(|v| v.id() == id)
+    {
+        return Ok(catalog(pairing)?.into_iter().find(|a| a.id == id));
+    }
     let store = crate::catalog_store::CatalogStore::new(pairing.host.database.clone());
     let mut records = store.for_moonlight_id(id)?;
     // UUIDs differing only by case can hash to different Moonlight IDs.
@@ -453,6 +478,11 @@ fn controls_catalog(records: &[Value], controls: &SessionControls) -> Vec<App> {
             order,
             compatibility,
             sign_in_record: None,
+            hosted_viewer: false,
+            launcher_grant: None,
+            launcher_device: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            local_video: None,
             client_values: r
                 .as_object()
                 .into_iter()

@@ -12,6 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 
 struct display {
     xcb_connection_t *conn;
@@ -148,6 +150,37 @@ int seat_read(struct display *d, int fd, int fence, uint32_t pitch, uint32_t off
     }
     gbm_bo_destroy(bo);
     return ok;
+}
+
+int seat_frame(struct display *d, const uint8_t *src, uint32_t *pitch, uint64_t *modifier, int *fence) {
+    int w = d->screen->width_in_pixels, h = d->screen->height_in_pixels;
+    int fd = -1;
+    struct gbm_bo *bo = NULL;
+    bo = gbm_bo_create(d->gpu, w, h, GBM_FORMAT_XRGB8888, GBM_BO_USE_LINEAR | GBM_BO_USE_SCANOUT);
+    if (!bo || gbm_bo_get_plane_count(bo) != 1 || gbm_bo_get_offset(bo, 0)) goto done;
+    uint32_t stride;
+    void *token;
+    uint8_t *pixels = gbm_bo_map(bo, 0, 0, w, h, GBM_BO_TRANSFER_WRITE, &stride, &token);
+    if (!pixels || pixels == (void *)-1) goto done;
+    if (stride >= (uint32_t)w * 4) {
+        for (int y = 0; y < h; y++)
+            memcpy(pixels + (size_t)y * stride, src + y * w * 4, w * 4);
+    }
+    gbm_bo_unmap(bo, token);
+    if (stride < (uint32_t)w * 4) goto done;
+    *pitch = gbm_bo_get_stride(bo);
+    *modifier = gbm_bo_get_modifier(bo);
+    fd = gbm_bo_get_fd(bo);
+    if (fd >= 0) {
+        struct dma_buf_export_sync_file sync = { .flags = DMA_BUF_SYNC_READ, .fd = -1 };
+        if (ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &sync) < 0) {
+            close(fd);
+            fd = -1;
+        } else *fence = sync.fd;
+    }
+done:
+    if (bo) gbm_bo_destroy(bo);
+    return fd;
 }
 
 // Observe the private desktop for the diagnostic without changing input state.

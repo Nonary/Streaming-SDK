@@ -40,6 +40,7 @@ struct Seat {
     disconnect: AtomicBool,
     initial: u32,
     access: AtomicU32,
+    delivery: Mutex<Option<delivery::Report>>,
     _activity: crate::activity::Lease,
 }
 struct Call {
@@ -62,10 +63,21 @@ struct Setup {
     height: u32,
 }
 #[derive(Serialize, Deserialize)]
+pub(super) struct HostedVideo {
+    pub(super) grant: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
 enum Request {
+    // Keep ordinary requests compatible with independently updated v1 workers.
     Start(Box<Setup>, BTreeMap<String, String>),
     Resume(BTreeMap<String, String>),
-    Poll { access: u32, disconnect: bool },
+    StartLocal(Box<Setup>, BTreeMap<String, String>, HostedVideo),
+    ResumeLocal(BTreeMap<String, String>, HostedVideo),
+    Poll {
+        access: u32,
+        disconnect: bool,
+        delivery: Option<delivery::Report>,
+    },
     Delivered(bool),
     Cancel(u32),
 }
@@ -213,8 +225,55 @@ impl Pairing {
     }
 }
 
+impl Pairing {
+    /// Only the owner of this registered desktop may supply its console viewer.
+    pub fn with_local_viewer(
+        mut self,
+        owner: &str,
+        namespace: &str,
+        target: &str,
+        provider: streaming_host_sdk::session::LocalViewer,
+    ) -> Result<Self, Error> {
+        let binding = self
+            .extensions
+            .binding(namespace)
+            .ok_or("Unknown viewer target")?;
+        if provider.uuid.is_empty()
+            || provider.name.trim().is_empty()
+            || !provider.switch.starts_with("--")
+            || provider.switch.len() <= 2
+            || !provider
+                .switch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err("Invalid local viewer descriptor".into());
+        }
+        if self.extensions.viewer.is_some()
+            || !self.extensions.broker.as_ref().is_some_and(|b| {
+                b.provider == owner && b.selector == binding.selector && b.capability == target
+            })
+        {
+            return Err("Unknown or duplicate local viewer assignment".into());
+        }
+        self.extensions.viewer = Some(library::Viewer {
+            route: format!("/{namespace}/{target}"),
+            provider,
+        });
+        Ok(self)
+    }
+}
+
 impl Broker {
-    #[cfg(all(test, windows))]
+    pub(super) fn relay_delivery(&self, owner: &Owner, report: delivery::Report) {
+        if let Ok(seats) = self.seats.try_lock()
+            && let Some(seat) = seats.get(owner).filter(|seat| seat.peer.is_loopback())
+            && let Ok(mut slot) = seat.delivery.try_lock()
+        {
+            *slot = Some(report);
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn owns_seat(&self, cert: &[u8]) -> bool {
         self.seats
             .lock()
@@ -338,6 +397,7 @@ impl Broker {
         cert: &[u8],
         fields: &compatibility::Fields<'_>,
         resume: bool,
+        hosted: bool,
     ) -> Result<LaunchReply, Failure> {
         let activity = pairing
             .activity
@@ -372,6 +432,7 @@ impl Broker {
             library::find_app(pairing, app)?
                 .filter(|a| {
                     a.monitor_overrides.is_none()
+                        && !a.hosted_viewer
                         && (!a.preset || client.profile.catalog.include_presets)
                 })
                 .ok_or(Failure::StreamTargetUnavailable(MISSING))?
@@ -413,8 +474,20 @@ impl Broker {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
+        #[cfg(any(windows, target_os = "linux"))]
+        let grant = fields
+            .get("localvideo")
+            .filter(|_| hosted)
+            .filter(|v| v.as_ref() == "1")
+            .and_then(|_| sessions.local_grant(peer, owner, fields.get("rikey")?, mode));
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let grant = None;
+        let grant = hosted.then_some(HostedVideo { grant });
         let request = if resume {
-            Request::Resume(data)
+            match grant {
+                Some(grant) => Request::ResumeLocal(data, grant),
+                None => Request::Resume(data),
+            }
         } else {
             // Only transfer the selected app and media/input settings. The
             // console database, other pairings and protected stores stay local.
@@ -451,20 +524,21 @@ impl Broker {
             } else {
                 CatalogStore::new(pairing.host.database.clone()).for_moonlight_id(app)?
             };
-            Request::Start(
-                Box::new(Setup {
-                    cert: cert.to_vec(),
-                    profile,
-                    provider,
-                    access: grants.0,
-                    settings,
-                    apps,
-                    peer,
-                    width: mode.width,
-                    height: mode.height,
-                }),
-                data,
-            )
+            let setup = Box::new(Setup {
+                cert: cert.to_vec(),
+                profile,
+                provider,
+                access: grants.0,
+                settings,
+                apps,
+                peer,
+                width: mode.width,
+                height: mode.height,
+            });
+            match grant {
+                Some(grant) => Request::StartLocal(setup, data, grant),
+                None => Request::Start(setup, data),
+            }
         };
         let message = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| Failure::Invalid)?);
         drop(request);
@@ -518,6 +592,7 @@ impl Broker {
                 disconnect: AtomicBool::new(false),
                 initial: grants.0,
                 access: AtomicU32::new(grants.0),
+                delivery: Mutex::default(),
             });
             seats.insert(owner, seat.clone());
             let broker = Arc::clone(self);
@@ -682,8 +757,12 @@ fn manage(
             if !cold {
                 exchange(
                     channel,
-                    &serde_json::to_vec(&Request::Poll { access, disconnect })
-                        .map_err(|_| "Could not encode desktop disconnect")?,
+                    &serde_json::to_vec(&Request::Poll {
+                        access,
+                        disconnect,
+                        delivery: None,
+                    })
+                    .map_err(|_| "Could not encode desktop disconnect")?,
                     short,
                     "Desktop disconnect",
                 )?;
@@ -771,6 +850,11 @@ fn manage(
             &serde_json::to_vec(&Request::Poll {
                 access,
                 disconnect: false,
+                delivery: seat
+                    .delivery
+                    .try_lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take()),
             })
             .map_err(|_| "Could not encode desktop poll")?,
             short,
@@ -869,8 +953,10 @@ pub fn run_desktop_worker(
     host: NetworkHost,
     configure: impl FnOnce(Pairing) -> Result<Pairing, Error>,
 ) -> Result<(), Error> {
-    let Request::Start(setup, fields) = read(&mut pipe)? else {
-        return Err("Expected desktop initialization".into());
+    let (setup, initial) = match read(&mut pipe)? {
+        Request::Start(setup, fields) => (setup, Request::Resume(fields)),
+        Request::StartLocal(setup, fields, grant) => (setup, Request::ResumeLocal(fields, grant)),
+        _ => return Err("Expected desktop initialization".into()),
     };
     #[cfg(all(windows, target_arch = "x86_64"))]
     let started = Instant::now();
@@ -921,7 +1007,7 @@ pub fn run_desktop_worker(
         let network = host.plugin_network(crate::log_owner::core(), grants);
         stage = WorkerStage::Listener;
         let sessions = Sessions::start(
-            bind,
+            (bind, 0),
             bind,
             host,
             &network,
@@ -951,7 +1037,7 @@ pub fn run_desktop_worker(
             "Launch continues; capture will retry. Applications that choose audio once may need restarting",
         );
     }
-    let mut next = Some(Request::Resume(fields));
+    let mut next = Some(initial);
     let mut resume = false;
     let mut pending: Option<LaunchReply> = None;
     let mut effective = setup.access;
@@ -962,6 +1048,10 @@ pub fn run_desktop_worker(
                 Ok(r) => r,
                 Err(_) => break,
             },
+        };
+        let (request, _grant) = match request {
+            Request::ResumeLocal(fields, grant) => (Request::Resume(fields), Some(grant)),
+            other => (other, None),
         };
         let reply = match request {
             Request::Resume(fields) if pending.is_none() && effective == setup.access => {
@@ -984,7 +1074,16 @@ pub fn run_desktop_worker(
                 resume = true;
                 match result {
                     Ok(reply) => {
+                        #[cfg(any(windows, target_os = "linux"))]
+                        {
+                            *pairing
+                                .extensions
+                                .local_video
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner()) = _grant;
+                        }
                         pending = Some(reply);
+
                         Reply::Reserved(sessions.rtsp_port)
                     }
                     Err(Failure::StreamCapacity(_)) => Reply::Busy,
@@ -1031,7 +1130,11 @@ pub fn run_desktop_worker(
                 }
                 Reply::Acknowledged
             }
-            Request::Poll { access, disconnect } if pending.is_none() => {
+            Request::Poll {
+                access,
+                disconnect,
+                delivery,
+            } if pending.is_none() => {
                 let grants = access::Grants(access & setup.access);
                 if effective != grants.0 {
                     sessions.update_access(cert, grants.view(), grants);
@@ -1042,6 +1145,11 @@ pub fn run_desktop_worker(
                 }
                 sessions.reap_paused_application();
                 let slot = sessions.lock();
+                if let Some(report) = delivery
+                    && let Some(session) = slot.as_ref().and_then(|s| s.extension.as_ref())
+                {
+                    session.push_delivery(report);
+                }
                 if slot.as_ref().is_some_and(|s| s.active) {
                     Reply::Live
                 }

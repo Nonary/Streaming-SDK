@@ -3,7 +3,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -44,6 +44,7 @@ mod remote_input;
 mod trace;
 mod tuning;
 use super::crypto::{ControlOpener, ControlSealer, Direction};
+use super::delivery;
 use super::enet::peer::{Config as PeerConfig, Delivery, Event, Peer, PeerError, State};
 use super::hdr::{HDR_MODE, HdrState};
 #[cfg(target_os = "linux")]
@@ -72,7 +73,7 @@ use macos::{
 #[cfg(target_os = "macos")]
 pub(super) use macos::{DisplayHold, prepare};
 #[cfg(windows)]
-mod windows;
+pub(super) mod windows;
 #[cfg(windows)]
 use windows::{CaptureRetention, SessionFrame};
 #[cfg(windows)]
@@ -193,6 +194,7 @@ impl Context<'_> {
         display: &DisplayHold,
         retained: &CaptureRetention,
         observers: Option<&std::path::Path>,
+        editor: Option<super::local::Editor>,
     ) -> Result<CaptureLayer<VirtualFrame>, LayerError> {
         if let Some(private) = &self.hooks.linux_desktop {
             return (private.capture)(
@@ -200,6 +202,7 @@ impl Context<'_> {
                 self.hooks.clone(),
                 retained,
                 display.mode,
+                editor,
             );
         }
         self.pairing.virtual_screen().start_pinned(
@@ -378,11 +381,64 @@ struct Desktop {
     observers: Option<PathBuf>,
     #[cfg(windows)]
     recovery: windows::Recovery,
+    #[cfg(windows)]
+    local_adapter: Option<Arc<str>>,
     display: DisplayHold,
     #[cfg(target_os = "linux")]
     launch_color: crate::frame_limiter::proton::LaunchColor,
     #[cfg(target_os = "linux")]
     placement_capture: streaming_host_display_engine::linux::Request,
+}
+
+// Both routes keep the host's session authority for control/input and
+// capture recovery. A local producer has no codec, keyframes or drain.
+enum Output {
+    Coded(EncoderVideo),
+    #[cfg(any(windows, target_os = "linux"))]
+    Local(super::local::Sink, Mutex<ManagedTarget>),
+}
+
+impl Output {
+    fn coded(&self) -> Option<&EncoderVideo> {
+        match self {
+            Self::Coded(video) => Some(video),
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::Local(..) => None,
+        }
+    }
+
+    fn activate(&self, session: ManagedTarget) -> Result<(), LayerError> {
+        match self {
+            Self::Coded(video) => video.activate(session),
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::Local(_, target) => {
+                let mut target = target.lock().unwrap_or_else(|e| e.into_inner());
+                if target.id().kind() != streaming_host_services::TargetKind::Request
+                    || session.id().kind() != streaming_host_services::TargetKind::Session
+                {
+                    return Err(LayerError::Unavailable("local video session"));
+                }
+                *target = session;
+                Ok(())
+            }
+        }
+    }
+
+    fn assess_target(
+        &self,
+        condition: Condition,
+        evidence: HostEvidence,
+    ) -> Result<streaming_host_services::DecisionReceipt, LayerError> {
+        match self {
+            Self::Coded(video) => video.assess_target(condition, evidence),
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::Local(_, target) => Ok(target.lock().unwrap_or_else(|e| e.into_inner()).assess(
+                Origin::component("Moonlight media"),
+                condition,
+                evidence,
+            )),
+        }
+    }
 }
 
 pub(super) struct Prepared {
@@ -395,7 +451,7 @@ pub(super) struct Prepared {
     initial_units: Vec<AccessUnit>,
     video_traces: trace::Frames,
     hdr_states: VecDeque<(u64, u64, HdrState)>,
-    encoder: EncoderVideo,
+    encoder: Output,
     packetizer: VideoPacketizer,
     effective_hdr: bool,
     #[cfg(windows)]
@@ -408,6 +464,13 @@ pub(super) struct Prepared {
 
 #[cfg(target_os = "linux")]
 impl Prepared {
+    pub(super) fn local_source(&self) -> Option<Arc<super::local::Source>> {
+        let render = self.desktop.as_ref()?.display.render;
+        if self.effective_hdr {
+            return None;
+        }
+        super::local::Source::new(render.width, render.height).ok()
+    }
     pub(super) fn launch_color(&self) -> Option<crate::frame_limiter::proton::LaunchColor> {
         self.desktop.as_ref().map(|desktop| desktop.launch_color)
     }
@@ -559,6 +622,7 @@ pub(super) fn prepare(
     let pyrowave_policy = prepare_pyrowave(ctx, &mut config, &snapshot.value);
     let mut control = Control::new(key, config.connect_data)?;
     control.capture_timing = config.capture_timing;
+    control.delivery_reports = config.delivery_reports;
     let video_config = VideoConfig {
         packet_size: config.packet_size,
         capture_timing: config.capture_timing,
@@ -763,8 +827,19 @@ pub(super) fn prepare(
             move || Ok(super::hdr_edid::frame_hooks(source, wayland).wrap(KeepFrame)),
         )?
     };
+    let grant = ctx
+        .pairing
+        .extensions
+        .local_video
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    // Even an encoded hosted viewer needs periodic pictures on a static
+    // desktop. Only a verified shared endpoint can edit the private copy.
+    let editor = grant.as_ref().map(|_| super::local::Editor::default());
+    let grant = grant.and_then(|video| video.grant);
     let capture = ctx
-        .open_capture(&display, &retained, observers.as_deref())
+        .open_capture(&display, &retained, observers.as_deref(), editor.clone())
         .inspect_err(|error| {
             if !ctx.stopped() {
                 let (cause, evidence) = route_failure(CAPTURE_ROUTE, error);
@@ -819,95 +894,120 @@ pub(super) fn prepare(
             );
         }
     })?;
-    request.advance_exchange_preparation(
-        "The host did not finish qualifying the encoder against the captured output",
-    );
-    let mut encode_config = encoder_configuration(
-        config,
-        config.mode.width,
-        config.mode.height,
-        FrameKind::DmaBuf,
-        pyrowave_policy,
-    );
-    if let FrameColor::Bt2020Pq(metadata) = first.color {
-        // The capture provenance, not the ten-bit profile, identifies PQ.
-        encode_config.color.space = ColorSpace::Bt2020Pq;
-        encode_config.color.hdr = HdrMetadata::from_drm_pq(&metadata);
-        if encode_config.color.hdr.is_none() {
-            ctx.warn(
-                "The HDR capture did not provide valid mastering metadata",
-                "The host preserves PQ and sends HDR with unspecified mastering values",
-            );
+    let local = grant.zip(editor).and_then(|(grant, editor)| {
+        super::local::Sink::open(&grant, &first, ctx.logger.clone(), editor)
+            .inspect_err(|_| {
+                ctx.warn(
+                    "Local video did not qualify the private frame or endpoint",
+                    "The host uses normal video encoding for this viewer",
+                );
+            })
+            .ok()
+    });
+    let (encoder, initial_units, hdr_states, video_traces) = if let Some(sink) = local {
+        attempt.retire();
+        (
+            Output::Local(sink, Mutex::new(request)),
+            Vec::new(),
+            VecDeque::new(),
+            trace::Frames::new(config.encoding_fps()),
+        )
+    } else {
+        request.advance_exchange_preparation(
+            "The host did not finish qualifying the encoder against the captured output",
+        );
+        let mut encode_config = encoder_configuration(
+            config,
+            config.mode.width,
+            config.mode.height,
+            FrameKind::DmaBuf,
+            pyrowave_policy,
+        );
+        if let FrameColor::Bt2020Pq(metadata) = first.color {
+            // The capture provenance, not the ten-bit profile, identifies PQ.
+            encode_config.color.space = ColorSpace::Bt2020Pq;
+            encode_config.color.hdr = HdrMetadata::from_drm_pq(&metadata);
+            if encode_config.color.hdr.is_none() {
+                ctx.warn(
+                    "The HDR capture did not provide valid mastering metadata",
+                    "The host preserves PQ and sends HDR with unspecified mastering values",
+                );
+            }
         }
-    }
-    if first.color == FrameColor::Srgb
-        && let Some(settings) = config.rtx_hdr
-    {
-        super::rtx_hdr::configure(&mut encode_config, settings);
-    }
-    if config.pyrowave.is_some() {
-        control.set_hdr(picture_hdr_state(&first, config));
-    }
-    ctx.hooks.configure_encoder(&mut encode_config);
-    let input_kind = encode_config.input;
-    let color = ctx.hooks.prepare_color(&mut encode_config, ctx.logger);
-    let mut registry = ctx.pairing.encoder().playback_registry(&encode_config);
-    ctx.hooks.attach_encoder_policy(&mut registry);
-    // Neither input can establish exhaustion for the other. In particular
-    // the preceding PQ observation may itself have been inconclusive.
-    if hdr_attempt || sdr_retry {
-        registry = registry.with_pending_input_alternative();
-    }
-    let mut retry_sdr = |error: &Error| {
-        if hdr_attempt
-            && config.hdr_requested
-            && !ctx.stopped()
-            && Instant::now() < deadline
-            && attempt.target().exchange_is_pending()
-            && !matches!(
-                error.downcast_ref::<LayerError>(),
-                Some(
-                    LayerError::Provider("capture", _)
-                        | LayerError::Unavailable("capture")
-                        | LayerError::TimedOut("capture")
-                        | LayerError::Busy("capture")
-                )
-            )
+        if first.color == FrameColor::Srgb
+            && let Some(settings) = config.rtx_hdr
         {
-            color_retry.sdr_source = Some(source);
-            ctx.warn(
+            super::rtx_hdr::configure(&mut encode_config, settings);
+        }
+        if config.pyrowave.is_some() {
+            control.set_hdr(picture_hdr_state(&first, config));
+        }
+        ctx.hooks.configure_encoder(&mut encode_config);
+        let input_kind = encode_config.input;
+        let color = ctx.hooks.prepare_color(&mut encode_config, ctx.logger);
+        let mut registry = ctx.pairing.encoder().playback_registry(&encode_config);
+        ctx.hooks.attach_encoder_policy(&mut registry);
+        // Neither input can establish exhaustion for the other. In particular
+        // the preceding PQ observation may itself have been inconclusive.
+        if hdr_attempt || sdr_retry {
+            registry = registry.with_pending_input_alternative();
+        }
+        let mut retry_sdr = |error: &Error| {
+            if hdr_attempt
+                && config.hdr_requested
+                && !ctx.stopped()
+                && Instant::now() < deadline
+                && attempt.target().exchange_is_pending()
+                && !matches!(
+                    error.downcast_ref::<LayerError>(),
+                    Some(
+                        LayerError::Provider("capture", _)
+                            | LayerError::Unavailable("capture")
+                            | LayerError::TimedOut("capture")
+                            | LayerError::Busy("capture")
+                    )
+                )
+            {
+                color_retry.sdr_source = Some(source);
+                ctx.warn(
                 "The encoder did not qualify a picture from the owned PQ output",
                 "The host retries SDR on the same connector with the negotiated ten-bit profile",
             );
-        }
+            }
+        };
+        let hooks = ctx.hooks.clone();
+        let encoder = EncoderModule::start_configured(
+            &snapshot.value,
+            &registry,
+            encode_config,
+            &mut request,
+            ctx.hooks.prefer_encoder(),
+            move |context| hooks.desktop_encoder(context, color, input_kind),
+        )
+        .inspect_err(&mut retry_sdr)?;
+        encoder
+            .bind_admission(request)
+            .inspect_err(|_| attempt.retire())?;
+        let mut hdr_states = VecDeque::new();
+        let mut video_traces = trace::Frames::new(config.encoding_fps());
+        let qualification = qualify_capture_encoder(
+            ctx,
+            &capture,
+            &encoder,
+            first,
+            capture_config(config, render),
+            deadline,
+            (&mut hdr_states, &mut video_traces),
+        )
+        .inspect_err(retry_sdr);
+        attempt.retire();
+        (
+            Output::Coded(encoder),
+            qualification?,
+            hdr_states,
+            video_traces,
+        )
     };
-    let hooks = ctx.hooks.clone();
-    let encoder = EncoderModule::start_configured(
-        &snapshot.value,
-        &registry,
-        encode_config,
-        &mut request,
-        ctx.hooks.prefer_encoder(),
-        move |context| hooks.desktop_encoder(context, color, input_kind),
-    )
-    .inspect_err(&mut retry_sdr)?;
-    encoder
-        .bind_admission(request)
-        .inspect_err(|_| attempt.retire())?;
-    let mut hdr_states = VecDeque::new();
-    let mut video_traces = trace::Frames::new(config.encoding_fps());
-    let qualification = qualify_capture_encoder(
-        ctx,
-        &capture,
-        &encoder,
-        first,
-        capture_config(config, render),
-        deadline,
-        (&mut hdr_states, &mut video_traces),
-    )
-    .inspect_err(retry_sdr);
-    attempt.retire();
-    let initial_units = qualification?;
     // At this point the first verified capture has replaced the client request.
     // An SDR retry can retain the negotiated ten-bit wire format.
     let launch_color = crate::frame_limiter::proton::LaunchColor::resolve(
@@ -1315,6 +1415,18 @@ fn stream(
     } = ready_session;
     let settlement = Arc::new(settlement);
     claim.bind_authority(settlement.clone());
+    #[cfg(any(windows, target_os = "linux"))]
+    let local_source = claim
+        .channel
+        .lock()
+        .as_ref()
+        .and_then(|l| l.app.as_ref()?.local_video.clone());
+    #[cfg(windows)]
+    let pointer_mode = claim
+        .channel
+        .lock()
+        .as_ref()
+        .and_then(|l| l.app.as_ref()?.launcher_device.as_ref()?.pointer.clone());
     let sockets = claim.sockets();
     let Prepared {
         mut desktop,
@@ -1338,6 +1450,7 @@ fn stream(
     // The capture worker must keep accepting SDR frames during HDR synthesis.
     #[cfg(windows)]
     {
+        peer.pointer_mode = pointer_mode;
         config.rtx_hdr = synthesis;
     }
     let output_hdr = effective_hdr || config.rtx_hdr.is_some();
@@ -1347,11 +1460,24 @@ fn stream(
     let mut audio_key = Some(audio_key);
     let mut audio_endpoint = AudioEndpoint::default();
 
+    #[cfg(windows)]
+    let mut console_suspended = false;
     let mut staged = CaptureSlot::default();
     let mut initial_units = Some(initial_units);
     let mut video_peer = None;
     let mut first_control = None;
     let mut frame_clock = FrameClock::new();
+    #[cfg(any(windows, target_os = "linux"))]
+    let viewer_owner = claim
+        .channel
+        .lock()
+        .as_ref()
+        .filter(|s| s.app.as_ref().is_some_and(|app| app.hosted_viewer))
+        .map(|s| s.owner);
+    #[cfg(any(windows, target_os = "linux"))]
+    if viewer_owner.is_some() {
+        frame_clock.receipts = Some(Default::default());
+    }
     let mut video_output = VideoOutput::new(config, video_wire_bitrate, video_traces);
     let mut tuning = tuning::Live::default();
     if let Some(session) = &ctx.hooks.client
@@ -1586,6 +1712,18 @@ fn stream(
             {
                 deferred.poll(ctx, &claim, display, &mut application);
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            if let (Some(owner), Some(receipts), Some(broker)) = (
+                viewer_owner,
+                frame_clock.receipts.as_mut(),
+                ctx.pairing.extensions.broker.as_ref(),
+            ) {
+                let now = Instant::now();
+                receipts.observe(actions.receipts, now);
+                if let Some(report) = receipts.report(now, peer.peer.round_trip()) {
+                    broker.relay_delivery(&owner, report);
+                }
+            }
             keyframe_pending |= actions.keyframe && config.pyrowave.is_none();
             if actions.controller_filtered && !warned_controller_disabled {
                 let _ = ctx.logger.log_warning(
@@ -1714,95 +1852,104 @@ fn stream(
                 continue;
             };
             let now = Instant::now();
-            #[cfg(target_os = "linux")]
-            if let Some(settings) = config.rtx_hdr
-                && let Some(observer) = desktop.as_mut().and_then(|d| d.foreground.as_mut())
-            {
-                observer.poll(now, settings, &encoder, ctx.logger);
-            }
-            if let Some(result) = ready(&mut keyframe_control) {
-                match result {
-                    Ok(completion) => {
-                        if let Err(error) = completion.result {
-                            runtime_error(ctx, &encoder, &LayerError::Provider("encoder", error));
+            if let Some(encoder) = encoder.coded() {
+                #[cfg(target_os = "linux")]
+                if let Some(settings) = config.rtx_hdr
+                    && let Some(observer) = desktop.as_mut().and_then(|d| d.foreground.as_mut())
+                {
+                    observer.poll(now, settings, &encoder, ctx.logger);
+                }
+                if let Some(result) = ready(&mut keyframe_control) {
+                    match result {
+                        Ok(completion) => {
+                            if let Err(error) = completion.result {
+                                runtime_error(
+                                    ctx,
+                                    &encoder,
+                                    &LayerError::Provider("encoder", error),
+                                );
+                            }
+                        }
+                        Err(error) => runtime_error(ctx, &encoder, &error),
+                    }
+                }
+                tuning.poll(
+                    ctx,
+                    &mut packetizer,
+                    &mut video_output,
+                    || {
+                        encode_pending.is_none()
+                            && poll_pending.is_none()
+                            && keyframe_control.is_none()
+                            && !keyframe_pending
+                    },
+                    |bps| encoder.request_bitrate(bps),
+                );
+                if !transition.input_enabled() && config.pyrowave.is_none() {
+                    keyframe_pending = true;
+                }
+                if keyframe_pending
+                    && last_keyframe_request
+                        .is_none_or(|time| now.duration_since(time) >= Duration::from_millis(150))
+                    && encode_pending.is_none()
+                    && poll_pending.is_none()
+                    && keyframe_control.is_none()
+                {
+                    match encoder.request_control(EncoderControl::RequestKeyframe) {
+                        Ok(pending) => {
+                            keyframe_control = Some(pending);
+                            keyframe_pending = false;
+                            last_keyframe_request = Some(now);
+                        }
+                        Err(LayerError::Busy(_)) => {}
+                        Err(error) => {
+                            runtime_error(ctx, &encoder, &error);
+                            keyframe_pending = false;
                         }
                     }
-                    Err(error) => runtime_error(ctx, &encoder, &error),
                 }
-            }
-            tuning.poll(
-                ctx,
-                &mut packetizer,
-                &mut video_output,
-                || {
-                    encode_pending.is_none()
-                        && poll_pending.is_none()
-                        && keyframe_control.is_none()
-                        && !keyframe_pending
-                },
-                |bps| encoder.request_bitrate(bps),
-            );
-            if !transition.input_enabled() && config.pyrowave.is_none() {
-                keyframe_pending = true;
-            }
-            if keyframe_pending
-                && last_keyframe_request
-                    .is_none_or(|time| now.duration_since(time) >= Duration::from_millis(150))
-                && encode_pending.is_none()
-                && poll_pending.is_none()
-                && keyframe_control.is_none()
-            {
-                match encoder.request_control(EncoderControl::RequestKeyframe) {
-                    Ok(pending) => {
-                        keyframe_control = Some(pending);
-                        keyframe_pending = false;
-                        last_keyframe_request = Some(now);
-                    }
-                    Err(LayerError::Busy(_)) => {}
-                    Err(error) => {
-                        runtime_error(ctx, &encoder, &error);
-                        keyframe_pending = false;
-                    }
-                }
-            }
-            if let Some(result) = ready(&mut encode_pending) {
-                let stamp = encoding_stamp.take();
-                match result {
-                    Ok(units) => send_units(
-                        ctx,
-                        (&sockets.video, remote),
-                        &mut packetizer,
-                        &mut frame_clock,
-                        &mut video_output,
-                        &mut hdr_states,
-                        transition.filter(units.unwrap_or_default()),
-                    )?,
-                    Err(error) => {
-                        if let Some(stamp) = stamp {
-                            video_output.traces.failed(stamp);
+                if let Some(result) = ready(&mut encode_pending) {
+                    let stamp = encoding_stamp.take();
+                    match result {
+                        Ok(units) => send_units(
+                            ctx,
+                            (&sockets.video, remote),
+                            &mut packetizer,
+                            &mut frame_clock,
+                            &mut video_output,
+                            &mut hdr_states,
+                            transition.filter(units.unwrap_or_default()),
+                        )?,
+                        Err(error) => {
+                            if let Some(stamp) = stamp {
+                                video_output.traces.failed(stamp);
+                            }
+                            runtime_error(ctx, &encoder, &error);
                         }
-                        runtime_error(ctx, &encoder, &error);
                     }
                 }
-            }
-            if let Some(result) = ready(&mut poll_pending) {
-                if let Some((_, flow)) = &staged.waiting {
-                    flow.mark("encoder.poll_resumed");
-                }
-                match result {
-                    Ok(units) => send_units(
-                        ctx,
-                        (&sockets.video, remote),
-                        &mut packetizer,
-                        &mut frame_clock,
-                        &mut video_output,
-                        &mut hdr_states,
-                        transition.filter(units),
-                    )?,
-                    Err(error) => runtime_error(ctx, &encoder, &error),
+                if let Some(result) = ready(&mut poll_pending) {
+                    if let Some((_, flow)) = &staged.waiting {
+                        flow.mark("encoder.poll_resumed");
+                    }
+                    match result {
+                        Ok(units) => send_units(
+                            ctx,
+                            (&sockets.video, remote),
+                            &mut packetizer,
+                            &mut frame_clock,
+                            &mut video_output,
+                            &mut hdr_states,
+                            transition.filter(units),
+                        )?,
+                        Err(error) => runtime_error(ctx, &encoder, &error),
+                    }
                 }
             }
             let Some(desktop) = desktop.as_mut() else {
+                let Some(encoder) = encoder.coded() else {
+                    break;
+                };
                 // The v2 synthetic provider feeds the same encoder, controls and
                 // packetizer as desktop video. Never enter desktop recovery.
                 if let Some(black) = &synthetic
@@ -1842,70 +1989,93 @@ fn stream(
                 );
                 continue;
             };
+            #[cfg(target_os = "macos")]
+            let local_frame: Option<Option<SessionFrame>> = None;
+            #[cfg(any(windows, target_os = "linux"))]
+            let local_frame = local_source.as_ref().and_then(|source| source.poll());
+            let console_active = local_frame.is_none();
             #[cfg(windows)]
-            let completed = {
-                let result = ready(&mut capture_pending);
-                // A fresh result in the same iteration wins over a speculative
-                // stall probe. Desktop transition events still retire this worker.
-                match &result {
-                    Some(Ok(Some(frame))) if matching_frame(frame, config) => {
-                        desktop.recovery.delivered(frame, now)
-                    }
-                    Some(Ok(None)) => desktop.recovery.empty(now),
-                    _ => {}
-                }
-                result
-            };
-            #[cfg(windows)]
-            let captured = match desktop.recovery.poll(
-                windows::Source {
-                    logger: ctx.logger,
-                    display: &desktop.display,
-                    retained: &desktop.retained,
-                    hooks: &ctx.hooks,
-                    desktop: ctx.pairing.desktop_capture(),
-                    config,
-                },
-                capture.is_some(),
-                capture_pending.is_some(),
-                switches
-                    .as_mut()
-                    .is_some_and(|monitor| monitor.changed(now)),
-                now,
-            ) {
-                Ok(windows::Update::Keep) => completed,
-                Ok(update) => {
-                    desktop.recovery.retire_source();
-                    capture_pending = None;
+            {
+                if !console_active && !console_suspended {
                     capture_mismatch = None;
-                    staged.retire();
-                    if let Some(old) = capture.take() {
-                        old.retire_async();
-                    }
-                    if let windows::Update::Switch(replacement) = update {
-                        let (layer, frame) = *replacement;
-                        capture = Some(layer);
-                        reported_capture_retry = false;
-                        next_capture = now + cadence;
-                        Some(Ok(Some(frame)))
-                    } else {
-                        None
+                    desktop.recovery.suspend(now);
+                    if let Some(layer) = capture.take() {
+                        layer.retire_async();
                     }
                 }
-                Err(error) => {
-                    assess_reopen(
-                        ctx,
-                        &encoder,
-                        CAPTURE_ROUTE,
-                        ReasonCode::CaptureNoViableBackend,
-                        &error,
-                        &mut reported_capture_retry,
-                    )?;
-                    completed
-                }
+                console_suspended = !console_active;
+            }
+            let captured = if let Some(frame) = local_frame {
+                capture_pending = None;
+                staged.retire();
+                frame.map(|frame| Ok(Some(frame)))
+            } else {
+                #[cfg(windows)]
+                let completed = {
+                    let result = ready(&mut capture_pending);
+                    // A fresh result in the same iteration wins over a speculative
+                    // stall probe. Desktop transition events still retire this worker.
+                    match &result {
+                        Some(Ok(Some(frame))) if matching_frame(frame, config) => {
+                            desktop.recovery.delivered(frame, now)
+                        }
+                        Some(Ok(None)) => desktop.recovery.empty(now),
+                        _ => {}
+                    }
+                    result
+                };
+                #[cfg(windows)]
+                let captured = match desktop.recovery.poll(
+                    windows::Source {
+                        logger: ctx.logger,
+                        display: &desktop.display,
+                        retained: &desktop.retained,
+                        hooks: &ctx.hooks,
+                        desktop: ctx.pairing.desktop_capture(),
+                        config,
+                    },
+                    capture.is_some(),
+                    capture_pending.is_some(),
+                    switches
+                        .as_mut()
+                        .is_some_and(|monitor| monitor.changed(now)),
+                    now,
+                ) {
+                    Ok(windows::Update::Keep) => completed,
+                    Ok(update) => {
+                        desktop.recovery.retire_source();
+                        capture_pending = None;
+                        capture_mismatch = None;
+                        staged.retire();
+                        if let Some(old) = capture.take() {
+                            old.retire_async();
+                        }
+                        if let windows::Update::Switch(replacement) = update {
+                            let (layer, frame) = *replacement;
+                            capture = Some(layer);
+                            reported_capture_retry = false;
+                            next_capture = now + cadence;
+                            Some(Ok(Some(frame)))
+                        } else {
+                            None
+                        }
+                    }
+                    Err(error) => {
+                        assess_reopen(
+                            ctx,
+                            &encoder,
+                            CAPTURE_ROUTE,
+                            ReasonCode::CaptureNoViableBackend,
+                            &error,
+                            &mut reported_capture_retry,
+                        )?;
+                        completed
+                    }
+                };
+                #[cfg(not(windows))]
+                let captured = ready(&mut capture_pending);
+                captured
             };
-            #[cfg(not(windows))]
-            let captured = ready(&mut capture_pending);
             if let Some(result) = captured {
                 match result {
                     Ok(Some(frame)) => {
@@ -1958,7 +2128,15 @@ fn stream(
                         if poll_pending.is_some() {
                             flow.mark("encoder.poll_blocked");
                         }
-                        staged.offer(frame, flow, ctx.logger);
+                        match &encoder {
+                            Output::Coded(_) => staged.offer(frame, flow, ctx.logger),
+                            #[cfg(any(windows, target_os = "linux"))]
+                            Output::Local(sink, _) => flow.finish(if sink.offer(frame) {
+                                Outcome::Completed
+                            } else {
+                                Outcome::Discarded
+                            }),
+                        }
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -1968,7 +2146,10 @@ fn stream(
                     }
                 }
             }
-            if encode_pending.is_none() && poll_pending.is_none() {
+            if let Some(encoder) = encoder.coded()
+                && encode_pending.is_none()
+                && poll_pending.is_none()
+            {
                 if let Some((frame, flow)) = staged.waiting.take() {
                     let _scope = flow.context();
                     let hdr_state = config
@@ -2020,14 +2201,19 @@ fn stream(
             // its capture worker waits for the next DRM presentation. Rearm
             // even during a slow PyroWave encode: an unsubmitted picture may
             // be replaced, but never wait for its replacement to start encoding.
+            let can_capture = console_active
+                && match &encoder {
+                    Output::Coded(_) => true,
+                    #[cfg(any(windows, target_os = "linux"))]
+                    Output::Local(sink, _) => sink.available(),
+                }
+                && capture_pending.is_none()
+                && staged.can_capture(&config, encode_pending.is_some());
             #[cfg(target_os = "linux")]
             let capture_due = true;
             #[cfg(any(windows, target_os = "macos"))]
             let capture_due = now >= next_capture;
-            if capture_pending.is_none()
-                && capture_due
-                && staged.can_capture(&config, encode_pending.is_some())
-            {
+            if can_capture && capture_due {
                 #[cfg(not(windows))]
                 let needs_reopen = capture.is_none() && now >= capture_retry;
                 if let Some(layer) = &capture {
@@ -2054,6 +2240,10 @@ fn stream(
                         &desktop.display,
                         &desktop.retained,
                         desktop.observers.as_deref(),
+                        match &encoder {
+                            Output::Local(sink, _) => Some(sink.editor.clone()),
+                            Output::Coded(_) => None,
+                        },
                     );
                     #[cfg(target_os = "macos")]
                     let reopened = desktop.display.open(ctx, &desktop.retained);
@@ -2178,7 +2368,10 @@ fn stream(
         drop(keyframe_control);
         drop(tuning);
         let deadline = Instant::now() + Duration::from_millis(250);
-        if desktop_session::drain(&encoder, deadline, drop).is_ok() {
+        let Some(encoder) = encoder.coded() else {
+            return;
+        };
+        if desktop_session::drain(encoder, deadline, drop).is_ok() {
             return;
         }
         let _ = logger.log_warning(
@@ -2353,7 +2546,7 @@ fn retire_capture(ctx: &Context<'_>, error: &LayerError) {
 
 fn assess_reopen(
     ctx: &Context<'_>,
-    encoder: &EncoderVideo,
+    encoder: &Output,
     route: &str,
     reason: ReasonCode,
     error: &LayerError,
@@ -2716,6 +2909,7 @@ impl PictureRetry {
 }
 
 struct FrameClock {
+    receipts: Option<delivery::Receipts>,
     first: Option<u64>,
     next_index: u32,
 }
@@ -2723,6 +2917,7 @@ struct FrameClock {
 impl FrameClock {
     fn new() -> Self {
         Self {
+            receipts: None,
             first: None,
             next_index: 1,
         }
@@ -2883,6 +3078,9 @@ impl VideoOutput {
                     continue;
                 };
                 let (index, timestamp) = clock.stamp(unit.timestamp_ns);
+                if let Some(receipts) = &mut clock.receipts {
+                    receipts.sent(index, Instant::now(), unit.after_reference_invalidation);
+                }
                 let packets = match packetizer.packetize_pyrowave_wire(
                     &unit.bytes,
                     &metadata,
@@ -3194,6 +3392,9 @@ fn send_units(
         }
         flow.mark("video.packetizing");
         let (index, timestamp) = clock.stamp(unit.timestamp_ns);
+        if let Some(receipts) = &mut clock.receipts {
+            receipts.sent(index, Instant::now(), unit.after_reference_invalidation);
+        }
         let packets = match packetizer.packetize_standard(
             output.codec,
             &unit.bytes,
@@ -3294,7 +3495,7 @@ impl InputDelivery {
     fn flush(
         &mut self,
         ctx: &Context<'_>,
-        encoder: &EncoderVideo,
+        encoder: &Output,
         haptics_pcm: bool,
     ) -> Result<(), LayerError> {
         if ctx
@@ -3519,6 +3720,7 @@ struct Actions {
     input_overflow: bool,
     controller_filtered: bool,
     keyframe: bool,
+    receipts: Vec<delivery::Message>,
     exit: Option<ControlExit>,
 }
 
@@ -3548,6 +3750,8 @@ impl Actions {
 const TERMINATION: u16 = 0x0109;
 
 struct Control {
+    #[cfg(windows)]
+    pointer_mode: Option<Arc<super::local_session::PointerMode>>,
     trace: Trace,
     peer: Peer,
     endpoint: Option<SocketAddr>,
@@ -3559,6 +3763,7 @@ struct Control {
     skipped_input: super::input::SkippedInputWarnings,
     gamepad_feedback: Feedback,
     capture_timing: bool,
+    delivery_reports: bool,
     hdr_desired: Option<HdrState>,
     hdr_announced: Option<HdrState>,
     hdr_inflight: Option<HdrState>,
@@ -3579,6 +3784,8 @@ impl Control {
     fn new(key: &[u8; 16], token: u32) -> Result<Self, Error> {
         Ok(Self {
             trace: Trace::bind("moonlight-session"),
+            #[cfg(windows)]
+            pointer_mode: None,
             peer: Peer::new(
                 PeerConfig {
                     expected_connect_data: token,
@@ -3596,6 +3803,7 @@ impl Control {
             skipped_input: super::input::SkippedInputWarnings::default(),
             gamepad_feedback: Feedback::default(),
             capture_timing: false,
+            delivery_reports: false,
             hdr_desired: None,
             hdr_announced: None,
             hdr_inflight: None,
@@ -3959,7 +4167,12 @@ impl Control {
                                 }
                             }
                         }
-                        0x0301 | 0x0302 => actions.keyframe = true,
+                        kind @ (0x0301 | 0x0302 | 0x0350 | 0x5502) => {
+                            actions.keyframe |= matches!(kind, 0x0301 | 0x0302);
+                            actions
+                                .receipts
+                                .extend(delivery::Message::parse(kind, &message.payload));
+                        }
                         0x0100 | TERMINATION => actions.exit = Some(ControlExit::Closed),
                         0x0206 => match decode_for_client(
                             &message.payload,
@@ -3969,7 +4182,14 @@ impl Control {
                                 if let Some(ctx) = ctx
                                     && let Some(client) = &ctx.hooks.client
                                 {
-                                    client.pointers.submit(client, event, ctx.logger);
+                                    let _queued = client.pointers.submit(client, event, ctx.logger);
+                                    #[cfg(windows)]
+                                    if _queued
+                                        && let crate::client::pointer::Event::Position(x, y) = event
+                                        && let Some(mode) = &self.pointer_mode
+                                    {
+                                        mode.set(Some((x, y)));
+                                    }
                                 }
                             }
                             InputPacket::Event(event) => {
@@ -3988,6 +4208,13 @@ impl Control {
                                     if !session.input(&event, ctx.logger) {
                                         continue;
                                     }
+                                }
+                                #[cfg(windows)]
+                                if matches!(event, InputEvent::PointerMove { .. })
+                                    && let Some(mode) = &self.pointer_mode
+                                    && ctx.is_some_and(|ctx| ctx.hooks.client.is_some())
+                                {
+                                    mode.set(None);
                                 }
                                 let arrival = route.started + Duration::from_millis(received_ms);
                                 let flow = self.trace.queue_at(
@@ -4078,6 +4305,16 @@ impl Control {
             && let Some(session) = &ctx.hooks.client
             && session.live()
         {
+            if self.delivery_reports
+                && let Some(report) = session.take_delivery()
+                && let Err(error) =
+                    self.queue_control(delivery::REPORT, &report.body(), Delivery::Unsequenced, now)
+            {
+                ctx.warn(
+                    &error.to_string(),
+                    "The host skips this report about the outer connection. The next one replaces it",
+                );
+            }
             session.poll_intervals(ctx.pairing, now, &mut self.client_intervals, ctx.logger);
             for _ in 0..2 {
                 let Some(packet) = session.channels.next(ctx.logger) else {
@@ -4411,6 +4648,7 @@ mod tests {
             connect_data: 0,
             audio_duration_ms: 5,
             capture_timing: false,
+            delivery_reports: false,
             hdr_requested: false,
             rtx_hdr: None,
             audio_encrypted: false,

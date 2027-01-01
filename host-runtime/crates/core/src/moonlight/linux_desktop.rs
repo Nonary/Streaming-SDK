@@ -15,6 +15,7 @@ type Capture = dyn Fn(
         Bindings,
         &VideoLayer<VirtualFrame, VirtualFrame>,
         Mode,
+        Option<super::local::Editor>,
     ) -> Result<CaptureLayer<VirtualFrame>, LayerError>
     + Send
     + Sync;
@@ -62,12 +63,15 @@ impl Pairing {
         }
         self.extensions.linux_desktop = Some(Desktop {
             owner,
-            capture: Arc::new(move |logger, hooks, video, mode| {
+            capture: Arc::new(move |logger, hooks, video, mode, editor| {
                 CaptureLayer::start_with_context(
                     logger,
                     move |ctx| {
-                        let provider =
+                        let mut provider =
                             open_capture(ctx.logger().clone(), mode.width, mode.height, mode.fps)?;
+                        if let Some(editor) = editor {
+                            editor.install(&mut provider);
+                        }
                         Ok(hooks.capture(&ctx).wrap(provider))
                     },
                     video,

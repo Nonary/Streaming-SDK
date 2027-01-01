@@ -58,6 +58,7 @@ struct FrameObserver {
 pub(crate) struct Session {
     pub(crate) rates: Vec<RateRule>,
     pub(crate) channels: Arc<channels::Channels>,
+    delivery: std::sync::Mutex<Option<crate::moonlight::delivery::Report>>,
     play_nonce: [u8; 24],
     pub(crate) observe_stream: bool,
     pub(crate) tuning: tuning::Mailbox,
@@ -102,6 +103,14 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn push_delivery(&self, report: crate::moonlight::delivery::Report) {
+        *self.delivery.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+
+    pub(crate) fn take_delivery(&self) -> Option<crate::moonlight::delivery::Report> {
+        self.delivery.try_lock().ok()?.take()
+    }
+
     #[cfg(test)]
     pub(crate) fn new(client: Client, cancelled: Arc<AtomicBool>) -> Self {
         let mut nonce = [0; 24];
@@ -120,6 +129,7 @@ impl Session {
             #[cfg(windows)]
             desktop: Default::default(),
             channels: Default::default(),
+            delivery: Default::default(),
             play_nonce,
             observe_stream: false,
             tuning: Default::default(),

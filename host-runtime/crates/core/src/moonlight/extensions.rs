@@ -97,6 +97,9 @@ impl FeatureRegistration {
 
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
+    pub(super) viewer: Option<super::library::Viewer>,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) local_video: std::sync::Arc<std::sync::Mutex<Option<super::worker::HostedVideo>>>,
     #[cfg(target_os = "linux")]
     pub(super) linux_desktop: Option<super::linux_desktop::Desktop>,
     #[cfg(any(target_os = "linux", windows))]

@@ -2870,6 +2870,8 @@ fn seat_suggestions_and_independent_paired_reservations() {
 
 #[cfg(target_os = "linux")]
 mod client_integration;
+#[cfg(target_os = "linux")]
+mod hosted_viewer;
 
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 #[test]

@@ -128,7 +128,7 @@ pub(super) fn prepare(
         initial_units: units,
         video_traces: trace::Frames::new(config.encoding_fps()),
         hdr_states: VecDeque::new(),
-        encoder,
+        encoder: Output::Coded(encoder),
         packetizer,
         effective_hdr: false,
         #[cfg(windows)]

@@ -311,7 +311,6 @@ impl Peer {
         } else {
             self.datagrams.push_back((None, bytes));
         }
-        self.last_sent = self.now;
         Ok(())
     }
 
@@ -435,8 +434,10 @@ impl Peer {
                 break;
             }
         }
+        // Other traffic does not postpone a ping. Its acknowledgement keeps
+        // the round-trip estimate current.
         if self.state == State::Connected
-            && now - self.last_sent >= self.config.ping_interval_ms
+            && now - self.last_ping >= self.config.ping_interval_ms
             && !self
                 .pending
                 .iter()
@@ -453,7 +454,10 @@ impl Peer {
                 true,
             );
             match result {
-                Ok(()) => self.control_sequence = sequence,
+                Ok(()) => {
+                    self.control_sequence = sequence;
+                    self.last_ping = now;
+                }
                 Err(PeerError::Busy) => {}
                 Err(error) => return Err(error),
             }

@@ -132,7 +132,8 @@ pub struct Peer {
     now: u64,
     started: u64,
     last_received: u64,
-    last_sent: u64,
+    last_ping: u64,
+    round_trip_us: Option<u32>,
     remote_peer: u16,
     incoming_session: u8,
     outgoing_session: u8,
@@ -177,7 +178,8 @@ impl Peer {
             now: now_ms,
             started: now_ms,
             last_received: now_ms,
-            last_sent: now_ms,
+            last_ping: now_ms,
+            round_trip_us: None,
             remote_peer: UNCONNECTED_PEER,
             incoming_session: 0,
             outgoing_session: 0,
@@ -199,6 +201,12 @@ impl Peer {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// Smoothed over the acknowledgements of recent reliable commands.
+    pub fn round_trip(&self) -> Option<std::time::Duration> {
+        self.round_trip_us
+            .map(|time| std::time::Duration::from_micros(time.into()))
     }
 
     pub fn has_pending_reliable(&self, channel: u8) -> bool {

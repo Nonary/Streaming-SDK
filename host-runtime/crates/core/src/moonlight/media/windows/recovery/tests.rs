@@ -158,6 +158,7 @@ fn config(mode: crate::moonlight::Mode) -> Config {
         audio_encrypted: false,
         haptics_pcm: false,
         capture_timing: false,
+        delivery_reports: false,
         hdr_requested: false,
         rtx_hdr: None,
         video: Default::default(),

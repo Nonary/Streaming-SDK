@@ -482,6 +482,40 @@ pub(crate) struct ConnectedFixture {
 
 #[cfg(test)]
 impl ConnectedFixture {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn local_viewer(&self) -> std::io::Result<std::sync::Arc<super::local::Source>> {
+        self.claim
+            .local_viewer(super::local::Source::new(640, 480)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn video_encoder(
+        &self,
+    ) -> Result<streaming_host_services::encoder::EncoderVideo, crate::Error> {
+        use streaming_host_sdk::encoder::{Codec, EncoderConfig, FrameKind, FrameRate};
+        let host = &self.claim.runtime.host;
+        let mut registry = streaming_host_services::encoder::EncoderRegistry::default();
+        crate::encoder::register_builtin(&mut registry);
+        let config = EncoderConfig::new(
+            Codec::H264,
+            640,
+            480,
+            FrameRate {
+                numerator: 60,
+                denominator: 1,
+            },
+            5_000_000,
+            FrameKind::DmaBuf,
+        );
+        let encoder = registry.start(config, host.manage_request(|_| {}))?;
+        encoder.activate(host.manage_session(|_| {}))?;
+        Ok(encoder)
+    }
+
+    pub(crate) fn launcher_grant(&self, pairing: &crate::Pairing) -> std::io::Result<String> {
+        Ok(self.claim.launcher_grant(pairing)?.value().to_owned())
+    }
+
     /// The precise connection exercised by this fixture, even when this
     /// caller also has a primary game or another monitor.
     pub(crate) fn session(&self) -> Arc<Session> {
