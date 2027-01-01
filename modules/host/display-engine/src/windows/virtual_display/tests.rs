@@ -495,7 +495,14 @@ fn cancelled_before_hdr_does_not_change_the_owned_output() {
 #[test]
 #[ignore = "requires the installed signed Sunshine device and an idle Windows desktop"]
 fn sunshine_virtual_driver_round_trip() {
-    super::native::native_round_trip();
+    super::native::native_round_trip(Selection::Create);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "temporarily disables peer monitors, requires an idle Windows console and Sunshine driver"]
+fn sunshine_exclusive_round_trip() {
+    super::native::native_round_trip(Selection::CreateExclusive);
 }
 
 #[test]
@@ -531,4 +538,34 @@ fn isolated_placement_reconfirms_the_lease_and_recovers_after_fallback() {
     let lost = fixture.prepare(Selection::CreateIsolated, false, logger);
     lost.decision.check_result(false).unwrap();
     assert_eq!(lost.result.err(), Some(Failure::Lease));
+}
+
+#[test]
+fn unsupported_exclusive_layout_releases_the_lease_instead_of_returning_extended() {
+    let fixture = Fixture::new(Scenario::None);
+    let (logger, _warnings) = diagnostics();
+    let failed = fixture.prepare(Selection::CreateExclusive, false, logger.clone());
+    assert_eq!(failed.result.err(), Some(Failure::Unavailable));
+    for _ in 0..100 {
+        if fixture.actions().last() == Some(&"release") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fixture.actions(),
+        ["allocate", "create", "confirm", "release"]
+    );
+    let extended = fixture
+        .prepare(Selection::Create, false, logger.clone())
+        .result
+        .unwrap();
+    assert_eq!(
+        fixture
+            .prepare(Selection::CreateExclusive, false, logger)
+            .result
+            .err(),
+        Some(Failure::Busy)
+    );
+    drop(extended);
 }

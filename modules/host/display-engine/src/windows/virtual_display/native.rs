@@ -14,7 +14,7 @@ pub fn in_remote_session() -> Result<bool, Failure> {
 use super::{Backend, Failure, Mode, MonitorIdentity, Published, Selection, Stop};
 use driver::{Driver, LeaseIds};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     thread,
     time::{Duration, Instant},
@@ -37,6 +37,8 @@ pub(super) struct Lease {
 struct LeaseState {
     attempted: Cell<bool>,
     target: Cell<Option<Target>>,
+    baseline: RefCell<Option<Topology>>,
+    restore: Cell<bool>,
 }
 
 pub(super) fn open(
@@ -46,7 +48,7 @@ pub(super) fn open(
     Ok(Native {
         driver: Driver::open(matches!(
             selection,
-            Selection::Create | Selection::CreateIsolated
+            Selection::Create | Selection::CreateIsolated | Selection::CreateExclusive
         ))?,
         identity,
     })
@@ -133,6 +135,7 @@ impl Backend for Native {
                 if (output.desktop.mode.width, output.desktop.mode.height)
                     == (mode.width, mode.height)
                 {
+                    lease.state.baseline.replace(Some(baseline));
                     return Ok(output);
                 }
                 observed_incompatible_mode = true;
@@ -173,6 +176,51 @@ impl Backend for Native {
             return Err(Failure::Source);
         }
         self.driver.feed(lease.ids, target.connector, product)
+    }
+
+    fn exclusive(&self, lease: &Lease, output: &mut Published, stop: &Stop) -> Result<(), Failure> {
+        let target = lease.state.target.get().ok_or(Failure::Lease)?;
+        let before = Topology::active()?;
+        let baseline = lease.state.baseline.borrow();
+        if !before.preserves(baseline.as_ref().ok_or(Failure::Topology)?, target) {
+            return Err(Failure::Topology);
+        }
+        let next = before.exclusive(target).ok_or(Failure::Topology)?;
+        self.confirm(lease, output)?;
+        if before.only(target) {
+            return Ok(());
+        }
+        if current_seat()?.is_some() {
+            return Err(Failure::Session);
+        }
+        if !Topology::active()?.same_peers(&before) {
+            return Err(Failure::Topology);
+        }
+        check(stop)?;
+        // Even an unsuccessful CCD dispatch may have changed the desktop.
+        // The provider scope already owns release on every exit path.
+        lease.state.restore.set(true);
+        next.apply()?;
+        // The CCD path can appear before its GDI name is ready. Only wait
+        // for this target. Never dispatch another change over new peers.
+        let until = Instant::now() + Duration::from_millis(750);
+        loop {
+            check(stop)?;
+            let current = Topology::active()?;
+            if current.only(target)
+                && let Some((observed, _)) = current.output(target)?
+                && (observed.desktop.left, observed.desktop.top) == (0, 0)
+                && observed.monitor_interface == output.monitor_interface
+                && observed.desktop.mode == output.desktop.mode
+            {
+                *output = observed;
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(Failure::Topology);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn isolate(&self, lease: &Lease, output: &mut Published, stop: &Stop) -> Result<bool, Failure> {
@@ -234,6 +282,28 @@ impl Backend for Native {
         if !lease.state.attempted.get() {
             return Ok(());
         }
+        // Restore while the temporary monitor is still present. Do not
+        // overwrite a layout the user has since activated, or operate on
+        // another desktop after a session switch. Always release our lease.
+        let restore = (|| {
+            if !lease.state.restore.get() {
+                return Ok(());
+            }
+            let target = lease.state.target.get().ok_or(Failure::Lease)?;
+            if current_seat()?.is_some() {
+                return Err(Failure::Session);
+            }
+            let current = Topology::active()?;
+            if current.only(target) {
+                let baseline = lease.state.baseline.borrow();
+                let baseline = baseline.as_ref().ok_or(Failure::Topology)?;
+                baseline.apply()?;
+                if !Topology::active()?.same_peers(baseline) {
+                    return Err(Failure::Topology);
+                }
+            }
+            Ok(())
+        })();
         let deadline = Instant::now() + Duration::from_secs(2);
         let removal = self.driver.remove(lease.ids);
         loop {
@@ -243,7 +313,7 @@ impl Backend for Native {
                     None => true,
                 }
             {
-                return Ok(());
+                return restore;
             }
             if Instant::now() >= deadline {
                 return removal.and(Err(Failure::Release));
@@ -258,9 +328,10 @@ fn check(stop: &Stop) -> Result<(), Failure> {
 }
 
 #[cfg(test)]
-pub(super) fn native_round_trip() {
+pub(super) fn native_round_trip(selection: Selection) {
     use super::{Ownership, Request, prepare};
-    let native = open(&Selection::Create, None).expect("installed signed Sunshine driver");
+    let exclusive = matches!(selection, Selection::CreateExclusive);
+    let native = open(&selection, None).expect("installed signed Sunshine driver");
     let driver_baseline = native.driver.inventory_counts().unwrap();
     let desktop_baseline = Topology::active().unwrap();
     let hdr = std::env::var_os("STREAMING_TEST_WINDOWS_VDD_HDR").is_some();
@@ -272,7 +343,7 @@ pub(super) fn native_round_trip() {
     let report = prepare(
         Request {
             mode,
-            selection: Selection::Create,
+            selection,
             hdr,
         },
         Logger::stderr("virtual-display-qualification"),
@@ -293,7 +364,11 @@ pub(super) fn native_round_trip() {
         assert!(session.hdr_enabled());
     }
     let interface = session.monitor_interface().to_owned();
-    assert!(Topology::active().unwrap().contains_interface(&interface));
+    let current = Topology::active().unwrap();
+    assert!(current.contains_interface(&interface));
+    if exclusive {
+        assert!(current.sole_primary());
+    }
     assert_eq!(
         native.driver.inventory_counts().unwrap(),
         (driver_baseline.0, driver_baseline.1 + 1)

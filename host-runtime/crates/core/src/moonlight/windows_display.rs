@@ -21,7 +21,10 @@ pub(super) struct Policy {
 impl crate::client::stream::Session {
     pub(super) fn device_monitor(&self, policy: &Policy) -> bool {
         !policy.unsupported_driver
-            && matches!(policy.virtual_route, Some(Selection::Create))
+            && matches!(
+                policy.virtual_route,
+                Some(Selection::Create | Selection::CreateExclusive)
+            )
             && self
                 .plan
                 .as_ref()
@@ -107,12 +110,17 @@ impl Policy {
         let virtual_requested = client.unwrap_or_else(|| {
             app_virtual || marked_virtual || output.is_none() && mode.is_some_and(enabled)
         });
+        let explicit_layout = app
+            .and_then(|app| app.layout.as_deref())
+            .or_else(|| text(settings.options.get("virtual_display_layout")));
         let virtual_required = virtual_requested
             && (client == Some(true)
                 || app_virtual
                 || marked_virtual
+                || explicit_layout == Some("exclusive")
                 || app_mode.is_some_and(enabled)
                 || text(settings.options.get("virtual_display_mode")).is_some_and(enabled));
+        let layout = explicit_layout.or_else(|| text(settings.option("virtual_display_layout")));
         let virtual_route = virtual_requested.then(|| {
             if mode == Some("shared")
                 && let Some(interface) = text(settings.option("virtual_display_outputs"))
@@ -121,6 +129,8 @@ impl Policy {
                 Selection::Borrow {
                     monitor_interface: interface.to_owned(),
                 }
+            } else if layout == Some("exclusive") {
+                Selection::CreateExclusive
             } else {
                 Selection::Create
             }
@@ -128,7 +138,6 @@ impl Policy {
         Self {
             output: output.map(str::to_owned),
             remote_output: None,
-            virtual_route,
             virtual_required,
             unsupported_driver: settings.option("dd_use_sunshine_virtual_display_driver")
                 == Some(&Value::Bool(false))
@@ -137,10 +146,10 @@ impl Policy {
                 }),
             keep_while_paused: settings.option("virtual_display_keep_while_paused")
                 != Some(&Value::Bool(false)),
-            layout_change_requested: app
-                .and_then(|app| app.layout.as_deref())
-                .or_else(|| text(settings.option("virtual_display_layout")))
-                .is_some_and(|value| matches!(value, "exclusive" | "extended_primary")),
+            layout_change_requested: layout == Some("extended_primary")
+                || layout == Some("exclusive")
+                    && matches!(virtual_route, Some(Selection::Borrow { .. })),
+            virtual_route,
             allow_hdr_switch: text(settings.option("dd_hdr_option")) != Some("disabled"),
             remote_layout: RemoteLayout {
                 scale: number("dd_virtual_display_scale")
@@ -163,9 +172,11 @@ pub(super) fn may_prepare_hdr(settings: &Settings) -> bool {
     let policy = Policy::read(settings, None, None);
     policy.allow_hdr_switch
         && !policy.unsupported_driver
-        && (matches!(policy.virtual_route, Some(Selection::Create))
-            || streaming_host_display_engine::windows::virtual_display::in_remote_session()
-                == Ok(true))
+        && (matches!(
+            policy.virtual_route,
+            Some(Selection::Create | Selection::CreateExclusive)
+        ) || streaming_host_display_engine::windows::virtual_display::in_remote_session()
+            == Ok(true))
         && crate::drivers::windows::display_ready()
 }
 
@@ -220,6 +231,9 @@ mod tests {
     fn isolation_is_only_applied_to_an_owned_display() {
         let mut settings = Settings::default();
         let logger = streaming_host_sdk::logging::Logger::stderr("test");
+        settings
+            .options
+            .insert("virtual_display_layout".into(), json!("extended"));
         let select = |settings: &Settings, client| {
             Policy::read(settings, None, client)
                 .with_isolation(true, &logger)
@@ -244,11 +258,56 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_requires_an_owned_console_monitor_and_respects_app_override() {
+        let mut settings = Settings::default();
+        let read =
+            |settings: &Settings, app: Option<&AppDisplay>| Policy::read(settings, app, Some(true));
+        let exclusive = read(&settings, None);
+        assert!(matches!(
+            exclusive.virtual_route,
+            Some(Selection::CreateExclusive)
+        ));
+        assert!(matches!(
+            exclusive.private_monitor().virtual_route,
+            Some(Selection::Create)
+        ));
+        for layout in [
+            "extended",
+            "extended_primary",
+            "extended_isolated",
+            "extended_primary_isolated",
+        ] {
+            let app = AppDisplay::from_record(&json!({"virtual-display-layout":layout}), None);
+            assert!(matches!(
+                read(&settings, Some(&app)).virtual_route,
+                Some(Selection::Create)
+            ));
+        }
+        settings
+            .options
+            .insert("virtual_display_layout".into(), json!("extended"));
+        let app = AppDisplay::from_record(&json!({"virtual-display-layout":"exclusive"}), None);
+        assert!(matches!(
+            read(&settings, Some(&app)).virtual_route,
+            Some(Selection::CreateExclusive)
+        ));
+        assert!(matches!(
+            read(&settings, None).virtual_route,
+            Some(Selection::Create)
+        ));
+    }
+
+    #[test]
     fn explicit_virtual_selection_never_grants_physical_capture() {
         let mut settings = Settings::default();
         let implicit = Policy::read(&settings, None, None);
         assert!(implicit.virtual_route.is_some());
         assert!(!implicit.virtual_required);
+        settings
+            .options
+            .insert("virtual_display_layout".into(), json!("exclusive"));
+        assert!(Policy::read(&settings, None, None).virtual_required);
+        settings.options.remove("virtual_display_layout");
         settings
             .options
             .insert("virtual_display_mode".into(), json!("per_client"));

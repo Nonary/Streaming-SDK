@@ -45,6 +45,8 @@ pub struct Request {
 #[derive(Clone, Debug)]
 pub enum Selection {
     Create,
+    /// Temporarily make the verified, owned console target the only active path.
+    CreateExclusive,
     /// Only an owned target can move. Peer paths and their modes stay fixed.
     CreateIsolated,
     /// An active permanent output of the installed driver. The path is the
@@ -298,6 +300,9 @@ trait Backend: 'static {
     fn renew(&self, lease: &Self::Lease, output: &Published) -> Result<(), Failure> {
         self.confirm(lease, output)
     }
+    fn exclusive(&self, _: &Self::Lease, _: &mut Published, _: &Stop) -> Result<(), Failure> {
+        Err(Failure::Unavailable)
+    }
     fn isolate(
         &self,
         lease: &Self::Lease,
@@ -481,7 +486,7 @@ fn start<B: Backend>(
     }
     let backend = Rc::new(connect(&request.selection)?);
     let (lease, output) = match &request.selection {
-        Selection::Create | Selection::CreateIsolated => {
+        Selection::Create | Selection::CreateIsolated | Selection::CreateExclusive => {
             let lease = backend.allocate()?;
             context.defer_cleanup({
                 let backend = backend.clone();
@@ -523,6 +528,12 @@ fn complete_settings<B: Backend>(
         request.mode.refresh_millihz,
     );
     let mut decision = Decision::fulfilled();
+    if matches!(request.selection, Selection::CreateExclusive) {
+        let lease = active.lease.as_ref().ok_or(Failure::Lease)?;
+        active.backend.exclusive(lease, &mut active.output, stop)?;
+        stop.check().map_err(|_| Failure::Cancelled)?;
+        active.backend.confirm(lease, &active.output)?;
+    }
     if matches!(request.selection, Selection::CreateIsolated) {
         let lease = active.lease.as_ref().ok_or(Failure::Lease)?;
         let isolation = active.backend.isolate(lease, &mut active.output, stop);

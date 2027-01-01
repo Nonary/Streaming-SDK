@@ -204,6 +204,11 @@ impl Topology {
     }
 
     #[cfg(test)]
+    pub(super) fn sole_primary(&self) -> bool {
+        matches!(self.paths.as_slice(), [path] if self.source_mode(path).is_some_and(|s| s.position == POINTL::default()))
+    }
+
+    #[cfg(test)]
     pub(super) fn contains_interface(&self, interface: &str) -> bool {
         self.paths.iter().filter_map(target_name).any(|name| {
             read_string(&name.monitorDevicePath)
@@ -375,10 +380,38 @@ impl Topology {
         Ok(Some(Self { paths, modes }))
     }
 
+    /// Keep the driver's original source/target mode indices, including virtual
+    /// mode indices. Unreferenced modes are ignored by CCD. Never split a clone.
+    pub(super) fn exclusive(&self, target: Target) -> Option<Self> {
+        let path = self.paths.iter().find(|p| target.matches(p))?;
+        if self
+            .paths
+            .iter()
+            .filter(|p| same_source(path, p) || target.matches(p))
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let mut source = self.source_mode(path)?;
+        source.position = POINTL::default();
+        let mut modes = self.modes.clone();
+        modes.get_mut(Self::source_index(path))?.Anonymous =
+            DISPLAYCONFIG_MODE_INFO_0 { sourceMode: source };
+        Some(Self {
+            paths: vec![*path],
+            modes,
+        })
+    }
+
+    pub(super) fn only(&self, target: Target) -> bool {
+        matches!(self.paths.as_slice(), [path] if target.matches(path))
+    }
+
     pub(super) fn apply(&self) -> Result<(), Failure> {
         let flags = SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE;
         // SAFETY: Both slices have the declared Win32 structures. This is a
-        // temporary extended topology; no persistence/topology-wide reset.
+        // temporary topology; no persistence/topology-wide reset.
         for action in [SDC_VALIDATE, SDC_APPLY] {
             let status =
                 unsafe { SetDisplayConfig(Some(&self.paths), Some(&self.modes), flags | action) };
@@ -643,6 +676,24 @@ mod tests {
                 connector: 0,
             },
         )
+    }
+
+    #[test]
+    fn exclusive_keeps_the_selected_timing_and_refuses_ambiguous_or_missing_paths() {
+        let (mut before, target) = fixture(&[(1920, 120), (0, 0), (-1920, 0)]);
+        let next = before.exclusive(target).unwrap();
+        assert!(next.only(target));
+        assert_eq!(
+            next.source_mode(&next.paths[0]).unwrap().position,
+            POINTL::default()
+        );
+        assert_eq!(
+            before.source_mode(&before.paths[0]).unwrap().position.x,
+            1920
+        );
+        assert!(before.exclusive(Target { id: 10, ..target }).is_none());
+        before.paths[1].sourceInfo = before.paths[0].sourceInfo;
+        assert!(before.exclusive(target).is_none());
     }
 
     #[test]

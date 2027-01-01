@@ -52,6 +52,8 @@ mod steam_tracking;
 mod video;
 #[cfg(windows)]
 mod windows_display;
+#[cfg(windows)]
+mod windows_recovery;
 
 #[cfg(test)]
 pub(crate) use crypto::{
@@ -389,6 +391,10 @@ impl Sessions {
         thread::Builder::new()
             .name("moonlight-rtsp".into())
             .spawn(move || {
+                #[cfg(windows)]
+                let recovery = weak_pairing
+                    .upgrade()
+                    .and_then(|pairing| windows_recovery::start(&runtime, &pairing));
                 while !runtime.stopping.load(Ordering::Acquire) {
                     let Some(pairing) = weak_pairing.upgrade() else {
                         break;
@@ -396,6 +402,10 @@ impl Sessions {
                     runtime.serve(&server, &pairing);
                 }
                 runtime.stop();
+                #[cfg(windows)]
+                if let Some(listener) = recovery {
+                    let _ = listener.join();
+                }
                 drop(server);
                 let _ = finished.send(());
             })?;
@@ -1345,6 +1355,7 @@ impl Sessions {
         let managed = role == Role::Launch
             && matches!(display_policy.virtual_route,
             Some(streaming_host_display_engine::windows::virtual_display::Selection::Create |
+                 streaming_host_display_engine::windows::virtual_display::Selection::CreateExclusive |
                  streaming_host_display_engine::windows::virtual_display::Selection::CreateIsolated));
         #[cfg(not(target_os = "macos"))]
         let shared_display = if managed {
