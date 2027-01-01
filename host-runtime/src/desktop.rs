@@ -348,6 +348,9 @@ impl Host<'_> {
                             observed = Instant::now();
                         }
                         if !controls.muted {
+                            if self.pairing.take_security_notice() {
+                                alerts.show(self.app,Notice{title:"Host security activity".into(),body:"A remote sign-in, owner change or sign-in limit was recorded. Review Security in Maintenance.".into(),button:"Open console",page:Page::Home,input:None});
+                            }
                             for notice in view.notices.drain(..) {
                                 alerts.show(self.app, notice);
                             }

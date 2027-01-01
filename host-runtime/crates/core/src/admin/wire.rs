@@ -8,6 +8,10 @@ use zeroize::Zeroizing;
 pub(super) enum Fault {
     Invalid,
     InvalidCover,
+    WeakPassword,
+    OwnerRequired,
+    ProofFailed,
+    EnrollmentRequired,
     Unauthorized,
     Forbidden,
     NotFound,
@@ -21,6 +25,22 @@ pub(super) enum Fault {
 impl Fault {
     pub fn status_message(self) -> (&'static str, &'static str) {
         match self {
+            Self::WeakPassword => (
+                "400 Bad Request",
+                "Use at least 15 characters. Avoid common passwords and account names.",
+            ),
+            Self::OwnerRequired => (
+                "403 Forbidden",
+                "Approve this change on the host using the owner console.",
+            ),
+            Self::ProofFailed => (
+                "403 Forbidden",
+                "Approval invalid or expired. Start the action again.",
+            ),
+            Self::EnrollmentRequired => (
+                "403 Forbidden",
+                "Internet management needs a trusted HTTPS domain and a passkey enrolled on the host.",
+            ),
             Self::Invalid => ("400 Bad Request", "Invalid request"),
             Self::InvalidCover => (
                 "400 Bad Request",
@@ -58,7 +78,7 @@ pub(super) struct Request {
     pub path: String,
     pub headers: HashMap<String, String>,
     pub query: String,
-    body: Zeroizing<Vec<u8>>,
+    pub(super) body: Zeroizing<Vec<u8>>,
 }
 impl Request {
     pub fn header(&self, key: &str) -> &str {

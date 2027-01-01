@@ -20,6 +20,8 @@ streaming-host-sdk = { workspace = true, features = ["worker"] }
 streaming-host-network-reporting = { path = "../../../host-plugins/reporting" }
 streaming-host-steam-library = { path = "../../../modules/host/steam-library" }
 aws-lc-rs = "1.18"
+webauthn-rs = { version = "=0.6.3", default-features = false }
+rustls-pemfile = "2"
 data-encoding = "2"
 form_urlencoded = "1"
 httparse = "1"

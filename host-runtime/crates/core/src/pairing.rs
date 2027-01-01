@@ -93,6 +93,9 @@ pub struct Pairing {
     #[cfg(moonlight_host)]
     streams: Mutex<Vec<std::sync::Weak<crate::moonlight::Sessions>>>,
     attempts: Mutex<HashMap<Client, Attempt>>,
+    pub(crate) console_preferences:
+        std::collections::BTreeMap<&'static str, &'static [&'static str]>,
+    pub(crate) security_notice: AtomicBool,
     next_ticket: AtomicU64,
     notify: Box<dyn Fn(ApprovalRequest) + Send + Sync>,
     logger: Logger,
@@ -352,6 +355,8 @@ impl Pairing {
             windows_owners: Default::default(),
             #[cfg(moonlight_host)]
             streams: Mutex::default(),
+            console_preferences: Default::default(),
+            security_notice: AtomicBool::new(false),
             next_ticket: AtomicU64::new(1),
             notify: Box::new(notify),
             logger: streaming_host_module_state::diagnostic_logger(crate::log_owner::core()),
@@ -391,6 +396,17 @@ impl Pairing {
         let snapshot = self.config.snapshot()?;
         logs.set_minimum_level(snapshot.revision, snapshot.value.minimum_log_level())?;
         Ok(())
+    }
+
+    /// The embedding host selects reviewed, routine keys with the linked
+    /// provider. A downloaded manifest cannot declare its own exceptions.
+    pub fn with_console_preferences(
+        mut self,
+        id: &'static str,
+        keys: &'static [&'static str],
+    ) -> Self {
+        self.console_preferences.insert(id, keys);
+        self
     }
 
     /// The SDK manager shared by the console, linked providers and worker loader.
@@ -1119,6 +1135,10 @@ impl Pairing {
         };
         let now = Instant::now();
         !attempts.values().any(|a| a.expires > now) && self.activity.retire_if_idle()
+    }
+
+    pub fn take_security_notice(&self) -> bool {
+        self.security_notice.swap(false, Ordering::AcqRel)
     }
 
     pub fn session_status(&self) -> SessionStatus {

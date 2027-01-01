@@ -7,12 +7,47 @@ pub(super) struct Client {
     pub(super) pin: CertificateDer<'static>,
     pub(super) cookie: String,
     pub(super) csrf: String,
+    pub(super) codes: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
 }
 impl Client {
     pub(super) fn call(&self, method: &str, path: &str, data: Option<Value>) -> (String, Vec<u8>) {
+        let result = self.raw(method, path, data.clone(), "");
+        if result.0.starts_with("HTTP/1.1 428") {
+            if self.codes.borrow().len() == 1 && path != "/api/security/codes" {
+                let rotated = self.json("POST", "/api/security/codes", Some(json!({})));
+                *self.codes.borrow_mut() =
+                    serde_json::from_value(rotated["ownerCodes"].clone()).unwrap();
+            }
+            let challenge: Value = serde_json::from_slice(&result.1).unwrap();
+            let code = self
+                .codes
+                .borrow_mut()
+                .pop()
+                .expect("missing fixture owner code");
+            let proof = format!(
+                "X-Owner-Challenge: {}\r\nX-Owner-Code: {code}\r\n",
+                challenge["challenge"].as_str().unwrap()
+            );
+            return self.raw(method, path, data, &proof);
+        }
+        if path == "/api/password"
+            && let Ok(value) = serde_json::from_slice::<Value>(&result.1)
+            && let Some(codes) = value.get("ownerCodes")
+        {
+            *self.codes.borrow_mut() = serde_json::from_value(codes.clone()).unwrap();
+        }
+        result
+    }
+    pub(super) fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        data: Option<Value>,
+        extra: &str,
+    ) -> (String, Vec<u8>) {
         let body = data.map(|v| v.to_string()).unwrap_or_default();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\nX-CSRF-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "{method} {path} HTTP/1.1\r\n{extra}Host: {}\r\nCookie: {}\r\nX-CSRF-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             self.addr,
             self.cookie,
             self.csrf,
@@ -30,7 +65,7 @@ impl Client {
         let (headers, body) = self.call(method, path, data);
         assert!(
             headers.starts_with("HTTP/1.1 200"),
-            "{headers}: {}",
+            "{method} {path} {headers}: {}",
             String::from_utf8_lossy(&body)
         );
         serde_json::from_slice(&body).unwrap()
@@ -114,6 +149,7 @@ fn console_shares_live_log_policy_receipts_and_export_with_the_host() {
         pin: pairing.host.cert.clone(),
         cookie: String::new(),
         csrf: String::new(),
+        codes: Default::default(),
     };
     client.csrf = client.json("GET", "/api/csrf-token", None)["csrf_token"]
         .as_str()
@@ -171,4 +207,133 @@ fn console_shares_live_log_policy_receipts_and_export_with_the_host() {
     assert_eq!(records.len(), 2);
     assert_eq!(records[0]["message"], "Before policy change");
     assert_eq!(records[1], tail["records"][0]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the embedding app's built console, local Chromium, Playwright and certutil"]
+fn owner_passkey_browser() {
+    let db = Database::new();
+    let vault = Arc::new(TestVault::default());
+    let pairing = Arc::new(Pairing::open_with_protected(&db.0, vault.as_ref(), |_| {}).unwrap());
+    let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_tcp_listen(bind, [bind.ip()]);
+    let host = NetworkHost::new(
+        Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(16).unwrap())),
+        Arc::new(StderrEmergencyLog),
+    );
+    let network = host.plugin_network("owner-browser", grants);
+    let web = crate::tests::app_web();
+    let assets = std::env::var_os("STREAMING_WEB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| web.join("dist"));
+    let admin = AdminService::start(pairing.clone(), vault, &network, bind, &assets, 0).unwrap();
+    let cert = db.0.with_extension("owner.der");
+    std::fs::write(&cert, &pairing.host.cert).unwrap();
+    let result = std::process::Command::new("node")
+        .arg("scripts/owner-browser.mjs")
+        .arg(format!("https://localhost:{}", admin.local_addr().port()))
+        .arg(&cert)
+        .current_dir(web)
+        .status();
+    std::fs::remove_file(cert).unwrap();
+    assert!(result.unwrap().success());
+}
+
+#[test]
+fn least_privilege_and_owner_approval_through_tls() {
+    let db = Database::new();
+    let vault = Arc::new(TestVault::default());
+    let pairing = Arc::new(Pairing::open_with_protected(&db.0, vault.as_ref(), |_| {}).unwrap());
+    let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_tcp_listen(bind, [bind.ip()]);
+    let host = NetworkHost::new(
+        Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(16).unwrap())),
+        Arc::new(StderrEmergencyLog),
+    );
+    let network = host.plugin_network("owner-policy", grants);
+    let assets = db.0.with_extension("owner-assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("index.html"), "fixture").unwrap();
+    let admin =
+        AdminService::start(pairing.clone(), vault.clone(), &network, bind, &assets, 0).unwrap();
+    let mut c = Client {
+        addr: admin.local_addr(),
+        pin: pairing.host.cert.clone(),
+        cookie: String::new(),
+        csrf: String::new(),
+        codes: Default::default(),
+    };
+    c.csrf = c.json("GET", "/api/csrf-token", None)["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    c.json("POST","/api/password",Some(json!({"newUsername":"operator","newPassword":"integration-test-password","confirmNewPassword":"integration-test-password"})));
+    c.login();
+    let config = "/api/config";
+    let routine = Some(json!({"max_bitrate":25000}));
+    let policy = Some(json!({"upnp":true}));
+    assert!(
+        c.raw("PATCH", config, routine.clone(), "")
+            .0
+            .starts_with("HTTP/1.1 200")
+    );
+    assert!(
+        c.raw("PATCH", config, policy.clone(), "")
+            .0
+            .starts_with("HTTP/1.1 428")
+    );
+    assert!(
+        c.raw(
+            "PATCH",
+            config,
+            Some(json!({"web_ui_access":"internet"})),
+            ""
+        )
+        .0
+        .starts_with("HTTP/1.1 403")
+    );
+    assert!(
+        c.raw("PUT", "/api/plugins/permissions", Some(json!({})), "")
+            .0
+            .starts_with("HTTP/1.1 428")
+    );
+    assert!(
+        c.raw("POST", "/api/apps", Some(json!({})), "")
+            .0
+            .starts_with("HTTP/1.1 428")
+    );
+    assert!(!AdminService::internet_ready(&pairing, vault.clone()).unwrap());
+    let minted = c.json(
+        "POST",
+        "/api/token",
+        Some(json!({"scopes":[{"path":config,"methods":["PATCH"]}]})),
+    );
+    let token = format!(
+        "Authorization: Bearer {}\r\n",
+        minted["token"].as_str().unwrap()
+    );
+    assert!(
+        c.raw("PATCH", config, routine, &token)
+            .0
+            .starts_with("HTTP/1.1 200")
+    );
+    assert!(
+        c.raw("PATCH", config, policy, &token)
+            .0
+            .starts_with("HTTP/1.1 403")
+    );
+    assert_eq!(c.json("GET", config, None)["upnp"], false);
+    assert!(!pairing.network_options().unwrap().upnp);
+    c.json("POST", "/api/security/revoke-all", Some(json!({})));
+    assert!(c.raw("GET", config, None, "").0.starts_with("HTTP/1.1 401"));
+    assert!(
+        c.raw("PATCH", config, Some(json!({"max_bitrate":25000})), &token)
+            .0
+            .starts_with("HTTP/1.1 401")
+    );
+    drop(admin);
+    std::fs::remove_dir_all(assets).unwrap();
 }

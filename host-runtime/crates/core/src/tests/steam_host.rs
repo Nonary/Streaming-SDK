@@ -68,6 +68,7 @@ fn steam_real_admin_routes_preserve_entries_and_cover_across_restart() {
         pin: pairing.host.cert.clone(),
         cookie: String::new(),
         csrf: String::new(),
+        codes: Default::default(),
     };
     assert!(
         client

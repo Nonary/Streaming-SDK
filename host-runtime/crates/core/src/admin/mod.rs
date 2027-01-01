@@ -3,6 +3,7 @@
 mod assets;
 mod auth;
 mod core_updates;
+mod guard;
 pub use core_updates::CoreUpdates;
 mod display_layout;
 mod library;
@@ -69,14 +70,19 @@ impl AdminService {
         )
     }
 
-    /// Never publish the first-run account setup endpoint.
+    /// Retained for embedders checking whether local setup is complete.
     pub fn configured(
         pairing: &Pairing,
         protected: Arc<dyn ProtectedStateStore>,
     ) -> Result<bool, Error> {
-        Ok(Auth::open(protected, &pairing.host.id)?
-            .context("", false)?
-            .0)
+        Ok(Auth::open(protected, &pairing.host.id)?.configured()?)
+    }
+    /// A configured password alone must never enable external management.
+    pub fn internet_ready(
+        pairing: &Pairing,
+        protected: Arc<dyn ProtectedStateStore>,
+    ) -> Result<bool, Error> {
+        Ok(Auth::open(protected, &pairing.host.id)?.internet_ready())
     }
 
     pub fn start_managed(
@@ -90,13 +96,14 @@ impl AdminService {
     ) -> Result<Self, Error> {
         let network_options = pairing.network_options()?;
         let auth = Auth::open(protected, &pairing.host.id)?;
+        let (tls, dns) = auth::management_tls(&pairing)?;
         let remote_admin = !bind.ip().is_loopback();
         if remote_admin
             && (runtime.web_ui_access != Some(network_options.web_ui)
                 || network_options.web_ui == crate::WebUiAccess::Local
                 || !bind.is_ipv4()
                 || (network_options.web_ui == crate::WebUiAccess::Internet
-                    && !auth.context("", false)?.0))
+                    && !auth.domain_allowed(dns.as_deref())?))
         {
             return Err(
                 "Remote management requires a matching listener grant and local setup before Internet access"
@@ -112,15 +119,6 @@ impl AdminService {
         if selected.is_none() && !assets.join("index.html").is_file() {
             return Err("web assets missing; run npm ci and npm run build in web/".into());
         }
-        let tls = ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![pairing.host.cert.clone()],
-            pairing.host.key.clone_key().into(),
-        )?;
         let listener = network.listen_tcp(bind, &Purpose::new("HTTPS host management")?)?;
         let mut addr = listener.local_addr();
         // The local tray and restart URLs must never point at 0.0.0.0.
@@ -158,6 +156,9 @@ impl AdminService {
             },
             addr,
             running_port,
+            dns,
+            operation: Mutex::new(()),
+            phone_grants: Mutex::default(),
             tls: Arc::new(tls),
         });
         let handler = console.clone();
@@ -176,6 +177,26 @@ impl AdminService {
             _workers: workers,
             console,
         })
+    }
+
+    /// A running mapping may narrow immediately. Widening requires a new
+    /// listener with fresh grants and successful enrollment checks.
+    pub fn mapping_policy(&self) -> impl Fn() -> (bool, bool) + Send + 'static {
+        let weak = Arc::downgrade(&self.console);
+        move || {
+            let Some(c) = weak.upgrade() else {
+                return (false, false);
+            };
+            let Ok(options) = c.pairing.network_options() else {
+                return (false, false);
+            };
+            (
+                options.upnp,
+                options.web_ui == crate::WebUiAccess::Internet
+                    && c.remote_admin
+                    && c.auth.domain_allowed(c.dns.as_deref()).unwrap_or(false),
+            )
+        }
     }
 
     /// Reconcile enabled integrations on startup and as local libraries change.
@@ -240,6 +261,9 @@ struct Console {
     running_port: u16,
     network_options: crate::NetworkOptions,
     remote_admin: bool,
+    dns: Option<String>,
+    operation: Mutex<()>,
+    phone_grants: Mutex<std::collections::BTreeMap<u64, std::time::Instant>>,
     tls: Arc<ServerConfig>,
 }
 
@@ -254,9 +278,16 @@ impl Console {
         let mut wire = StreamOwned::new(ServerConnection::new(self.tls.clone())?, stream);
         let mut response = match Request::read(&mut wire) {
             Ok(None) => return Ok(Decision::fulfilled()),
-            Ok(Some(request)) => self
-                .route(&request, phone_port, peer)
-                .unwrap_or_else(Fault::response),
+            Ok(Some(request)) => {
+                let dns = self.dns.as_deref();
+                let secure = auth::security_origin(request.header("host"), self.addr.port(), dns);
+                if secure.is_some() && secure.as_deref() != wire.conn.server_name() {
+                    Fault::Forbidden.response()
+                } else {
+                    self.management(&request, phone_port, peer)
+                        .unwrap_or_else(Fault::response)
+                }
+            }
             Err(RequestReadError::InvalidFraming) => Fault::Invalid.response(),
             Err(RequestReadError::Transport(error)) => return Err(error.into()),
         };
@@ -302,6 +333,7 @@ impl Console {
         req: &Request,
         phone_port: Option<u16>,
         peer: std::net::IpAddr,
+        audience: &auth::Audience,
     ) -> Result<Response, Fault> {
         let host = req.header("host");
         let remote = phone_port.is_none() && !peer.is_loopback();
@@ -321,10 +353,20 @@ impl Console {
             let local = !remote
                 && (host == self.addr.to_string()
                     || host == format!("localhost:{}", self.addr.port()));
-            if !local && !(self.remote_admin && literal) {
+            let domain = self
+                .dns
+                .as_ref()
+                .is_some_and(|name| host == format!("{name}:{}", self.addr.port()));
+            if !local && !domain && !(remote && self.remote_admin && literal) {
                 return Err(Fault::Forbidden);
             }
             if remote {
+                if !self.remote_admin
+                    || (audience.role == auth::Role::Internet
+                        && (!domain || !self.auth.domain_allowed(self.dns.as_deref())?))
+                {
+                    return Err(Fault::Forbidden);
+                }
                 let current = self
                     .pairing
                     .config
@@ -350,12 +392,15 @@ impl Console {
             };
         }
         let id = cookie_id(req.header("cookie"));
-        let (configured, session, csrf) = self.auth.context(id, phone_port.is_some())?;
+        let (configured, session, csrf) = self.auth.context(id, audience)?;
         if remote && !configured {
             return Err(Fault::Forbidden);
         }
         let bearer = req.header("authorization").strip_prefix("Bearer ");
         if let Some(raw) = bearer {
+            if audience.role == auth::Role::Internet {
+                return Err(Fault::Forbidden);
+            }
             self.auth.authorize_token(raw, path, method)?;
         }
         let authenticated = session || bearer.is_some();
@@ -369,16 +414,46 @@ impl Console {
                 Auth::verify_csrf(&csrf, req.header("x-csrf-token"))?;
             }
         }
+        let grant = match self.guarded(
+            req,
+            audience,
+            peer,
+            session,
+            bearer.is_some(),
+            configured,
+            id,
+        )? {
+            guard::Gate::Challenge(response) => return Ok(response),
+            guard::Gate::Allowed(grant) => grant,
+        };
         let mut cookie = None;
         let body = match (method, path) {
             ("GET", "/api/csrf-token") => json!({"csrf_token": csrf}),
             ("GET", "/api/auth/status") => {
                 json!({"authenticated": authenticated, "credentials_configured": configured, "login_required": !authenticated})
             }
+            ("POST", "/api/security/recover") if audience.role == auth::Role::Local => {
+                grant.require(auth::Action::Identity)?;
+                self.phone_grants
+                    .lock()
+                    .map_err(|_| Fault::Unavailable)?
+                    .clear();
+                self.auth.recover(&req.json()?)?
+            }
             ("POST", "/api/password") => {
                 let b = req.json()?;
-                self.auth.password(session, &b)?;
-                json!({"status": true})
+                if configured {
+                    self.auth.throttle(peer)?;
+                }
+                let result = self.auth.password(session, &b)?;
+                self.phone_grants
+                    .lock()
+                    .map_err(|_| Fault::Unavailable)?
+                    .clear();
+                if configured {
+                    self.auth.success(peer);
+                }
+                result
             }
             ("POST", "/api/auth/login") => {
                 let b = req.json()?;
@@ -402,17 +477,48 @@ impl Console {
                     id,
                     req.header("user-agent"),
                     auth::SessionPolicy {
+                        audience: audience.clone(),
                         remember,
                         ttl,
                         pairing_only: phone_port.is_some(),
                     },
                 )?);
+                if audience.role != auth::Role::Internet {
+                    self.auth.success(peer);
+                }
                 json!({"status": true})
             }
             ("GET", "/api/configLocale") => {
                 json!({"locale": self.pairing.config.snapshot()?.value.option("locale")})
             }
             _ if !authenticated => return Err(Fault::Unauthorized),
+            ("GET", "/api/security") => {
+                let rp = auth::security_origin(host, self.addr.port(), self.dns.as_deref());
+                json!({"role":audience.role,"rp":rp,"domain":self.dns,"enrolled":self.auth.enrolled(rp.as_deref())?,"internetReady":self.auth.enrolled(self.dns.as_deref())?})
+            }
+            ("GET", "/api/security/events") if audience.role == auth::Role::Local => {
+                self.auth.events()?
+            }
+            ("POST", "/api/security/enroll") => json!({"status":true}),
+            ("POST", "/api/security/codes") => self.auth.rotate_codes()?,
+            ("POST", "/api/security/reset" | "/api/security/revoke-all") => {
+                self.phone_grants
+                    .lock()
+                    .map_err(|_| Fault::Unavailable)?
+                    .clear();
+                self.auth.revoke_all(path == "/api/security/reset")?
+            }
+            ("POST", "/api/security/phone") => {
+                grant.require(auth::Action::Devices)?;
+                let ticket = req.json()?["ticket"].as_u64().ok_or(Fault::Invalid)?;
+                if !self.pairing.pending().iter().any(|r| r.ticket == ticket) {
+                    return Err(Fault::Conflict);
+                }
+                let mut grants = self.phone_grants.lock().map_err(|_| Fault::Unavailable)?;
+                grants.retain(|_, t| t.elapsed().as_secs() < 90);
+                grants.insert(ticket, std::time::Instant::now());
+                json!({"status":true})
+            }
             ("POST", "/api/auth/logout") => {
                 cookie = Some(self.auth.logout(id)?);
                 json!({"status":true})
@@ -425,7 +531,10 @@ impl Console {
             }
             ("GET", "/api/token/routes") => Auth::routes(),
             ("GET", "/api/tokens") => self.auth.tokens()?,
-            ("POST", "/api/token") => self.auth.mint(&req.json()?)?,
+            ("POST", "/api/token") => {
+                grant.require(auth::Action::Authority)?;
+                self.auth.mint(&req.json()?)?
+            }
             ("DELETE", p) if p.starts_with("/api/token/") => {
                 self.auth.revoke_token(&p["/api/token/".len()..])?;
                 json!({"status":true})
@@ -457,6 +566,7 @@ impl Console {
                 })
             }
             ("POST", "/api/otp") => {
+                grant.require(auth::Action::Devices)?;
                 let body = req.json()?;
                 let passphrase = string(&body, "passphrase")?;
                 let name = body["deviceName"].as_str().filter(|s| !s.is_empty());
@@ -515,6 +625,7 @@ impl Console {
                 })
             }
             ("POST", "/api/pin") => {
+                grant.require(auth::Action::Devices)?;
                 let b = req.json()?;
                 if !self.pairing.submit_named_pin(
                     b["ticket"].as_u64().ok_or(Fault::Invalid)?,
@@ -548,10 +659,23 @@ impl Console {
                             .ok_or(Fault::Invalid)
                     })
                     .transpose()?;
+                let change = req.json()?;
+                let scope_change = method == "POST" || change.get("web_ui_access").is_some();
+                if scope_change {
+                    grant.require(auth::Action::Exposure)?;
+                }
                 let (saved, live_changed, deferred) =
                     self.pairing
                         .config
-                        .save(&req.json()?, method == "POST", revision)?;
+                        .save(&change, method == "POST", revision)?;
+                if scope_change {
+                    let dns = if change["web_ui_access"] == "internet" {
+                        self.dns.as_deref()
+                    } else {
+                        None
+                    };
+                    self.auth.authorize_domain(dns)?;
+                }
                 if let Some(logs) = &self.runtime.logs {
                     logs.set_minimum_level(saved.revision, saved.value.minimum_log_level())
                         .map_err(|_| Fault::Unavailable)?;
@@ -596,7 +720,7 @@ impl Console {
             ("GET", "/api/plugins/permissions") => {
                 json!({"reviews": self.plugins.reviews()?})
             }
-            ("PUT", "/api/plugins/permissions") => self.plugins.decide(req.json_as()?)?,
+            ("PUT", "/api/plugins/permissions") => self.plugins.decide(grant, req.json_as()?)?,
             ("GET", "/api/plugins/settings") => {
                 let entries = self.plugins.catalog()?;
                 json!({"plugins": entries, "client":self.pairing.protocol.console()})
@@ -609,6 +733,16 @@ impl Console {
                     return Err(Fault::Invalid);
                 }
                 let disable_pairing = self.pairing.protocol.stops_pairing(id, &update.values);
+                let routine = self
+                    .pairing
+                    .console_preferences
+                    .get(id)
+                    .is_some_and(|keys| update.values.keys().all(|k| keys.contains(&k.as_str())));
+                grant.require(if routine {
+                    auth::Action::Preference
+                } else {
+                    auth::Action::Provider
+                })?;
                 let saved = self.plugins.save(id, update)?;
                 if disable_pairing {
                     self.pairing.stop_pairing();

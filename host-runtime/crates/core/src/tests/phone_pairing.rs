@@ -42,6 +42,7 @@ fn setup(s: &Service, admin: &AdminService) -> management::Client {
         pin: s.pairing.host.cert.clone(),
         cookie: String::new(),
         csrf: String::new(),
+        codes: Default::default(),
     };
     client.csrf = client.json("GET", "/api/csrf-token", None)["csrf_token"]
         .as_str()
@@ -151,7 +152,41 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
             .recv_timeout(Duration::from_secs(3))
             .unwrap()
             .ticket;
-        assert_eq!(post(&browser, review.clone()).1["ticket"], ticket);
+        let mut phone_client = management::Client {
+            addr: phone,
+            pin: browser.pin.clone(),
+            csrf: String::new(),
+            cookie: String::new(),
+            codes: Default::default(),
+        };
+        phone_client.csrf = phone_client.json("GET", "/api/csrf-token", None)["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let login =
+            json!({"username":"operator","password":"integration-test-password","request":id});
+        let (headers, _) = phone_client.raw(
+            "POST",
+            "/api/auth/login",
+            Some(login),
+            &format!("Origin: https://{phone}\r\n"),
+        );
+        phone_client.cookie = headers
+            .lines()
+            .find_map(|v| v.strip_prefix("Set-Cookie: "))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        phone_client.csrf = phone_client.json("GET", "/api/csrf-token", None)["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        browser.addr = admin.local_addr();
+        let owner = &browser;
+        let browser = &mut phone_client;
+        assert_eq!(post(browser, review.clone()).1["ticket"], ticket);
         assert_eq!(post(&browser, review.clone()).1["ticket"], ticket);
         assert!(!s.pairing.host.trusted(&device.cert).unwrap());
         let approve = json!({"action":"approve","request":id,"ticket":ticket,"name":"  Deck  "});
@@ -174,9 +209,15 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
                 .starts_with("HTTP/1.1 400")
         );
         browser.csrf = csrf;
-        assert_eq!(post(&browser, approve.clone()).1["status"], true);
+        assert!(post(browser, approve.clone()).0.starts_with("HTTP/1.1 403"));
+        owner.json(
+            "POST",
+            "/api/security/phone",
+            Some(json!({"ticket":ticket})),
+        );
+        assert_eq!(post(browser, approve.clone()).1["status"], true);
         assert!(!s.pairing.submit_named_pin(ticket, PIN, Some("Late")));
-        assert!(post(&browser, approve).0.starts_with("HTTP/1.1 409"));
+        assert!(post(browser, approve).0.starts_with("HTTP/1.1 403"));
         pending.join().unwrap()
     });
     assert_eq!(field(&first, "PairingQRApproved"), "1");

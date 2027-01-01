@@ -16,6 +16,14 @@ use streaming_host_sdk::{
     settings::{Choice, Field, FieldKind, Schema, Values},
 };
 
+/// Non-authority-bearing options for the host console. New settings require owner review.
+pub const CONSOLE_PREFERENCES: &[&str] = &[
+    "fallback_mode",
+    "double_refreshrate",
+    "forward_rumble",
+    "limit_framerate",
+    "legacy_ordering",
+];
 pub const MODULE_ID: &str = "streaming.apollo-compat";
 pub const CLIPBOARD_PATH: &str = "/actions/clipboard";
 pub const COMMAND: u16 = 0x3000;

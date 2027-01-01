@@ -1,6 +1,8 @@
+mod security;
 use super::wire::Fault;
 use aws_lc_rs::{digest, pbkdf2, rand};
 use data_encoding::HEXLOWER;
+pub(super) use security::{Action, Audience, Role, management_tls, security_origin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -17,11 +19,10 @@ const COOKIE: &str = "__Host-vibeshine_admin";
 const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 // Token-management and account-management operations require a browser session.
 const GRANTABLE: &[(&str, &[&str])] = &[
-    ("/api/apps", &["GET", "POST"]),
-    ("/api/config", &["GET", "PATCH", "POST"]),
+    ("/api/apps", &["GET"]),
+    ("/api/config", &["GET", "PATCH"]),
     ("/api/metadata", &["GET"]),
     ("/api/clients/list", &["GET"]),
-    ("/api/clients/update", &["POST"]),
     ("/api/session/status", &["GET"]),
     ("/api/host/info", &["GET"]),
     ("/api/host/stats", &["GET"]),
@@ -31,20 +32,25 @@ const GRANTABLE: &[(&str, &[&str])] = &[
     ("/api/rtsp/sessions", &["GET"]),
     ("/api/webrtc/sessions", &["GET"]),
     ("/api/pairing/pending", &["GET"]),
-    ("/api/pin", &["POST"]),
 ];
 #[derive(Serialize, Deserialize)]
 struct Account {
+    #[serde(default)]
+    security: security::Owner,
     username: String,
     salt: [u8; 16],
     hash: [u8; 32],
-    #[serde(default)]
+    // Old hosts use "sessions" and "tokens" with different guarantees.
+    // Never import those grants, or export current ones on rollback.
+    #[serde(default, rename = "owner_sessions")]
     sessions: BTreeMap<String, Session>,
-    #[serde(default)]
+    #[serde(default, rename = "owner_tokens")]
     tokens: BTreeMap<String, ApiToken>,
 }
 #[derive(Serialize, Deserialize)]
 struct Session {
+    #[serde(default)]
+    audience: Option<Audience>,
     #[serde(default)]
     pairing_only: bool,
     csrf: String,
@@ -58,6 +64,8 @@ struct Session {
 }
 #[derive(Serialize, Deserialize)]
 struct ApiToken {
+    #[serde(default)]
+    expires_at: u64,
     created_at: u64,
     scopes: Vec<Scope>,
 }
@@ -69,6 +77,7 @@ struct Scope {
 }
 
 pub(super) struct SessionPolicy {
+    pub audience: Audience,
     pub remember: bool,
     pub ttl: u64,
     pub pairing_only: bool,
@@ -78,7 +87,9 @@ pub(super) struct Auth {
     store: Arc<dyn ProtectedStateStore>,
     key: String,
     setup_csrf: String,
-    attempts: Mutex<VecDeque<Instant>>,
+    attempts: Mutex<VecDeque<(Instant, std::net::IpAddr)>>,
+    pending: Mutex<BTreeMap<String, security::Pending>>,
+    audit_lock: Mutex<()>,
     writes: Mutex<()>,
 }
 pub(super) fn token() -> Result<String, Fault> {
@@ -113,7 +124,11 @@ impl Account {
         {
             return Err(Fault::Invalid);
         }
+        if !security::strong(password, name) {
+            return Err(Fault::WeakPassword);
+        }
         let mut account = Self {
+            security: Default::default(),
             username: name.into(),
             salt: [0; 16],
             hash: [0; 32],
@@ -154,8 +169,13 @@ impl Auth {
             key: format!("admin/{host_id}/account-v1"),
             setup_csrf: token()?,
             attempts: Mutex::default(),
+            pending: Mutex::default(),
+            audit_lock: Mutex::default(),
             writes: Mutex::default(),
         })
+    }
+    pub(super) fn configured(&self) -> Result<bool, Fault> {
+        Ok(self.read()?.is_some())
     }
     fn read(&self) -> Result<Option<Account>, Fault> {
         self.store
@@ -180,9 +200,19 @@ impl Auth {
         Ok(result)
     }
     fn active(&self, s: &Session) -> bool {
-        s.expires_at > now() && (s.remember_me || s.instance == self.setup_csrf)
+        let Some(audience) = &s.audience else {
+            return false;
+        };
+        let idle = if audience.role == Role::Local {
+            3600
+        } else {
+            900
+        };
+        s.expires_at > now()
+            && now().saturating_sub(s.last_seen.max(s.created_at)) < idle
+            && (s.remember_me || s.instance == self.setup_csrf)
     }
-    pub fn password(&self, authenticated: bool, b: &Value) -> Result<(), Fault> {
+    pub fn password(&self, authenticated: bool, b: &Value) -> Result<Value, Fault> {
         let get = |key: &str| b[key].as_str().ok_or(Fault::Invalid);
         let name = get("newUsername")?;
         let password = get("newPassword")?;
@@ -193,17 +223,19 @@ impl Auth {
             }
             self.edit(|a| {
                 a.verify(get("currentUsername")?, get("currentPassword")?)?;
-                *a = Account::new(name, password, confirm)?;
-                Ok(())
+                let mut next = Account::new(name, password, confirm)?;
+                next.security = std::mem::take(&mut a.security);
+                *a = next;
+                Ok(json!({"status":true}))
             })
         } else {
-            let bytes = Zeroizing::new(
-                serde_json::to_vec(&Account::new(name, password, confirm)?)
-                    .map_err(|_| Fault::Unavailable)?,
-            );
-            Ok(self
-                .store
-                .compare_exchange_secret(&self.key, None, Some(&bytes))?)
+            let mut account = Account::new(name, password, confirm)?;
+            let codes = account.security.rotate()?;
+            let bytes =
+                Zeroizing::new(serde_json::to_vec(&account).map_err(|_| Fault::Unavailable)?);
+            self.store
+                .compare_exchange_secret(&self.key, None, Some(&bytes))?;
+            Ok(json!({"status":true,"ownerCodes":codes}))
         }
     }
     pub fn login(
@@ -218,18 +250,23 @@ impl Auth {
             remember,
             ttl,
             pairing_only,
+            audience,
         } = policy;
-        {
-            let mut attempts = self.attempts.lock().unwrap();
-            attempts.retain(|at| at.elapsed() < Duration::from_secs(60));
-            if attempts.len() >= 10 {
-                return Err(Fault::RateLimited);
-            }
-            attempts.push_back(Instant::now());
-        }
+        let local = audience.role == Role::Local;
+        let remember = remember && local;
+        let ttl = ttl.min(if remember {
+            604800
+        } else if local {
+            86400
+        } else {
+            3600
+        });
         let id = token()?;
         self.edit(|a| {
             a.verify(name, password)?;
+            if !local && !security::strong(password, name) {
+                return Err(Fault::WeakPassword);
+            }
             a.sessions.retain(|_, s| self.active(s));
             a.sessions.remove(&fingerprint(previous));
             if a.sessions.len() >= 128 {
@@ -245,6 +282,7 @@ impl Auth {
             a.sessions.insert(
                 fingerprint(&id),
                 Session {
+                    audience: Some(audience),
                     pairing_only,
                     csrf: token()?,
                     created_at: now(),
@@ -257,19 +295,22 @@ impl Auth {
             );
             Ok(())
         })?;
-        self.attempts.lock().unwrap().clear();
         let mut cookie = format!("{COOKIE}={id}; Path=/; Secure; HttpOnly; SameSite=Strict");
         if remember {
             cookie.push_str(&format!("; Max-Age={ttl}"))
         }
         Ok(cookie)
     }
-    pub fn context(&self, id: &str, phone: bool) -> Result<(bool, bool, String), Fault> {
+    pub fn context(&self, id: &str, audience: &Audience) -> Result<(bool, bool, String), Fault> {
         let a = self.read()?;
         let session = a
             .as_ref()
             .and_then(|a| a.sessions.get(&fingerprint(id)))
-            .filter(|s| self.active(s) && (phone || !s.pairing_only));
+            .filter(|s| {
+                self.active(s)
+                    && s.audience.as_ref() == Some(audience)
+                    && s.pairing_only == (audience.role == Role::Phone)
+            });
         if session.is_some_and(|s| now().saturating_sub(s.last_seen.max(s.created_at)) >= 60) {
             self.edit(|a| {
                 let s = a
@@ -290,7 +331,7 @@ impl Auth {
         let a = self.read()?.ok_or(Fault::Unauthorized)?;
         let current = fingerprint(id);
         Ok(
-            json!({"sessions":a.sessions.iter().filter(|(_,s)|self.active(s)).map(|(key,s)|json!({"id":key,"username":a.username,"created_at":s.created_at,"last_seen":s.last_seen.max(s.created_at),"expires_at":s.expires_at,"remember_me":s.remember_me,"current":key==&current,"user_agent":s.user_agent})).collect::<Vec<_>>()}),
+            json!({"sessions":a.sessions.iter().filter(|(_,s)|self.active(s)).map(|(key,s)|json!({"id":key,"username":a.username,"created_at":s.created_at,"last_seen":s.last_seen.max(s.created_at),"expires_at":s.expires_at,"remember_me":s.remember_me,"current":key==&current,"user_agent":s.user_agent,"role":s.audience.as_ref().map(|v|v.role)})).collect::<Vec<_>>()}),
         )
     }
     pub fn revoke_session(&self, key: &str) -> Result<(), Fault> {
@@ -315,7 +356,7 @@ impl Auth {
     pub fn tokens(&self) -> Result<Value, Fault> {
         let a = self.read()?.ok_or(Fault::Unauthorized)?;
         Ok(
-            json!({"tokens":a.tokens.iter().map(|(id,t)|json!({"hash":id,"username":a.username,"created_at":t.created_at,"scopes":t.scopes})).collect::<Vec<_>>()}),
+            json!({"tokens":a.tokens.iter().filter(|(_,t)|t.expires_at>now()).map(|(id,t)|json!({"hash":id,"username":a.username,"expires_at":t.expires_at,"created_at":t.created_at,"scopes":t.scopes})).collect::<Vec<_>>()}),
         )
     }
     pub fn mint(&self, b: &Value) -> Result<Value, Fault> {
@@ -334,12 +375,21 @@ impl Auth {
         }
         let raw = token()?;
         self.edit(|a| {
-            if a.tokens.len() >= 128 {
-                return Err(Fault::Invalid);
+            a.tokens.retain(|_, t| t.expires_at > now());
+            if a.tokens.len() >= 64 {
+                return Err(Fault::Conflict);
             }
             a.tokens.insert(
                 fingerprint(&raw),
                 ApiToken {
+                    expires_at: now().saturating_add(b.get("ttl_seconds").map_or(
+                        Ok(86400),
+                        |v| {
+                            v.as_u64()
+                                .filter(|t| (60..=604800).contains(t))
+                                .ok_or(Fault::Invalid)
+                        },
+                    )?),
                     created_at: now(),
                     scopes,
                 },
@@ -354,9 +404,10 @@ impl Auth {
     pub fn authorize_token(&self, raw: &str, path: &str, method: &str) -> Result<(), Fault> {
         let a = self.read()?.ok_or(Fault::Unauthorized)?;
         let t = a.tokens.get(&fingerprint(raw)).ok_or(Fault::Unauthorized)?;
-        if t.scopes
-            .iter()
-            .any(|s| s.path == path && s.methods.iter().any(|m| m == method))
+        if t.expires_at > now()
+            && t.scopes
+                .iter()
+                .any(|s| s.path == path && s.methods.iter().any(|m| m == method))
         {
             Ok(())
         } else {

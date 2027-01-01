@@ -118,6 +118,16 @@ impl Console {
             } => (request, ticket, Some(name)),
             DecisionRequest::Deny { request, ticket } => (request, ticket, None),
         };
+        if name.is_some()
+            && !self
+                .phone_grants
+                .lock()
+                .map_err(|_| Fault::Unavailable)?
+                .remove(&ticket)
+                .is_some_and(|at| at.elapsed().as_secs() < 90)
+        {
+            return Err(Fault::OwnerRequired);
+        }
         if !self
             .pairing
             .decide_qr(ticket, &*secret(&raw)?, name.as_deref())

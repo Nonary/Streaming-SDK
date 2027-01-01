@@ -719,6 +719,7 @@ fn console_requires_login_validates_commands_and_preserves_grants_on_legacy_edit
         pin: s.pairing.host.cert.clone(),
         cookie: String::new(),
         csrf: String::new(),
+        codes: Default::default(),
     };
     let invitation = json!({"passphrase":"test phrase","deviceName":"Tablet"});
     assert!(

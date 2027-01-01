@@ -42,7 +42,12 @@ impl Drop for Mappings {
     }
 }
 impl Mappings {
-    pub fn start(base: u16, forward_admin: bool, logger: Logger) -> Option<Self> {
+    pub fn start(
+        base: u16,
+        mut forward_admin: bool,
+        logger: Logger,
+        policy: impl Fn() -> (bool, bool) + Send + 'static,
+    ) -> Option<Self> {
         let (stop, signal) = mpsc::channel();
         let (finished, done) = mpsc::channel();
         let log = logger.clone();
@@ -50,7 +55,12 @@ impl Mappings {
             .name("streaming-upnp".into())
             .spawn(move || {
                 let mut router = None;
-                loop {
+                'mapping: loop {
+                    let (enabled, admin) = policy();
+                    if !enabled {
+                        break;
+                    }
+                    forward_admin &= admin;
                     let result = refresh(&mut router, base, forward_admin, &signal, &log);
                     let interval = match result {
                         Ok(()) => {
@@ -67,15 +77,27 @@ impl Mappings {
                             60
                         }
                     };
-                    if !matches!(
-                        signal.recv_timeout(Duration::from_secs(interval.into())),
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                    ) {
-                        if let Some(router) = router {
-                            router.release(&log);
+                    for _ in 0..interval {
+                        if !matches!(
+                            signal.recv_timeout(Duration::from_secs(1)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            break 'mapping;
                         }
-                        break;
+                        let (enabled, admin) = policy();
+                        if !enabled {
+                            break 'mapping;
+                        }
+                        if forward_admin && !admin {
+                            forward_admin = false;
+                            if let Some(router) = &mut router {
+                                router.remove_admin(base, &log);
+                            }
+                        }
                     }
+                }
+                if let Some(router) = router {
+                    router.release(&log);
                 }
                 let _ = finished.send(());
             });
@@ -152,8 +174,17 @@ impl Router {
             owned: Vec::new(),
         })
     }
+    fn remove_admin(&mut self, base: u16, log: &Logger) {
+        let admin = (Protocol::TCP, base + 1);
+        if self.owned.contains(&admin) {
+            self.remove(&[admin], log);
+        }
+    }
     fn release(self, log: &Logger) {
-        if self.owned.is_empty() {
+        self.remove(&self.owned, log)
+    }
+    fn remove(&self, owned: &[Port], log: &Logger) {
+        if owned.is_empty() {
             return;
         }
         let Ok(entries) = inventory(&self.gateway) else {
@@ -161,7 +192,7 @@ impl Router {
                 log.warn("Could not verify UPnP ownership at shutdown. Check any permanent rules on the router.");
             return;
         };
-        for (proto, port) in self.owned {
+        for &(proto, port) in owned {
             if entries.iter().any(|e| {
                 e.protocol == proto
                     && e.external_port == port
@@ -224,7 +255,8 @@ fn refresh(
         if matches!(
             result,
             Err(igd_next::AddPortError::OnlyPermanentLeasesSupported)
-        ) {
+        ) && port != base + 1
+        {
             result = add(0);
             if result.is_ok() {
                 let _ = log.info(format!("Router requires permanent UPnP mapping for {proto:?} {port}. It will be removed on orderly shutdown."));

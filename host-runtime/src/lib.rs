@@ -139,10 +139,15 @@ fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, E
         #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         Some(_) => return Err("Client workers require Linux or Windows x64".into()),
         #[cfg(feature = "bundled")]
-        None => pairing.with_client_protocol(
-            streaming_host_apollo::MODULE_ID,
-            streaming_host_apollo::Apollo,
-        )?,
+        None => pairing
+            .with_client_protocol(
+                streaming_host_apollo::MODULE_ID,
+                streaming_host_apollo::Apollo,
+            )?
+            .with_console_preferences(
+                streaming_host_apollo::MODULE_ID,
+                streaming_host_apollo::CONSOLE_PREFERENCES,
+            ),
         #[cfg(not(feature = "bundled"))]
         None => pairing,
     };
@@ -1107,10 +1112,10 @@ fn serve_with_operator(
             && (lan || managed)
             && !background
             && greeter.is_none()
-            && (!internet_admin || AdminService::configured(&pairing, protected.clone())?);
+            && (!internet_admin || AdminService::internet_ready(&pairing, protected.clone())?);
         if internet_admin && !remote_admin && !background && greeter.is_none() {
             let _ = port_logger.log_warning("Remote Web UI unavailable",
-                "Network launch permission and a configured administrator are required",
+                "Internet administration requires a managed network, verified HTTPS domain and locally enrolled passkey",
                 "Use the local console to finish setup, then restart with a managed network or --lan.");
         }
         let remote = (lan || managed)
@@ -1277,7 +1282,14 @@ fn serve_with_operator(
         let _mappings = if remote && upnp_requested && media {
             let forward_admin =
                 remote_admin && options.web_ui == streaming_host_core::WebUiAccess::Internet;
-            upnp::Mappings::start(actual, forward_admin, port_logger.clone())
+            console.as_ref().and_then(|admin| {
+                upnp::Mappings::start(
+                    actual,
+                    forward_admin,
+                    port_logger.clone(),
+                    admin.mapping_policy(),
+                )
+            })
         } else {
             None
         };

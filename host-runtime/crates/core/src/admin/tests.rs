@@ -76,3 +76,119 @@ fn management_tls_read_failure_is_not_a_malformed_request() {
     drop(admin);
     fs::remove_dir_all(assets).unwrap();
 }
+
+#[test]
+fn admitted_lan_browser_is_limited_and_does_not_inherit_owner_authority() {
+    use auth::{Audience, Role, SessionPolicy, cookie_id};
+    let db = Database::new();
+    let vault = Arc::new(TestVault::default());
+    let pairing = Arc::new(
+        Pairing::open_with_protected(&db.0, vault.as_ref(), |_| {})
+            .unwrap()
+            .with_console_preferences("fixture.one", &["gain"])
+            .with_console_preferences("fixture.two", &["label"]),
+    );
+    let assets = db.0.with_extension("limited");
+    fs::create_dir(&assets).unwrap();
+    fs::write(assets.join("index.html"), "test").unwrap();
+    let host = NetworkHost::new(
+        Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(16).unwrap())),
+        Arc::new(StderrEmergencyLog),
+    );
+    let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_tcp_listen(bind, [bind.ip()]);
+    let network = host.plugin_network("limited console test", grants);
+    let service = AdminService::start(pairing, vault, &network, bind, &assets, 0).unwrap();
+    let console = &service.console;
+    let peer = "192.0.2.4".parse().unwrap();
+    let audience = Audience {
+        role: Role::Lan,
+        host: format!("192.0.2.3:{}", service.addr.port()),
+    };
+    let password = "dedicated laboratory credential";
+    console
+        .auth
+        .password(
+            false,
+            &json!({"newUsername":"operator","newPassword":password,"confirmNewPassword":password}),
+        )
+        .unwrap();
+    let cookie = console
+        .auth
+        .login(
+            "operator",
+            password,
+            "",
+            "fixture",
+            SessionPolicy {
+                audience: audience.clone(),
+                remember: false,
+                ttl: 3600,
+                pairing_only: false,
+            },
+        )
+        .unwrap();
+    let id = cookie_id(&cookie);
+    let (_, session, _) = console.auth.context(id, &audience).unwrap();
+    assert!(session);
+    let check = |method: &str, path: &str, body: Value| {
+        let body = body.to_string();
+        let bytes = format!(
+            "{method} {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let request = Request::read(bytes.as_bytes()).unwrap().unwrap();
+        console.guarded(&request, &audience, peer, session, false, true, id)
+    };
+    for (method, path, body) in [
+        (
+            "PATCH",
+            "/api/config",
+            json!({"locale":"es","max_bitrate":20000}),
+        ),
+        (
+            "PUT",
+            "/api/plugins/settings/fixture.one",
+            json!({"values":{"gain":1}}),
+        ),
+        (
+            "PUT",
+            "/api/plugins/settings/fixture.two",
+            json!({"values":{"label":"test"}}),
+        ),
+    ] {
+        assert!(matches!(
+            check(method, path, body),
+            Ok(guard::Gate::Allowed(_))
+        ))
+    }
+    for (method, path, body) in [
+        (
+            "PUT",
+            "/api/plugins/settings/fixture.two",
+            json!({"values":{"gain":1}}),
+        ),
+        (
+            "PUT",
+            "/api/plugins/settings/fixture.one",
+            json!({"values":{"gain":1,"access":true}}),
+        ),
+        ("PATCH", "/api/config", json!({"locale":"es","upnp":true})),
+        ("POST", "/api/apps/launch", json!({})),
+        ("POST", "/api/pin", json!({})),
+        ("POST", "/api/clients/update", json!({})),
+        ("POST", "/api/token", json!({})),
+        ("PUT", "/api/plugins/permissions", json!({})),
+        ("POST", "/api/core-updates", json!({"action":"policy"})),
+        ("POST", "/api/security/enroll", json!({})),
+        ("POST", "/api/security/recover", json!({})),
+    ] {
+        assert!(matches!(
+            check(method, path, body),
+            Err(Fault::OwnerRequired)
+        ))
+    }
+    drop(service);
+    fs::remove_dir_all(assets).unwrap();
+}

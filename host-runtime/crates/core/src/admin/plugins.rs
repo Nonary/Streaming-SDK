@@ -36,7 +36,12 @@ impl Plugins {
             .map_err(|_| Fault::Unavailable)
     }
 
-    pub(super) fn decide(&self, decision: permissions::Decision) -> Result<Value, Fault> {
+    pub(super) fn decide(
+        &self,
+        grant: super::guard::Grant,
+        decision: permissions::Decision,
+    ) -> Result<Value, Fault> {
+        grant.require(super::auth::Action::Authority)?;
         self.packages()?
             .call_json(api::METHOD_PACKAGES_PERMISSIONS_DECIDE, &decision)
             .map_err(permission_fault)
@@ -158,11 +163,26 @@ mod tests {
             ));
             assert_eq!(console.reviews().unwrap(), json!([]));
             assert!(console.driver_claims().unwrap().is_empty());
-            let unknown = serde_json::from_value(json!({
+            let unknown = || {
+                serde_json::from_value(json!({
                 "owner":"unknown","scope":"test","artifact":"unknown","revision":1,"action":"deny"
             }))
-            .unwrap();
-            assert!(matches!(console.decide(unknown), Err(Fault::Conflict)));
+            .unwrap()
+            };
+            assert!(matches!(
+                console.decide(
+                    super::super::guard::Grant::fixture(super::super::auth::Action::Preference),
+                    unknown()
+                ),
+                Err(Fault::Forbidden)
+            ));
+            assert!(matches!(
+                console.decide(
+                    super::super::guard::Grant::fixture(super::super::auth::Action::Authority),
+                    unknown()
+                ),
+                Err(Fault::Conflict)
+            ));
             let mut endpoint = console.packages().unwrap();
             for method in ["permissions.decide_local", "permissions.approve_root"] {
                 let error = endpoint.call(method, b"{}").unwrap_err();

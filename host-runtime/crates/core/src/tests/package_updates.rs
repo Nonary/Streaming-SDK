@@ -18,6 +18,7 @@ struct Fixture {
     db: Database,
     root: PathBuf,
     vault: Arc<TestVault>,
+    codes: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     host: NetworkHost,
 }
 
@@ -83,6 +84,7 @@ impl Fixture {
             db,
             root,
             vault: Arc::new(TestVault::default()),
+            codes: Default::default(),
             host,
         }
     }
@@ -165,6 +167,7 @@ impl Fixture {
             pin: pairing.host.cert.clone(),
             cookie: String::new(),
             csrf: String::new(),
+            codes: self.codes.clone(),
         };
         (admin, queue, client, pairing.plugin_manager().clone())
     }
@@ -226,6 +229,7 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
         pin: pairing.host.cert.clone(),
         cookie: String::new(),
         csrf: String::new(),
+        codes: Default::default(),
     };
     let settled = |client: &Client| {
         let deadline = Instant::now() + Duration::from_secs(10);
