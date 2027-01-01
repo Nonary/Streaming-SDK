@@ -89,10 +89,6 @@ public:
   QString error() const { return failure; }
   QStringList selections() const { return modified; }
 
-  Q_INVOKABLE void forgetViewerPermissions() {
-    QSettings().remove("viewerPermissions/v1");
-  }
-
   Q_INVOKABLE bool run(const QString &action, const QString &argument = {}) {
     if (!pending.isEmpty())
       return false;

@@ -45,5 +45,12 @@ TestCase {
         compare(Ui.PluginPermissions.moduleNotice({modules:[]}), "");
         Ui.PluginPermissions.updateModules({run:submit}, held, "x");
         compare(calls, [["approve", "x:pin"]]);
+        const warning = Ui.PluginPermissions.moduleWarning(held, []);
+        verify(warning.includes("new permissions"));
+        verify(warning.includes("stays installed"));
+        // Local playback grants are not only data sent to the paired PC.
+        verify(!warning.includes("send new or different data to your paired PC"));
+        verify(Ui.PluginPermissions.moduleWarning(null, [held]).includes("review new access"));
+        compare(Ui.PluginPermissions.moduleWarning(null, []), "");
     }
 }

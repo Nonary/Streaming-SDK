@@ -143,10 +143,14 @@ fn protocol_update_waits_for_exact_permission_review() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let config = tmp.path().join("modules.json");
     let key = SigningKey::from_bytes(&[8; 32]);
+    // Use the runtime protocol validator, not a stub: every sample below
+    // must parse as a real client-protocol declaration, and the selected
+    // bytes are re-parsed at the end to prove the approved plan is live.
+    use streaming_client_plugins::client_protocol::Protocol;
     let module = Module {
         contract: "client-protocol/1",
         limit: 16384,
-        validate: |_| Ok(()),
+        validate: |data| Protocol::from_declaration(data, &[]).map(|_| ()),
         ..ITEM
     };
     fs::write(
@@ -211,7 +215,7 @@ fn protocol_update_waits_for_exact_permission_review() -> Result<()> {
     let with_grant = json!({
         "extensions": {
             "routes": [{"operation":"stats","path":"other","method":"GET","scope":"paired","write":false,"max_reply":64}],
-            "transport": {"viewer": ["video.frame.read", "audio.samples"]},
+            "transport": {"viewer": ["video.frame.read", "audio.samples"], "poll_ms": 50},
         }
     });
     offer("5.0.0", with_grant.clone())?;
@@ -228,6 +232,50 @@ fn protocol_update_waits_for_exact_permission_review() -> Result<()> {
         run("update", None, 8 + INTERVAL)?["modules"][0]["selected"],
         "6.0.0"
     );
+    // Read the persisted selection the way a next launch would: the
+    // signed state in the store beside the config, then the blob it names.
+    // The bytes must be a real runtime declaration carrying both approved
+    // grants, so the viewer's auto-allow has a verified basis. (Going
+    // through `crate::selected` would need STREAMING_MODULES, which the
+    // `run_at` calls above take explicitly instead.)
+    let store_root = config
+        .with_extension("installed")
+        .join(module.id)
+        .join(module.target);
+    let state: Value =
+        serde_json::from_slice(&fs::read(store_root.join("state.json"))?)?;
+    let current = &state["current"];
+    let manifest: Value = serde_json::from_str(current["manifest"].as_str().ok_or("no selected manifest")?)?;
+    assert_eq!(manifest["version"], "6.0.0");
+    assert_eq!(manifest["contract"], module.contract);
+    // The signature, digest and validator all bind the blob to this offer.
+    let signature = ed25519_dalek::Signature::from_slice(&hex::decode(
+        current["signature"].as_str().ok_or("no selected signature")?,
+    )?)?;
+    key.verifying_key().verify_strict(
+        current["manifest"].as_str().unwrap().as_bytes(),
+        &signature,
+    )?;
+    let sha256 = manifest["sha256"].as_str().ok_or("no selected digest")?;
+    let bytes = fs::read(store_root.join(format!("{sha256}.json")))?;
+    assert_eq!(bytes.len(), manifest["size"].as_u64().unwrap() as usize);
+    assert_eq!(hex::encode(Sha256::digest(&bytes)), sha256);
+    (module.validate)(&bytes)?;
+    let declaration = Protocol::from_declaration(&bytes, &[])?;
+    let plan = declaration.transport();
+    assert!(plan.viewer.contains(&streaming_client_plugins::negotiation::ViewerGrant::FrameRead));
+    assert!(plan
+        .viewer
+        .contains(&streaming_client_plugins::negotiation::ViewerGrant::AudioSamples));
+    // A declaration the runtime would reject is never selected, even with
+    // no new rights: viewer grants without a poll interval are invalid.
+    offer(
+        "7.0.0",
+        json!({"extensions":{"transport":{"viewer":["audio.samples"]}}}),
+    )?;
+    let rejected = run("update", None, 9 + INTERVAL)?;
+    assert_eq!(rejected["modules"][0]["selected"], "6.0.0");
+    assert!(rejected["modules"][0]["error"].is_string());
     Ok(())
 }
 

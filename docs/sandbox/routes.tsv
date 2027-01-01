@@ -875,7 +875,7 @@ qt.LauncherActions.method	qt.action	wakePc
 qt.LauncherActions.property	qt.action	busy version
 qt.LauncherActions.signal	qt.action	busyChanged finished
 qt.LauncherActions.signal	qt.topology	controllersChanged
-qt.CoreUpdates.method	qt.updates	forgetViewerPermissions run
+qt.CoreUpdates.method	qt.updates	run
 qt.CoreUpdates.property	qt.updates	error operation report selections
 qt.CoreUpdates.signal	qt.updates	changed reportChanged
 qt.LauncherPlugins.method	qt.editor	showSettings

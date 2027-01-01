@@ -16,3 +16,6 @@ ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+streaming-client-plugins = { path = "../../plugins" }

@@ -35,7 +35,7 @@ QtObject {
     }
     function moduleWarning(selected, offered) {
         if (selected?.approval)
-            return qsTr("This plugin requests permission to send new or different data to your paired PC. Your current version stays installed until you approve.");
+            return qsTr("This plugin requests new permissions, such as playback access or data sent to your paired PC. Your current version stays installed until you approve.");
         return !selected && offered.some(m => m.approval)
             ? qsTr("Choose an individual module to review new access. Update all skips changes awaiting approval.") : "";
     }
