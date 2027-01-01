@@ -64,6 +64,18 @@ impl PluginNetworkGrants {
         });
     }
 
+    /// Only extend an existing, exact streaming listener grant. This does
+    /// not grant a bind, change client authentication or affect other sockets.
+    pub fn allow_remote_streaming(&mut self, bind: SocketAddr) {
+        if let Some(peers) = self
+            .tcp_listeners
+            .get_mut(&bind)
+            .or_else(|| self.rtsp.get_mut(&bind))
+        {
+            peers.remote_ipv4 = true;
+        }
+    }
+
     /// Independently opt a specific RTSP listener into local subnet admission.
     pub fn allow_rtsp_lan(
         &mut self,
@@ -440,5 +452,25 @@ fn enforced_error(enforced: &Receiver<Enforcement>) -> NetworkError {
     NetworkError::Denied {
         reason: enforcement.reason().as_str(),
         audit_id: enforcement.audit_id().get(),
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    #[test]
+    fn remote_grant_is_bound_to_one_existing_listener() {
+        let mut grants = PluginNetworkGrants::default();
+        let address = |p| SocketAddr::from(([0, 0, 0, 0], p));
+        grants.allow_remote_streaming(address(1));
+        assert!(grants.tcp_listeners.is_empty());
+        grants.allow_tcp_listen(address(2), []);
+        grants.allow_tcp_listen(address(3), []);
+        grants.allow_rtsp(address(4), []);
+        grants.allow_remote_streaming(address(2));
+        grants.allow_remote_streaming(address(4));
+        assert!(!grants.tcp_listeners[&address(3)].remote_ipv4);
+        assert!(grants.tcp_listeners[&address(2)].remote_ipv4);
+        assert!(grants.rtsp[&address(4)].remote_ipv4);
     }
 }

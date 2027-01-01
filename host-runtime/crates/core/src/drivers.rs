@@ -11,6 +11,18 @@ pub use probe::Probe;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) mod windows;
 
+pub(crate) fn display_metadata(settings: &crate::config::Settings) -> serde_json::Value {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        windows::metadata(settings)
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = settings;
+        serde_json::Value::Null
+    }
+}
+
 // Do not cache early RDP startup failures. The render devnode is assigned
 // asynchronously, after Windows has already marked the desktop active.
 #[cfg(all(windows, target_arch = "x86_64"))]

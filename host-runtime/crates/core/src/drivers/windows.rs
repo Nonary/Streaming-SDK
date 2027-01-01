@@ -48,6 +48,31 @@ fn display_status(probe: Option<Result<(), Failure>>) -> (State, String) {
     }
 }
 
+pub(super) fn metadata(settings: &crate::config::Settings) -> serde_json::Value {
+    if settings
+        .option("dd_use_sunshine_virtual_display_driver")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+    {
+        return serde_json::json!({"configured":"sudovda","status":"failed","detail":"This host cannot create a SudoVDA display. Select Vibeshine or use a physical display."});
+    }
+    let probe = display();
+    let (state, mut detail) = display_status(probe);
+    let status = match state {
+        State::Ready => "ready",
+        State::Unsupported => {
+            detail.push_str(if virtual_display::in_remote_session() == Ok(true) {
+                " This session requires remote driver protocol 3.10+."
+            } else {
+                " The desktop driver must support protocol 3.7 or later in the 3.x series."
+            });
+            "version_incompatible"
+        }
+        _ => "failed",
+    };
+    serde_json::json!({"configured":"vibeshine", "active": (state == State::Ready).then_some("vibeshine"), "status":status, "detail":detail})
+}
+
 pub(super) fn inspect(id: String, entry: Entry) -> Status {
     let (name, state, detail, instructions) = match id.as_str() {
         GAMEPAD => {

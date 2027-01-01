@@ -1138,6 +1138,11 @@ impl Pairing {
         Ok(())
     }
 
+    /// Snapshot of operator choices for the next listener generation.
+    pub fn network_options(&self) -> Result<(bool, bool), Error> {
+        Ok(self.config.snapshot()?.value.network_options())
+    }
+
     /// Base port saved through the State SDK. Listener changes take effect at start.
     pub fn configured_port(&self) -> Result<u16, Error> {
         Ok(self.config.snapshot()?.value.port)

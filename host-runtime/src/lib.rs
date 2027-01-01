@@ -879,6 +879,12 @@ fn serve_with_operator(
         [flag, port, rest @ ..] if flag == "--init-port" => (Some(port.parse::<u16>()?), rest),
         _ => (None, devices),
     };
+    // Installed Windows hosts supply a profile-derived peer list. An explicit
+    // operator allowlist must remain exact even with remote settings saved.
+    let (managed, devices) = match devices {
+        [flag, rest @ ..] if flag == "--managed-network" && !rest.is_empty() => (true, rest),
+        _ => (false, devices),
+    };
     let lan = matches!(devices, [flag] if flag == "--lan");
     let mut peers = if lan {
         Vec::new()
@@ -1028,7 +1034,19 @@ fn serve_with_operator(
     }
     while !stopping.load(Ordering::Acquire) {
         let preferred = pairing.configured_port()?;
-        let (moonlight, console) =
+        let (remote_requested, upnp_requested) = pairing.network_options()?;
+        let remote = (lan || managed)
+            && !background
+            && greeter.is_none()
+            && (remote_requested || upnp_requested);
+        if !remote && (remote_requested || upnp_requested) && !background && greeter.is_none() {
+            let _ = port_logger.log_warning(
+                "Remote streaming unavailable",
+                "Local-only startup or explicit peer list",
+                "Use a managed private network or --lan to enable remote streaming.",
+            );
+        }
+        let (moonlight, console, media) =
             select_service_ports(preferred, &port_logger, |port, streaming| {
                 let http = SocketAddr::from((bind, port));
                 let https = SocketAddr::from((bind, port - 5));
@@ -1036,7 +1054,9 @@ fn serve_with_operator(
                 let mut grants = PluginNetworkGrants::default();
                 for addr in [http, https] {
                     grants.allow_tcp_listen(addr, peers.iter().copied());
-                    if lan {
+                    if remote {
+                        grants.allow_remote_streaming(addr);
+                    } else if lan {
                         grants.allow_tcp_lan(addr, streaming_host_core::lan_netmask, None);
                     }
                 }
@@ -1069,7 +1089,9 @@ fn serve_with_operator(
                 #[cfg(moonlight_host)]
                 for addr in rtsp.into_iter().chain(extra) {
                     grants.allow_rtsp(addr, peers.iter().copied());
-                    if lan {
+                    if remote {
+                        grants.allow_remote_streaming(addr);
+                    } else if lan {
                         grants.allow_rtsp_lan(addr, streaming_host_core::lan_netmask);
                     }
                 }
@@ -1079,7 +1101,7 @@ fn serve_with_operator(
                 if background {
                     // The unattended listener has neither a management console
                     // nor an application/RTSP endpoint in Session 0.
-                    return Ok(((moonlight, None), None));
+                    return Ok(((moonlight, None, false), None));
                 }
                 #[cfg(moonlight_host)]
                 if greeter.is_some() {
@@ -1087,7 +1109,7 @@ fn serve_with_operator(
                     // library synchronization and secondary streaming targets.
                     let rtsp = rtsp.ok_or("a sign-in display requires streaming ports")?;
                     moonlight.enable_desktop_streaming(&network, rtsp)?;
-                    return Ok(((moonlight, None), None));
+                    return Ok(((moonlight, None, true), None));
                 }
                 let mut console = AdminService::start_managed(
                     pairing.clone(),
@@ -1108,6 +1130,9 @@ fn serve_with_operator(
                 if let Some(addr) = phone
                     && let Err(error) = console.start_phone_pairing(&mut moonlight, &network, addr)
                 {
+                    if streaming && is_port_conflict(&error) {
+                        return Ok(((moonlight, Some(console), false), Some(error)));
+                    }
                     let _ = port_logger.log_warning(
                         "Phone approval unavailable",
                         &error.to_string(),
@@ -1135,10 +1160,20 @@ fn serve_with_operator(
                 };
                 #[cfg(not(moonlight_host))]
                 let stream_error = None;
-                Ok(((moonlight, Some(console)), stream_error))
+                let media = cfg!(moonlight_host) && streaming && stream_error.is_none();
+                Ok(((moonlight, Some(console), media), stream_error))
             })?;
         let moonlight = moonlight.start()?;
         ready(&pairing, moonlight.http_addr())?;
+        let actual = moonlight.http_addr().port();
+        if actual != preferred {
+            let _ = port_logger.info(format!("Selected Moonlight base port {actual} instead of {preferred}. Connect using host:{actual}."));
+        }
+        let _mappings = if remote && upnp_requested && media {
+            upnp::Mappings::start(actual, port_logger.clone())
+        } else {
+            None
+        };
         #[cfg(moonlight_host)]
         let (mut discovery, mut discovery_failed): (Option<Advertisement>, _) = (None, false);
         if let Some(console) = &console {
@@ -1205,12 +1240,18 @@ fn serve_with_operator(
     Ok(())
 }
 
+mod upnp;
+
 fn is_port_conflict(error: &Error) -> bool {
     let io = match error.downcast_ref::<NetworkError>() {
         Some(NetworkError::Io { source, .. }) => Some(source),
         _ => error.downcast_ref::<io::Error>(),
     };
-    io.is_some_and(|error| error.kind() == io::ErrorKind::AddrInUse)
+    io.is_some_and(|error| {
+        error.kind() == io::ErrorKind::AddrInUse
+        // Winsock reports an exclusive bind or reserved range as WSAEACCES.
+        || (cfg!(windows) && error.raw_os_error() == Some(10013))
+    })
 }
 
 fn network_audit_id(error: &Error) -> Option<u64> {
@@ -1291,7 +1332,21 @@ fn select_port<T>(
     mut bind: impl FnMut(u16) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let first = preferred.min(maximum);
-    let mut candidates = (first..=maximum)
+    // Try disjoint groups first. Adjacent candidates often share the
+    // occupied UDP triplet or fall inside one Windows reserved range.
+    let mut candidates = std::iter::once(first)
+        .chain(
+            (1..=8)
+                .flat_map(|step| {
+                    [
+                        first.checked_add(step * 1000),
+                        first.checked_sub(step * 1000),
+                    ]
+                })
+                .flatten()
+                .filter(|port| (1029..=maximum).contains(port)),
+        )
+        .chain((first + 1..=maximum).take(31))
         .chain((1029..first).rev())
         .take(32)
         .peekable();
@@ -1452,6 +1507,23 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn conflict_moves_entire_group_past_reserved_range() {
+        let logger = Logger::new(|_| Ok(()));
+        for preferred in [1029u16, 47989, 65514] {
+            let selected = select_service_ports(preferred, &logger, |port, _| {
+                if port.abs_diff(preferred) < 100 {
+                    Err(io::Error::from(io::ErrorKind::AddrInUse).into())
+                } else {
+                    Ok((port, None))
+                }
+            })
+            .unwrap();
+            assert!(selected.abs_diff(preferred) >= 1000);
+            assert!((1029..=65514).contains(&selected));
+        }
     }
 
     #[test]

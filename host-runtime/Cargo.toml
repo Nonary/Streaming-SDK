@@ -43,6 +43,7 @@ desktop-text = ["dep:streaming-redirection"]
 bundled = ["dep:streaming-host-apollo"]
 
 [dependencies]
+igd-next = "0.18"
 streaming-desktop = { path = "../modules/desktop", optional = true }
 percent-encoding = { version = "2", optional = true }
 data-encoding = { version = "2", optional = true }

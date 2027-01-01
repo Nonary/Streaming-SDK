@@ -21,10 +21,12 @@ impl AdminService {
         let listener = network.listen_tcp(bind, &Purpose::new("Phone pairing HTTPS")?)?;
         let address = listener.local_addr();
         let handler = self.console.clone();
-        self._workers
-            .start("phone", listener.into_polling()?, move |_, wire, logger| {
-                handler.serve(wire, logger, Some(address.port()))
-            })?;
+        self._workers.start(
+            "phone",
+            address.port(),
+            listener.into_polling()?,
+            move |_, wire, logger| handler.serve(wire, logger, Some(address.port())),
+        )?;
         pairing.set_qr_port(address.port())?;
         Ok(address)
     }

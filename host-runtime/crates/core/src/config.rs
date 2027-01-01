@@ -156,6 +156,11 @@ impl Settings {
         policy::current().limit(self.options.get(policy::FIELD))
     }
 
+    pub(crate) fn network_options(&self) -> (bool, bool) {
+        let enabled = |key| self.option(key).and_then(Value::as_bool).unwrap_or(false);
+        (enabled("remote_streaming"), enabled("upnp"))
+    }
+
     pub fn option(&self, key: &str) -> Option<&Value> {
         let default = default_setting(key)?;
         Some(self.options.get(key).unwrap_or(default))

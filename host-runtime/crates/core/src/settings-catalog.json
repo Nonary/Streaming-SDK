@@ -729,6 +729,10 @@
     "kind": "boolean",
     "default": false
   },
+  "remote_streaming": {
+    "kind": "boolean",
+    "default": false
+  },
   "rtss_allow_virtual_display_override": {
     "kind": "boolean",
     "default": false

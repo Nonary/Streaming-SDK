@@ -112,6 +112,7 @@ impl AdminService {
             telemetry: telemetry::Telemetry::default(),
             runtime,
             auth: Auth::open(protected, &pairing.host.id)?,
+            network_options: pairing.network_options()?,
             pairing,
             assets,
             updated_ui: if selected.is_some() {
@@ -137,9 +138,12 @@ impl AdminService {
             Arc::new(AtomicBool::new(false)),
             streaming_host_module_state::diagnostic_logger(crate::log_owner::core()),
         );
-        workers.start("admin", listener.into_polling()?, move |_, wire, logger| {
-            handler.serve(wire, logger, None)
-        })?;
+        workers.start(
+            "admin",
+            addr.port(),
+            listener.into_polling()?,
+            move |_, wire, logger| handler.serve(wire, logger, None),
+        )?;
         Ok(Self {
             addr,
             _workers: workers,
@@ -203,6 +207,7 @@ struct Console {
     updated_ui: Option<assets::Assets>,
     addr: SocketAddr,
     running_port: u16,
+    network_options: (bool, bool),
     tls: Arc<ServerConfig>,
 }
 
@@ -349,6 +354,8 @@ impl Console {
                     .map(PackageUpdates::notices)
                     .unwrap_or_default();
                 json!({
+                    "moonlight_http_port": self.runtime.moonlight_http_port,
+                    "virtual_display_driver": crate::drivers::display_metadata(&self.pairing.config.snapshot()?.value),
                     "client":self.pairing.protocol.console(),
                     "version":crate::product().version, "platform":std::env::consts::OS,
                     "architecture":std::env::consts::ARCH, "hostname":self.pairing.config.snapshot()?.value.sunshine_name,
@@ -430,7 +437,8 @@ impl Console {
             }
             ("GET", "/api/config") => {
                 let snapshot = self.pairing.config.snapshot()?;
-                let restart = snapshot.value.port != self.running_port;
+                let restart = snapshot.value.port != self.running_port
+                    || snapshot.value.network_options() != self.network_options;
                 let mut result = snapshot.value.wire();
                 if let Some(field) = crate::pairing_policy::current().control() {
                     result["moduleFields"] = json!([field]);
@@ -458,7 +466,7 @@ impl Console {
                     logs.set_minimum_level(saved.revision, saved.value.minimum_log_level())
                         .map_err(|_| Fault::Unavailable)?;
                 }
-                json!({"status":true, "revision":saved.revision, "appliedNow":live_changed, "deferred":deferred, "restartRequired":saved.value.port != self.running_port})
+                json!({"status":true, "revision":saved.revision, "appliedNow":live_changed, "deferred":deferred, "restartRequired":saved.value.port != self.running_port || saved.value.network_options() != self.network_options})
             }
             // Native module selection belongs to the local operator session.
             (_, "/api/core-updates") if !session || bearer.is_some() || phone_port.is_some() => {

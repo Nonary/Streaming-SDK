@@ -1412,6 +1412,7 @@ fn managed_web_reports_a_missing_outcome_and_preserves_wire_output() {
     workers
         .start(
             "outcome-fixture",
+            addr.port(),
             listener.into_polling().unwrap(),
             |_, mut wire, _| {
                 let mut command = [0];

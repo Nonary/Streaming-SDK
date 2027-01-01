@@ -101,12 +101,12 @@ impl PairingService {
             }
         };
         let handler = layer.handler.clone();
-        if let Err(error) = layer
-            .workers
-            .start("http", http, move |ip, stream, logger| {
-                handler.serve_http(ip, stream, logger)
-            })
-        {
+        if let Err(error) = layer.workers.start(
+            "http",
+            layer.http.port(),
+            http,
+            move |ip, stream, logger| handler.serve_http(ip, stream, logger),
+        ) {
             warn_start(&error);
             layer.workers.retire_listener(https);
             return Err(error.into());
@@ -114,9 +114,12 @@ impl PairingService {
         let handler = layer.handler.clone();
         layer
             .workers
-            .start("https", https, move |ip, stream, logger| {
-                handler.serve_https(ip, stream, logger)
-            })
+            .start(
+                "https",
+                layer.https.port(),
+                https,
+                move |ip, stream, logger| handler.serve_https(ip, stream, logger),
+            )
             .inspect_err(warn_start)?;
         Ok(layer)
     }
@@ -157,6 +160,7 @@ impl Workers {
     pub fn start(
         &mut self,
         protocol: &'static str,
+        port: u16,
         listener: Box<dyn PollingTcpServer>,
         serve: impl Fn(IpAddr, Box<dyn TcpConnection>, &Logger) -> Result<Decision, Error>
         + Send
@@ -200,11 +204,13 @@ impl Workers {
                         };
                         let activity = trace.action(protocol, Duration::from_secs(1));
                         let _scope = activity.enter();
+                        let peer = next.as_ref().ok().map(|(peer, _)| *peer);
                         let result = match next {
                             Ok((peer, stream)) => serve(peer.ip(), stream, &logger),
                             Err(e) => Err(e.into()),
                         };
-                        let result = complete_connection(&logger, result);
+                        let result =
+                            finish(&logger, result, peer.map(|peer| (protocol, port, peer)));
                         activity.result(&result);
                         if result.is_err() {
                             thread::park_timeout(IDLE_WAIT);
@@ -221,6 +227,14 @@ pub(crate) fn complete_connection(
     logger: &Logger,
     result: Result<Decision, Error>,
 ) -> Result<(), Error> {
+    finish(logger, result, None)
+}
+
+fn finish(
+    logger: &Logger,
+    result: Result<Decision, Error>,
+    context: Option<(&str, u16, SocketAddr)>,
+) -> Result<(), Error> {
     match result {
         Ok(decision) => {
             if let Err(reason) = decision.validate() {
@@ -234,13 +248,31 @@ pub(crate) fn complete_connection(
             Ok(())
         }
         Err(error) => {
-            log_connection_error(logger, &error);
+            log_connection_error(logger, &error, context);
             Err(error)
         }
     }
 }
 
-fn log_connection_error(logger: &Logger, error: &Error) {
+fn tls_reason(error: &rustls::Error) -> String {
+    use rustls::Error::*;
+    // Never print arbitrary peer-controlled payloads or certificate contents.
+    match error {
+        AlertReceived(alert) => format!("Peer sent TLS alert {alert:?}"),
+        InvalidMessage(rustls::InvalidMessage::InvalidContentType) => {
+            "Invalid TLS record type. Check for plain HTTP or an incorrect forwarded port".into()
+        }
+        InvalidMessage(_) => {
+            "Malformed TLS message. Verify the client protocol and destination port".into()
+        }
+        InvalidCertificate(_) => "TLS client certificate validation failed".into(),
+        PeerIncompatible(_) => "No compatible TLS parameters. Check client TLS support".into(),
+        DecryptError => "TLS record authentication failed".into(),
+        _ => "TLS handshake or record processing failed".into(),
+    }
+}
+
+fn log_connection_error(logger: &Logger, error: &Error, context: Option<(&str, u16, SocketAddr)>) {
     let network = error.downcast_ref::<NetworkError>().or_else(|| {
         error
             .downcast_ref::<crate::http::RefusedRequest>()
@@ -257,10 +289,11 @@ fn log_connection_error(logger: &Logger, error: &Error) {
         None => (
             match error.downcast_ref::<io::Error>() {
                 Some(e)
-                    if e.get_ref()
-                        .is_some_and(|source| source.is::<rustls::Error>()) =>
+                    if let Some(tls) = e
+                        .get_ref()
+                        .and_then(|source| source.downcast_ref::<rustls::Error>()) =>
                 {
-                    "TLS handshake or record processing failed".into()
+                    tls_reason(tls)
                 }
                 Some(e) => format!("Connection I/O failed ({})", e.kind()),
                 None if error.is::<rustls::Error>() => "TLS setup failed".into(),
@@ -268,6 +301,12 @@ fn log_connection_error(logger: &Logger, error: &Error) {
             },
             None,
         ),
+    };
+    let cause = match context {
+        Some((protocol, port, peer)) => {
+            format!("{protocol} listener on TCP {port}, peer {peer}: {cause}")
+        }
+        None => cause,
     };
     let mut warning = Warning::new(
         "Could not serve a web connection",
@@ -378,7 +417,7 @@ mod tests {
                 72,
             ),
         ] {
-            log_connection_error(&logger, &error.into());
+            log_connection_error(&logger, &error.into(), None);
             let Diagnostic::Warning(w) = records.try_recv().unwrap() else {
                 panic!("expected warning")
             };
@@ -387,5 +426,40 @@ mod tests {
             assert!(!w.reason.contains("private detail"));
             assert!(w.outcome.contains("listener remains available"));
         }
+    }
+}
+
+#[cfg(test)]
+mod diagnostics {
+    use super::*;
+    #[test]
+    fn tls_warning_locates_failed_connection_without_raw_error_text() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let logger = Logger::new(move |w| {
+            tx.send(w.clone()).unwrap();
+            Ok(())
+        });
+        let err = io::Error::new(
+            io::ErrorKind::InvalidData,
+            rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType),
+        );
+        let _ = finish(
+            &logger,
+            Err(err.into()),
+            Some(("https", 48984, ([192, 168, 1, 5], 41234).into())),
+        );
+        let warning = rx.try_recv().unwrap();
+        assert!(
+            warning
+                .reason
+                .contains("https listener on TCP 48984, peer 192.168.1.5:41234")
+        );
+        assert!(warning.reason.contains("plain HTTP"));
+        assert!(
+            tls_reason(&rustls::Error::AlertReceived(
+                rustls::AlertDescription::UnknownCA
+            ))
+            .contains("UnknownCA")
+        );
     }
 }

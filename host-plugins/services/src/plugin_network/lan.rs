@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, TcpStream};
 
 #[derive(Clone, Default)]
 pub(super) struct ListenerPeers {
+    pub remote_ipv4: bool,
     pub exact: BTreeSet<IpAddr>,
     pub lan: Option<Lan>,
 }
@@ -23,7 +24,7 @@ pub(super) enum Scope {
 
 impl ListenerPeers {
     pub fn admits(&self, socket: &TcpStream, peer: IpAddr) -> bool {
-        if self.exact.contains(&peer.to_canonical()) {
+        if (self.remote_ipv4 && peer.is_ipv4()) || self.exact.contains(&peer.to_canonical()) {
             return true;
         }
         let (Some(lan), IpAddr::V4(remote)) = (&self.lan, peer) else {
