@@ -156,9 +156,13 @@ impl Settings {
         policy::current().limit(self.options.get(policy::FIELD))
     }
 
-    pub(crate) fn network_options(&self) -> (bool, bool) {
+    pub(crate) fn network_options(&self) -> (bool, bool, bool) {
         let enabled = |key| self.option(key).and_then(Value::as_bool).unwrap_or(false);
-        (enabled("remote_streaming"), enabled("upnp"))
+        (
+            enabled("remote_streaming"),
+            enabled("upnp"),
+            self.option("origin_web_ui_allowed").and_then(Value::as_str) == Some("lan"),
+        )
     }
 
     pub fn option(&self, key: &str) -> Option<&Value> {

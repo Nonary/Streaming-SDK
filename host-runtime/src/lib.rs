@@ -1032,9 +1032,12 @@ fn serve_with_operator(
                 monitor_supervisor(io::stdin().lock(), &stopping, &wake)
             })?;
     }
+    let mut previous_console: Option<std::sync::mpsc::SyncSender<u16>> = None;
     while !stopping.load(Ordering::Acquire) {
+        let (bound, next) = std::sync::mpsc::sync_channel(1);
+        let next_console = Arc::new(std::sync::Mutex::new(Some(next)));
         let preferred = pairing.configured_port()?;
-        let (remote_requested, upnp_requested) = pairing.network_options()?;
+        let (remote_requested, upnp_requested, phone_enabled) = pairing.network_options()?;
         let remote = (lan || managed)
             && !background
             && greeter.is_none()
@@ -1063,6 +1066,7 @@ fn serve_with_operator(
                 grants.allow_tcp_listen(admin, [loopback.into()]);
                 let phone = port
                     .checked_add(2)
+                    .filter(|_| phone_enabled)
                     .filter(|_| {
                         lan || peers
                             .iter()
@@ -1124,6 +1128,7 @@ fn serve_with_operator(
                         updates: Some(updates.clone()),
                         core_updates: Some(core_updates.clone()),
                         restart: Some(restart.clone()),
+                        next_console: Some(next_console.clone()),
                         logs: Some(logs.clone()),
                     },
                 )?;
@@ -1165,6 +1170,11 @@ fn serve_with_operator(
             })?;
         let moonlight = moonlight.start()?;
         ready(&pairing, moonlight.http_addr())?;
+        if let Some(admin) = &console
+            && let Some(previous) = previous_console.replace(bound)
+        {
+            let _ = previous.try_send(admin.local_addr().port());
+        }
         let actual = moonlight.http_addr().port();
         if actual != preferred {
             let _ = port_logger.info(format!("Selected Moonlight base port {actual} instead of {preferred}. Connect using host:{actual}."));

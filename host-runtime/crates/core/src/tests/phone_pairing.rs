@@ -20,6 +20,15 @@ fn serve(
         s.server.http_addr().port(),
     )
     .unwrap();
+    assert!(
+        admin
+            .start_phone_pairing(&mut s.server, &network, bind)
+            .is_err()
+    );
+    s.pairing
+        .config
+        .save(&json!({"origin_web_ui_allowed":"lan"}), false, None)
+        .unwrap();
     let phone = admin
         .start_phone_pairing(&mut s.server, &network, bind)
         .unwrap();
@@ -317,6 +326,9 @@ fn client_phone_roundtrip() -> Result<(), Error> {
         &assets,
         48989,
     )?;
+    s.pairing
+        .config
+        .save(&json!({"origin_web_ui_allowed":"lan"}), false, None)?;
     admin.start_phone_pairing(&mut s.server, &network, phone)?;
     // An unrelated private subnet must be refused before TLS. The same
     // listener must remain available to the real browser afterwards.

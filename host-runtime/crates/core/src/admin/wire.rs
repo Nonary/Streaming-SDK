@@ -145,6 +145,7 @@ pub(super) struct Response {
     pub body: Vec<u8>,
     pub cookie: Option<String>,
     pub failure: Option<String>,
+    pub next_console: Option<std::sync::mpsc::Receiver<u16>>,
     stream: Option<ResponseWriter>,
 }
 impl Response {
@@ -155,6 +156,7 @@ impl Response {
             body,
             cookie: None,
             failure: None,
+            next_console: None,
             stream: None,
         }
     }
@@ -178,6 +180,7 @@ impl Response {
             body: Vec::new(),
             cookie: None,
             failure: None,
+            next_console: None,
             stream: Some(Box::new(write)),
         }
     }

@@ -192,6 +192,8 @@ pub struct AdminRuntime {
     pub updates: Option<PackageUpdates>,
     pub core_updates: Option<CoreUpdates>,
     pub restart: Option<std::sync::mpsc::SyncSender<()>>,
+    /// One response per listener generation, delivered after the next bind.
+    pub next_console: Option<Arc<Mutex<Option<std::sync::mpsc::Receiver<u16>>>>>,
     pub logs: Option<Arc<crate::logging::LogStore>>,
 }
 
@@ -207,7 +209,7 @@ struct Console {
     updated_ui: Option<assets::Assets>,
     addr: SocketAddr,
     running_port: u16,
-    network_options: (bool, bool),
+    network_options: (bool, bool, bool),
     tls: Arc<ServerConfig>,
 }
 
@@ -219,7 +221,7 @@ impl Console {
         phone_port: Option<u16>,
     ) -> Result<Decision, Error> {
         let mut wire = StreamOwned::new(ServerConnection::new(self.tls.clone())?, stream);
-        let response = match Request::read(&mut wire) {
+        let mut response = match Request::read(&mut wire) {
             Ok(None) => return Ok(Decision::fulfilled()),
             Ok(Some(request)) => self
                 .route(&request, phone_port)
@@ -227,6 +229,25 @@ impl Console {
             Err(RequestReadError::InvalidFraming) => Fault::Invalid.response(),
             Err(RequestReadError::Transport(error)) => return Err(error.into()),
         };
+        if let Some(next) = response.next_console.take() {
+            // Retain only this accepted stream. The worker must exit to free
+            // the old listening socket before the new generation binds.
+            let logger = logger.clone();
+            std::thread::Builder::new()
+                .name("console-restart-reply".into())
+                .spawn(move || {
+                    let reply = match next.recv_timeout(std::time::Duration::from_secs(20)) {
+                        Ok(port) => Response::json(json!({"status":true,"consolePort":port})),
+                        Err(_) => Fault::Unavailable.response(),
+                    };
+                    if reply.send(&mut wire).is_err() {
+                        let _ = logger.warn("Could not deliver the restarted console address");
+                    }
+                    wire.conn.send_close_notify();
+                    let _ = wire.flush();
+                })?;
+            return Ok(Decision::fulfilled());
+        }
         let decision = match response.failure.as_deref() {
             Some(reason) => Decision::explained(
                 logger,

@@ -605,7 +605,7 @@ impl Pairing {
                     .value
                     .option("origin_web_ui_allowed")
                     .and_then(serde_json::Value::as_str),
-                Some("lan" | "wan")
+                Some("lan")
             )
         }) && self.protocol.settings().is_ok_and(|s| s.enable_pairing)
     }
@@ -1139,7 +1139,7 @@ impl Pairing {
     }
 
     /// Snapshot of operator choices for the next listener generation.
-    pub fn network_options(&self) -> Result<(bool, bool), Error> {
+    pub fn network_options(&self) -> Result<(bool, bool, bool), Error> {
         Ok(self.config.snapshot()?.value.network_options())
     }
 

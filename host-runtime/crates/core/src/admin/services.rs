@@ -361,6 +361,19 @@ impl Console {
                 req.json()?["automatic"].as_bool().ok_or(Fault::Invalid)?,
             ))?,
             ("POST", "/api/restart") => {
+                let mut response = Response::json(json!({"status":true}));
+                if args.get("wait").is_some_and(|value| value == "1") {
+                    response.next_console = Some(
+                        self.runtime
+                            .next_console
+                            .as_ref()
+                            .ok_or(Fault::Unavailable)?
+                            .lock()
+                            .map_err(|_| Fault::Unavailable)?
+                            .take()
+                            .ok_or(Fault::Conflict)?,
+                    );
+                }
                 self.runtime
                     .restart
                     .as_ref()
@@ -369,7 +382,7 @@ impl Console {
                     ))?
                     .try_send(())
                     .map_err(|_| Fault::Conflict)?;
-                json!({"status":true})
+                return Ok(response);
             }
             ("GET", "/api/webrtc/capabilities") => {
                 json!({"enabled":false,"availability":{"state":"disabled","reason":"No WebRTC media provider is running in this core host."}})

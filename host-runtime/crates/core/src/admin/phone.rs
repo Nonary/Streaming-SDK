@@ -13,6 +13,9 @@ impl AdminService {
         network: &dyn TcpServiceNetwork,
         bind: SocketAddr,
     ) -> Result<SocketAddr, Error> {
+        if !pairing.handler.pairing.network_options()?.2 {
+            return Err("LAN phone pairing requires explicit Web UI permission".into());
+        }
         if !Arc::ptr_eq(&self.console.pairing, &pairing.handler.pairing) {
             return Err("phone approval must share the pairing authority".into());
         }

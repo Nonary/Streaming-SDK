@@ -543,7 +543,7 @@
   },
   "origin_web_ui_allowed": {
     "kind": "select",
-    "default": "lan"
+    "default": "pc"
   },
   "output_name": {
     "kind": "text",
