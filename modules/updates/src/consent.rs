@@ -1,6 +1,8 @@
 //! Compare signed protocol declarations before moving the selection pointer.
 //! Local playback changes do not add a destination. A paired request may
-//! send data even when its response is read-only.
+//! send data even when its response is read-only. Viewer grants, surfaces,
+//! fields and channel messages are playback capabilities: a new one is a
+//! new permission, even when no destination changes.
 use super::*;
 use serde_json::Value;
 
@@ -14,13 +16,13 @@ impl std::fmt::Display for Hold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "New outbound access. Review this module in the updater before installing."
+            "New permissions. Review this module in the updater before installing."
         )
     }
 }
 impl std::error::Error for Hold {}
 
-fn outbound(data: &Value) -> Vec<(&'static str, Value)> {
+fn rights(data: &Value) -> Vec<(&'static str, Value)> {
     let mut rights = Vec::new();
     for key in [
         "/query",
@@ -49,21 +51,44 @@ fn outbound(data: &Value) -> Vec<(&'static str, Value)> {
             }
         }
     }
+    // Playback capabilities, not just destinations. Each grant, surface,
+    // field and channel message is compared individually, so adding one
+    // holds the update while dropping one does not.
+    if let Some(viewer) = data.pointer("/extensions/transport/viewer") {
+        if let Some(entries) = viewer.as_array() {
+            for entry in entries {
+                rights.push(("transport.viewer", entry.clone()));
+            }
+        } else {
+            rights.push(("transport.viewer", viewer.clone()));
+        }
+    }
+    if let Some(surface) = data.pointer("/extensions/transport/viewer_surface") {
+        rights.push(("transport.viewer_surface", surface.clone()));
+    }
+    if let Some(fields) = data.pointer("/extensions/transport/viewer_fields") {
+        if let Some(entries) = fields.as_array() {
+            for entry in entries {
+                rights.push(("transport.viewer_fields", entry.clone()));
+            }
+        } else {
+            rights.push(("transport.viewer_fields", fields.clone()));
+        }
+    }
+    for (key, pointer) in [
+        ("transport.samples", "/extensions/transport/samples"),
+        ("transport.units", "/extensions/transport/units"),
+    ] {
+        if data.pointer(pointer) == Some(&Value::Bool(true)) {
+            rights.push((key, Value::Bool(true)));
+        }
+    }
     if let Some(channels) = data
         .pointer("/extensions/transport/channels")
         .and_then(Value::as_array)
     {
         for channel in channels {
-            let mut route = channel.clone();
-            if let Some(messages) = route.get_mut("messages").and_then(Value::as_array_mut) {
-                messages.retain(|msg| msg["send"] == true);
-            }
-            if route["messages"].as_array().is_some_and(|m| !m.is_empty())
-                || route["answer"].as_object().is_some_and(|a| !a.is_empty())
-                || route["flags"].as_u64().unwrap_or_default() != 0
-            {
-                rights.push(("transport", route));
-            }
+            rights.push(("transport.channels", channel.clone()));
         }
     }
     rights
@@ -80,12 +105,12 @@ pub(super) fn check(
     if module.contract != "client-protocol/1" {
         return Ok(());
     }
-    let new = outbound(&serde_json::from_slice(&candidate.bytes)?);
+    let new = rights(&serde_json::from_slice(&candidate.bytes)?);
     if new.is_empty() {
         return Ok(());
     }
     let old = if let Some(current) = &state.current {
-        outbound(&serde_json::from_slice(
+        rights(&serde_json::from_slice(
             &store.load(module, current, false)?.bytes,
         )?)
     } else {

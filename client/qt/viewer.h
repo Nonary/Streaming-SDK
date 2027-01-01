@@ -528,12 +528,14 @@ public:
       const QByteArray allow = additional ? "allow-panel-shortcut" : keys ? "allow-panel-keys" :
           (shared ? "allow-controllers" : (protect ? "allow-focus" : "allow"));
       // Permission grants are decided only when a plugin is installed or
-      // updated. The runtime has already checked the hook's declared grants
-      // and this viewer has validated the shape, hook and digest, so a
-      // permission proposal never asks again: not for access, setting
-      // transfers, video transfers or a setting value. Only non-permission
-      // actions (quit, controller adjustments, horizon, settings and
-      // reconnect) still ask for a fresh decision.
+      // updated: the updater holds a candidate whose declared rights
+      // (viewer grants, surfaces, fields, channels, destinations) are not
+      // all already selected, and the runtime builds its scope only from
+      // the selected bytes. This viewer has validated the shape, hook and
+      // digest, so a permission proposal never asks again: not for access,
+      // setting transfers, video transfers or a setting value. Only
+      // non-permission actions (quit, controller adjustments, horizon,
+      // settings and reconnect) still ask for a fresh decision.
       const auto op = proposal["op"].toString();
       if (op == "access" || op == "set" || op == "confirm-video-transfer" ||
           op == "confirm-settings-transfer") {

@@ -164,11 +164,19 @@ fn protocol_update_waits_for_exact_permission_review() -> Result<()> {
         Ok(())
     };
     run("policy", Some("install"), 1)?;
+    // A first install with a viewer grant is held until approved: the
+    // grant is a permission, not just a declaration.
     offer(
         "2.0.0",
         json!({"extensions":{"transport":{"viewer":["video.frame.read"],"poll_ms":50}}}),
     )?;
-    assert_eq!(run("tick", None, 1)?["modules"][0]["selected"], "2.0.0");
+    let held = run("tick", None, 1)?;
+    assert_eq!(held["modules"][0]["selected"], "1.0.0");
+    let token = held["modules"][0]["approval"].as_str().unwrap();
+    assert_eq!(
+        run("approve", Some(token), 2)?["modules"][0]["selected"],
+        "2.0.0"
+    );
     let route = |path: &str| json!({"extensions":{"routes":[{"operation":"stats","path":path,"method":"GET","scope":"paired","write":false,"max_reply":128}]}});
     offer("3.0.0", route("stats"))?;
     let held = run("tick", None, 1 + INTERVAL)?;
@@ -197,6 +205,28 @@ fn protocol_update_waits_for_exact_permission_review() -> Result<()> {
     assert_eq!(
         run("update", None, 5 + INTERVAL)?["modules"][0]["selected"],
         "4.0.0"
+    );
+    // Adding a playback capability holds the update until approved, even
+    // when the route is unchanged.
+    let with_grant = json!({
+        "extensions": {
+            "routes": [{"operation":"stats","path":"other","method":"GET","scope":"paired","write":false,"max_reply":64}],
+            "transport": {"viewer": ["video.frame.read", "audio.samples"]},
+        }
+    });
+    offer("5.0.0", with_grant.clone())?;
+    let held = run("update", None, 6 + INTERVAL)?;
+    assert_eq!(held["modules"][0]["selected"], "4.0.0");
+    let token = held["modules"][0]["approval"].as_str().unwrap();
+    assert_eq!(
+        run("approve", Some(token), 7 + INTERVAL)?["modules"][0]["selected"],
+        "5.0.0"
+    );
+    // The same capabilities in a new version install without approval.
+    offer("6.0.0", with_grant)?;
+    assert_eq!(
+        run("update", None, 8 + INTERVAL)?["modules"][0]["selected"],
+        "6.0.0"
     );
     Ok(())
 }
