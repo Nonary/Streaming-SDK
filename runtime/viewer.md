@@ -74,32 +74,31 @@ frames remain distinct. A write-only worker receives no original pixels.
 
 Automatic playback requires a poll interval of at least 10 ms and no additional
 capabilities, channels, settings fields, menu surface, units or H.264 level override.
-Other requests, including in-process hooks, use the launcher review flow.
-Revocation stops access for that activation. The trusted launcher identifies the requesting hook and shows the worker image digest
-prefix when available. A launcher can opt into remembering approval for the
-same sandbox image, hook, host, game and access request. An arrival-driven
-visibility overlay sharing its worker with a filter uses this review path.
-Denial leaves the data
-unavailable for that activation. Each persistent write, reconnect, local disconnect and remote
-end request requires a separate host confirmation. A manifest declaration or another plugin's
+Permission grants are decided only when a plugin is installed or updated:
+the launcher validates each grant against the hook's declared scopes and
+worker image digest and allows it without asking again, including setting
+changes and data transfers. Revocation stops access for that activation.
+Only non-permission actions (reconnect, local disconnect and remote end,
+controller adjustments, horizon and menu activations) require a separate
+host confirmation. A manifest declaration or another plugin's
 message cannot authorize an effect. A caller with previous read access can intentionally forward
 what it learned through any independently authorized outgoing channel. Avoid granting both
 capabilities where that disclosure would be unacceptable.
 
 ## Combined permissions
 
-The launcher reviews combinations for one hook and one playback. Only negotiated
-messages belonging to that hook count. A connected request with a variable path,
-query, header or body also counts as a way to send data to the paired host.
+Combinations are part of the declared plan decided at install or update.
+Only negotiated messages belonging to that hook count. A connected request
+with a variable path, query, header or body also counts as a way to send data
+to the paired host.
 
-* Sending plus access to selected plugin settings requires a second confirmation
-  before the first snapshot. Sending plus compressed video units requires a
-  separate decision before the hook receives video bytes. Missing or denied
-  consent leaves those bytes unavailable. Independently granted timing samples
+* Sending plus access to selected plugin settings, or sending plus compressed
+  video units, does not ask again during playback; the combination is part of
+  the installed plugin's declared grants. Independently granted timing samples
   can continue. A local recorder without a sender needs no extra prompt.
-* The access prompt warns about sending navigation events or shared labels,
-  incoming messages combined with label publication, and publishing labels
-  while reading settings. The launcher never remembers combined approvals.
+* Sending navigation events or shared labels, incoming messages combined with
+  label publication, and publishing labels while reading settings are all
+  decided at install or update, not during playback.
 * Private decoded video, audio and controller hooks still cannot declare
   transport channels or call connected routes. Private observations cannot be
   combined with publishing menu or surface labels.
@@ -184,8 +183,8 @@ every CPU frame can use the separately selected `video-filter/1` role instead.
 Use `video.frame.read` for full decoded pixels or `video.frame.write` for blind
 replacement. The `video.frame.transform` grant combines reading with submitting
 a transform. Use `video.frame.generate` to supply an extra picture without
-reading incoming pixels. Request read separately for input-dependent generation. These grants use the same matching private hook and
-per-playback approval model as other local device scopes. No scope implies another.
+reading incoming pixels. Request read separately for input-dependent generation. These grants use the same matching private hook and install-time decision as
+other local device scopes. No scope implies another.
 
 The request vocabulary is `{"op":"frameinfo"}`, `{"op":"frameread","sequence":N,"offset":O,"length":L}`
 and `{"op":"framewrite","sequence":N,"kind":"write|transform|generate","offset":O,"data":[…],"repeat":R,"commit":B}`.
@@ -230,7 +229,7 @@ message channels or use authenticated connected requests. See the
 The [Quiet and Center examples](../client/examples/viewer/README.md#quiet-and-center)
 use two independent scopes. Neither follows from `metrics.audio`.
 Each requires an active `session-hooks/1` binding and a matching protocol declaration.
-Request a snapshot first to obtain the playback grant. Hooks with local
+Request a snapshot; declared grants apply. Hooks with local
 device scopes use a private worker in isolated mode. They cannot join an overlay
 worker, declare transport message channels or make authenticated connected requests.
 

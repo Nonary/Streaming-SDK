@@ -18,7 +18,7 @@ QtObject {
         }
     }
     function playback(contract) {
-        return contract === "session-hooks/1" ? qsTr("Eligible sandbox audio, video or timing effects run automatically during local playback. Additional access may need confirmation.") : "";
+        return contract === "session-hooks/1" ? qsTr("Eligible sandbox audio, video or timing effects run automatically during local playback. Access is decided here, when the plugin is installed or updated.") : "";
     }
     // The detail pane already displays access and has an explicit Install button.
     function installArgs(row) {

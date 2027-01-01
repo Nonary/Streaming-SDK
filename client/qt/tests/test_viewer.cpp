@@ -602,46 +602,29 @@ private slots:
     QCOMPARE(recommendations, automatic ? 1 : 0);
   }
 
-  void rememberOnlyAccess() {
+  // Invariant: a permission prompt appears only when a plugin is installed
+  // or updated. In-stream permission grants (access, transfers and setting
+  // changes) are validated and allowed without asking, on every launch.
+  void permissionGrantsDoNotPrompt() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
     QCoreApplication::setOrganizationName("ViewerPermissionTest");
-    int prompts = 0;
-    for (auto scenario : {"access", "access", "fields", "transfer", "transfer", "disconnect", "disconnect",
-                          "legacy-menu", "protected-menu", "protected-menu", "legacy-menu", "bad-focus", "bad-pads",
-                          "bad-pads-focus", "all-pads", "all-pads", "protected-menu", "bad-panel-id",
-                          "bad-panel-command", "bad-panel-scope", "bad-panel-focus", "bad-panel-digest",
-                          "panel-hold", "panel-hold", "panel-pair", "bad-panel-other", "panel-other",
-                          "panel-other", "panel-hold"}) {
-      qputenv("VIEWER_TRACE", dir.filePath(QString::number(prompts) + "-" + scenario).toUtf8());
+    int prompts = 0, runs = 0;
+    for (auto scenario : {"access", "access", "fields", "transfer", "video-transfer", "set", "set",
+                          "legacy-menu", "protected-menu", "protected-menu", "all-pads", "all-pads",
+                          "panel-hold", "panel-hold", "panel-pair", "panel-other", "panel-other",
+                          "bad-focus", "bad-pads", "bad-pads-focus", "bad-panel-id",
+                          "bad-panel-command", "bad-panel-scope", "bad-panel-focus",
+                          "bad-panel-digest", "bad-panel-other"}) {
+      qputenv("VIEWER_TRACE", dir.filePath(QString::number(++runs) + "-" + scenario).toUtf8());
       qputenv("VIEWER_CASE", scenario);
       ClientBridge bridge(QCoreApplication::applicationFilePath(), dir.path());
-      bridge.installViewerHost({[&](const QString &text, StreamingQt::ViewerHost::Decision answer) {
-        if (QByteArray(scenario).startsWith("panel-")) {
-          QVERIFY(text.contains("core.desktop-input.example") && text.contains("1.5 seconds to disconnect"));
-          QVERIFY(text.contains(QByteArray(scenario) == "panel-pair" ? "Start+Select or" : "Hold Start"));
-          QCOMPARE(text.contains("controllers 2–16"), QByteArray(scenario) == "panel-other");
-        }
-        if (QByteArray(scenario) == "all-pads") {
-          QCOMPARE(prompts, 10);
-          QVERIFY(text.contains("from all controllers") && text.contains("D-pad, stick"));
-          QVERIFY(!text.contains("player one's"));
-        }
-        if (QByteArray(scenario) == "protected-menu") {
-          QCOMPARE(prompts, 9);
-          QVERIFY(text.contains("pauses player one") && text.contains("Start+Y goes back"));
-        }
-        if (QByteArray(scenario) == "legacy-menu") QVERIFY(!text.contains("pauses player one"));
-        if (QByteArray(scenario) == "transfer") {
-          QVERIFY(text.contains("192.0.2.4") && text.contains("brightness"));
-          QVERIFY(!text.contains("Remember this approval"));
-          QVERIFY(text.contains(prompts % 2 == 0 ? "Separate confirmation" : "Allow this combination"));
-        }
+      bridge.installViewerHost({[&](const QString &, StreamingQt::ViewerHost::Decision answer) {
         ++prompts;
         answer(true);
-      }, {}, {}, true});
+      }, {}, {}});
       QSignalSpy done(&bridge, &ClientBridge::done);
       QVERIFY(bridge.run("ui-library-v3", "192.0.2.4", {}));
       QVERIFY(done.wait());
@@ -649,93 +632,11 @@ private slots:
       QVERIFY(bridge.run("stream", "192.0.2.4", {"3", "--resume","--bitrate=20000"}));
       QVERIFY(done.wait());
       QVERIFY(done.takeFirst().first().toBool());
+      QCOMPARE(prompts, 0);
     }
-    QCOMPARE(prompts, 14);
-  }
-
-  void savedAccessRequiresExplicitConsent() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    for (auto scope : {QSettings::UserScope, QSettings::SystemScope})
-      QSettings::setPath(QSettings::IniFormat, scope, dir.path());
-    QCoreApplication::setOrganizationName("ViewerConsentTest");
     QSettings profile;
     profile.setFallbacksEnabled(false);
-    QVERIFY(QDir::fromNativeSeparators(profile.fileName()).startsWith(dir.path() + '/'));
-    int launches = 0;
-    auto request = [&](bool approve, int expectedPrompts,
-                       const char *scenario = "access-denied", const QString &endpoint = "192.0.2.4") {
-      qputenv("VIEWER_TRACE", dir.filePath(QString::number(++launches)).toUtf8());
-      qputenv("VIEWER_CASE", approve ? "access" : scenario);
-      int prompts = 0;
-      ClientBridge bridge(QCoreApplication::applicationFilePath(), dir.path());
-      bridge.installViewerHost({[&](const QString &text, StreamingQt::ViewerHost::Decision answer) {
-        QVERIFY(text.contains("Remember this approval"));
-        ++prompts;
-        answer(approve);
-      }, {}, {}, true});
-      QSignalSpy done(&bridge, &ClientBridge::done);
-      QVERIFY(bridge.run("ui-library-v3", endpoint, {}));
-      QVERIFY(done.wait());
-      QVERIFY(done.takeFirst().first().toBool());
-      QVERIFY(bridge.run("stream", endpoint, {"3", "--resume", "--bitrate=20000"}));
-      QVERIFY(done.wait());
-      QCOMPARE(prompts, expectedPrompts);
-      QVERIFY(done.takeFirst().first().toBool());
-    };
-    request(false, 1);
     QVERIFY(profile.allKeys().isEmpty());
-    request(true, 1);
-    QCOMPARE(profile.allKeys().size(), 1);
-    const auto key = profile.allKeys().first();
-    QVERIFY(key.startsWith("viewerPermissions/v1/"));
-    request(true, 0);
-    for (const auto *changed : {"access-digest", "access-provider", "access-scope"})
-      request(false, 1, changed);
-    request(false, 1, "access-denied", "192.0.2.5");
-    profile.setValue(key, QStringLiteral("true")); // INI round-trip
-    request(true, 0);
-    for (const auto &invalid : QVariantList{false, 1, "1", "yes", "TRUE", "true ",
-                                            QByteArray("true"), QStringList{"true"}}) {
-      profile.setValue(key, invalid);
-      request(false, 1);
-      QCOMPARE(profile.value(key), invalid);
-    }
-    profile.remove(key);
-    QSettings inherited(QSettings::IniFormat, QSettings::UserScope, profile.organizationName());
-    inherited.setValue(key, true);
-    QVERIFY(QSettings().value(key).toBool());
-    request(false, 1);
-    QVERIFY(!profile.contains(key));
-  }
-
-  void rememberSetOnlyOnce() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
-    QCoreApplication::setOrganizationName("ViewerSetPermissionTest");
-    for (int run = 0; run < 2; ++run) {
-      int prompts = 0;
-      qputenv("VIEWER_TRACE", dir.filePath(QString("set-%1").arg(run)).toUtf8());
-      qputenv("VIEWER_CASE", "set");
-      ClientBridge bridge(QCoreApplication::applicationFilePath(), dir.path());
-      bridge.installViewerHost({[&](const QString &text, StreamingQt::ViewerHost::Decision answer) {
-        ++prompts;
-        QVERIFY(text.contains("brightness = 175"));
-        QVERIFY(text.contains("Remember this approval"));
-        answer(true);
-      }, {}, {}, true});
-      QSignalSpy done(&bridge, &ClientBridge::done);
-      QVERIFY(bridge.run("ui-library-v3", "192.0.2.4", {}));
-      QVERIFY(done.wait());
-      QVERIFY(done.takeFirst().first().toBool());
-      QVERIFY(bridge.run("stream", "192.0.2.4", {"3", "--resume", "--bitrate=20000"}));
-      QVERIFY(done.wait());
-      QVERIFY(done.takeFirst().first().toBool());
-      QCOMPARE(prompts, run == 0 ? 1 : 0);
-    }
   }
 
   void effects_data() {
@@ -764,19 +665,10 @@ private slots:
       [&](const QString &text, StreamingQt::ViewerHost::Decision done) {
         ++prompts;
         QVERIFY(text.contains("core.session-hooks.example"));
-        if (scenario == "video-transfer") QVERIFY(text.contains("compressed video") && text.contains("192.0.2.4"));
-        if (scenario == "navigation-send") QVERIFY(text.contains("menu button presses to 192.0.2.4"));
         if (scenario == "end") QVERIFY(text.contains("end the game"));
         if (scenario == "disconnect") QVERIFY(text.contains("keep running"));
         if (scenario == "settings" || scenario == "reconnect") QVERIFY(text.contains("23500"));
         if (scenario == "horizon") QVERIFY(text.contains("12000") && text.contains("2000") && text.contains("20000") && text.contains("queue horizon"));
-        if (scenario == "fields") QVERIFY(text.contains("bitrate") && text.contains("video-filter/1 / brightness"));
-        if (scenario == "navigation") {
-          QVERIFY(text.contains("Start+Y") && text.contains("menu has focus"));
-          QVERIFY(text.contains("including during gameplay") && text.contains("pause player one's controller"));
-        }
-        if (scenario == "controller-activity") QVERIFY(text.contains("stick movement") && text.contains("5%"));
-        if (scenario == "players-access") QVERIFY(text.contains("additional players") && text.contains("player-specific"));
         if (scenario == "player") {
           QVERIFY(text.contains("player 2") && text.contains("11%") && text.contains("40%"));
           QVERIFY(text.contains("only to player 2"));
@@ -788,24 +680,11 @@ private slots:
           QVERIFY(text.contains("10%") && text.contains("40%"));
           QVERIFY(text.contains("player one") && text.contains("rumble"));
         }
-        if (scenario == "access") QVERIFY(!text.contains("voices") && !text.contains("mute game audio"));
-        if (scenario == "video-access") QVERIFY(text.contains("64 x 36") && text.contains("private content") && text.contains("monochrome") && text.contains("replace") && text.contains("frame"));
-        if (scenario == "eq-access") {
-          QVERIFY(text.contains("bass") && text.contains("peak and RMS") && text.contains("mute game audio"));
-          QVERIFY(!text.contains("voices"));
-        }
-        if (scenario == "audio-access") QVERIFY(text.contains("voices") && text.contains("mute game audio"));
-        if (scenario == "menu-access") {
-          QVERIFY(text.contains("share a text row") && text.contains("receive confirmed selections"));
-          QVERIFY(text.contains("read menu labels") && text.contains("request confirmation"));
-        }
-        if (scenario == "surface-access") QVERIFY(text.contains("named “tools” surface"));
         if (scenario == "selection") {
           QVERIFY(text.contains("core.session-hooks.sample") && text.contains("Toggle dot"));
           QVERIFY(text.contains(QString(16, 'a')) && text.contains(QString(16, 'b')));
         }
         if (scenario == "selection-surface") QVERIFY(text.contains("surface “tools”") && text.contains("Toggle dot"));
-        if (scenario == "set") QVERIFY(text.contains("core.video-filter.meter") && text.contains("brightness = 175"));
         done(scenario != "deny" && prompts == 1);
       }, {},
       [&](const QString &ep, const QString &app, const QJsonObject &patch) {
@@ -821,7 +700,14 @@ private slots:
     QVERIFY(done.wait());
     QCOMPARE(done.takeFirst().first().toBool(),
              scenario != "another" && scenario != "gone" && scenario != "stale");
-    QCOMPARE(prompts, scenario == "invalid" || scenario.startsWith("bad-") ? 0 :
+    // Permission grants never prompt; only non-permission actions do.
+    const bool permission = scenario == "access" || scenario == "navigation" ||
+        scenario == "fields" || scenario == "set" || scenario == "video-transfer" ||
+        scenario == "navigation-send" || scenario == "menu-access" ||
+        scenario == "surface-access" || scenario == "eq-access" ||
+        scenario == "audio-access" || scenario == "video-access" ||
+        scenario == "controller-activity" || scenario == "players-access";
+    QCOMPARE(prompts, permission || scenario == "invalid" || scenario.startsWith("bad-") ? 0 :
              scenario == "selection" || scenario == "selection-surface" || scenario == "controller" ? 2 : 1);
     QCOMPARE(writes, scenario == "settings" || scenario == "reconnect" || scenario == "write-error" ? 1 : 0);
     QFile trace(dir.filePath("trace"));

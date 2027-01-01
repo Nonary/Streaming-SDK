@@ -144,19 +144,20 @@ fn graphs(root: &Path) -> Result<()> {
     assert!(meter.poll(2400000, "snapshot") > 0);
     assert_eq!(frame(&mut picture)?, expected);
 
-    for (n, approved) in [false, true].into_iter().enumerate() {
-        thread::sleep(Duration::from_millis(2050));
-        let now = n as u64 * 2100000 + 4500000;
+    // A setting change is a permission grant, decided at install/update:
+    // it applies without a prompt.
+    thread::sleep(Duration::from_millis(2050));
+    {
+        let now = 4500000u64;
         assert!(controls.poll(now, "snapshot") > 0);
         command(&mut keys, Scancode::F11);
-        controls.reviewed(now + 50000, "set", approved);
-        let after = if approved { 112 } else { 205 };
+        controls.reviewed(now + 50000, "set", true);
         let saved = manager.preferences().arrange(Slot::VideoFilter)?;
-        assert_eq!(saved.plugins[0].config["brightness"], after);
-        assert_eq!(frame(&mut picture)?[0], after);
+        assert_eq!(saved.plugins[0].config["brightness"], 112);
+        assert_eq!(frame(&mut picture)?[0], 112);
     }
     println!(
-        "test-effects graph denied=blank approved=7+5+11 menu=off keyboard=on brightness=205,112"
+        "test-effects graph denied=blank approved=7+5+11 menu=off keyboard=on brightness=112"
     );
     Ok(())
 }

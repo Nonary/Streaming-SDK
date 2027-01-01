@@ -4,8 +4,6 @@
 #include <QElapsedTimer>
 #include <QCoreApplication>
 #include <QTimer>
-#include "permissionsettings.h"
-#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QProcess>
 #include <QPointer>
@@ -23,7 +21,6 @@ struct ViewerHost {
   std::function<void(const QString &, Decision)> ask;
   std::function<void()> dismiss;
   std::function<bool(const QString &, const QString &, const QJsonObject &)> save;
-  bool rememberAccess = false;
   // Optional native controls. Never implement these callbacks in a
   // replaceable scene. A selection alone cannot authorize a change.
   using Selection = std::function<void(int, int)>;
@@ -528,34 +525,21 @@ public:
         clear();
         return;
       }
-      // Persist access and plugin setting changes. A setting value is not a
-      // permission: once the user has approved a plugin image to change one
-      // setting, later values of that setting must not re-prompt. A new
-      // image, owner or setting still asks, as do quit and controller
-      // adjustments, which always require a fresh user decision.
       const QByteArray allow = additional ? "allow-panel-shortcut" : keys ? "allow-panel-keys" :
           (shared ? "allow-controllers" : (protect ? "allow-focus" : "allow"));
-      QString permission;
-      const bool rememberable = (proposal["op"] == "access" && !proposal.contains("combinations")) ||
-          proposal["op"] == "set";
-      if (host.rememberAccess && !digest.isEmpty() && rememberable) {
-        QJsonArray identity{id, digest, target.identity, target.endpoint, target.app,
-                            proposal["op"] == "set"
-                                ? QJsonObject{{"op", "set"}, {"owner", proposal["owner"]},
-                                              {"key", proposal["key"]}}
-                                : proposal};
-        if (protect) identity.append("protect_gamepad");
-        if (shared) identity.append("shared_navigation");
-        if (keys) identity.append(body["panel_shortcut"]);
-        if (additional) identity.append("additional_controllers");
-        const auto subject = QJsonDocument(identity).toJson(QJsonDocument::Compact);
-        permission = "viewerPermissions/v1/" + QString::fromLatin1(
-            QCryptographicHash::hash(subject, QCryptographicHash::Sha256).toHex());
-        if (permissionMatches(PermissionSettings{}, permission, true)) {
-          respond(child, allow);
-          clear();
-          return;
-        }
+      // Permission grants are decided only when a plugin is installed or
+      // updated. The runtime has already checked the hook's declared grants
+      // and this viewer has validated the shape, hook and digest, so a
+      // permission proposal never asks again: not for access, setting
+      // transfers, video transfers or a setting value. Only non-permission
+      // actions (quit, controller adjustments, horizon, settings and
+      // reconnect) still ask for a fresh decision.
+      const auto op = proposal["op"].toString();
+      if (op == "access" || op == "set" || op == "confirm-video-transfer" ||
+          op == "confirm-settings-transfer") {
+        respond(child, allow);
+        clear();
+        return;
       }
       clock.start();
       auto guard = QPointer<QProcess>(&child);
@@ -568,18 +552,12 @@ public:
         clear();
         if (host.dismiss) host.dismiss();
       });
-      const auto prompt = permission.isEmpty() ? text :
-          text + tr("\nRemember this approval for this plugin and game.");
-      host.ask(prompt, [this, guard, current, permission, allow](bool yes) {
+      host.ask(text, [this, guard, current, allow](bool yes) {
         if (!current() || approved) return;
         approved = yes && !clock.hasExpired(29000);
         const bool sent = respond(*guard, approved ? allow : QByteArray("deny"));
-        if (sent && approved && !permission.isEmpty()) PermissionSettings{}.setValue(permission, true);
-        if (!sent || !approved ||
-            proposal["op"] == "access" || proposal["op"] == "confirm-settings-transfer" ||
-            proposal["op"] == "confirm-video-transfer" || proposal["op"] == "set" ||
-            proposal["op"] == "activate" || proposal["op"] == "controller" ||
-            proposal["op"] == "player") clear();
+        if (!sent || !approved || proposal["op"] == "activate" ||
+            proposal["op"] == "controller" || proposal["op"] == "player") clear();
       });
     } else if (approved && line == commit + ticket && !clock.hasExpired(29000)) {
       const auto op = proposal["op"].toString();
