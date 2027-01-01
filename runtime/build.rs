@@ -419,7 +419,13 @@ fn main() {
             }
         }
         for module in ["sdl2", "freetype2"] {
-            bridge.includes(pkg_config::probe_library(module).unwrap().include_paths);
+            bridge.includes(
+                pkg_config::Config::new()
+                    .cargo_metadata(false)
+                    .probe(module)
+                    .unwrap()
+                    .include_paths,
+            );
         }
     }
     if windows {
@@ -461,6 +467,11 @@ fn main() {
     bridge
         .warnings_into_errors(true)
         .compile("streaming_native");
+    if sdl_presenter {
+        for module in ["sdl2", "freetype2"] {
+            pkg_config::probe_library(module).unwrap();
+        }
+    }
     if let Some(transport) = &shared_transport {
         let target = transport.parent().unwrap();
         println!("cargo:rerun-if-changed=../modules/build-media.py");
