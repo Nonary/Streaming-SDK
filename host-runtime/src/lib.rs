@@ -1327,18 +1327,17 @@ fn serve_with_operator(
                 return false;
             }
             let policy = verified.and_then(|v| v.restart);
-            let Some(packages) = updates.restart_pending() else {
-                return false;
-            };
             let Ok(mut pending) = activation.try_lock() else {
                 return false;
             };
             let native = pending.restart;
-            let retire = core_updates.activate(
-                &pairing,
-                |report| policy.is_some_and(|ask| native || packages || ask(report)),
-                || pending.publish(),
-            );
+            let retire = updates.activate(|packages| {
+                core_updates.activate(
+                    &pairing,
+                    |report| policy.is_some_and(|ask| native || packages || ask(report)),
+                    || pending.publish(),
+                )
+            });
             if retire {
                 replacing.store(true, Ordering::Release);
                 stopping.store(true, Ordering::Release);

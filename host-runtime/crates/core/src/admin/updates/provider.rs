@@ -97,7 +97,7 @@ mod tests {
         records.put(key, br#"[7,"check"]"#)?;
         let queue =
             queue::PackageUpdates::new(records.clone(), Inventory::new())?.with_permissions(db);
-        let control = PackageUpdates(register(queue));
+        let control = PackageUpdates(register(queue), Default::default());
         let client = control.clone();
         let saved = std::thread::spawn(move || client.save(json!({"revision":7,"mode":"off"})))
             .join()

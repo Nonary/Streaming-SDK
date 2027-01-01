@@ -490,6 +490,21 @@ fn console_selects_wrapped_application_or_alternate_for_the_next_stream() {
 }
 
 #[test]
+fn capture_only_update_does_not_request_a_host_restart() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("providers.json"), br#"{"providers":[]}"#).unwrap();
+    let (_admin, updates, mut client) = fixture.serve(&fixture.root);
+    onboard(&mut client);
+    fixture.publish(WORKER, "2.0.0", b"next observer");
+    client.json("PUT", API, Some(json!({"mode":"install","revision":0})));
+    updates.tick_at(u64::MAX);
+    let status = settled(&client);
+    assert_eq!(status["packages"][1]["installed"], "2.0.0");
+    assert_eq!(status["packages"][1]["restartRequired"], false);
+    assert!(updates.activate(|restart| !restart));
+}
+
+#[test]
 fn signed_updates_persist_reject_tampering_and_continue_independently() {
     let fixture = Fixture::new();
     let bundle = fixture.publish(BUNDLE_ID, "1.10.0", b"new distribution");

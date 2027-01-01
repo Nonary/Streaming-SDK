@@ -30,23 +30,26 @@ fn check() {
             .unwrap()
             .success()
     );
-    assert!(
-        Command::new("python3")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../publish.py"))
-            .args([
-                "feed",
-                "key",
-                "broken.so",
-                VHF.id,
-                VHF.contract,
-                VHF.target,
-                "1.2.4"
-            ])
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(execute(&VHF, "update").unwrap().version, "1.2.4");
+    // Two installs occur before the next device is opened.
+    for version in ["1.2.4", "1.2.5"] {
+        assert!(
+            Command::new("python3")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../publish.py"))
+                .args([
+                    "feed",
+                    "key",
+                    "broken.so",
+                    VHF.id,
+                    VHF.contract,
+                    VHF.target,
+                    version
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(execute(&VHF, "update").unwrap().version, version);
+    }
     assert!(Provider::selected().unwrap().is_updated());
     assert_eq!(execute(&VHF, "status").unwrap().version, "1.2.3");
     assert!(execute(&VHF, "update").is_err());

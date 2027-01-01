@@ -243,15 +243,30 @@ pub(super) struct Activation {
     keys: Option<streaming_host_input::Mapping>,
     #[cfg(all(windows, feature = "multiuser"))]
     seats: Option<Option<streaming_host_seat_helpers::Selection>>,
+    observed: std::collections::BTreeMap<String, (String, String)>,
     pub(super) restart: bool,
 }
 
 impl Activation {
     pub(super) fn prepare(&mut self, report: &mut Value) {
+        let channel = report["channel"].as_str().unwrap_or_default().to_owned();
         for row in report["modules"].as_array_mut().into_iter().flatten() {
-            if row["changed"] != true || !row["error"].is_null() {
+            let (Some(id), Some(version)) = (row["id"].as_str(), row["selected"].as_str()) else {
+                continue;
+            };
+            if !row["error"].is_null() {
                 continue;
             }
+            if streaming_host_core::encoder_module().is_some_and(|m| m.id == id) {
+                self.restart = streaming_host_core::pinned_encoder().is_some_and(|p| p != version);
+                continue;
+            }
+            // Also notice an external CLI update, channel change or rollback.
+            let selection = (channel.clone(), version.to_owned());
+            if self.observed.get(id) == Some(&selection) && row["changed"] != true {
+                continue;
+            }
+            let key = id.to_owned();
             match row["id"].as_str() {
                 Some(id) if id == streaming_host_input::HOST.id => {
                     self.keys = streaming_host_input::Mapping::selected().ok();
@@ -268,10 +283,12 @@ impl Activation {
                             json!("Seat helpers unavailable. Keeping the current helpers.");
                     }
                 }
-                Some(id) if streaming_host_core::encoder_module().is_some_and(|m| m.id == id) => {
-                    self.restart = true;
-                }
-                _ => {}
+                _ => continue,
+            }
+            if row["error"].is_null() {
+                self.observed.insert(key, selection);
+            } else {
+                self.observed.remove(&key);
             }
         }
     }

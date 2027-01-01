@@ -1,9 +1,18 @@
 // One library for all encoder contexts, including DMA and CUDA operations.
 // Reject incomplete builds before the first call can allocate an opaque handle.
 #[cfg(all(feature = "updates", target_os = "linux"))]
+static LIB: std::sync::OnceLock<Option<(String, libloading::Library)>> = std::sync::OnceLock::new();
+
+#[cfg(all(feature = "updates", target_os = "linux"))]
+pub(crate) fn pinned_version() -> Option<&'static str> {
+    LIB.get().map(|lib| {
+        lib.as_ref()
+            .map_or(crate::MODULE.bundled, |(version, _)| version.as_str())
+    })
+}
+
+#[cfg(all(feature = "updates", target_os = "linux"))]
 fn library() -> Option<&'static libloading::Library> {
-    use std::sync::OnceLock;
-    static LIB: OnceLock<Option<libloading::Library>> = OnceLock::new();
     LIB.get_or_init(|| match load() {
         Ok(lib) => lib,
         Err(_) => {
@@ -12,10 +21,11 @@ fn library() -> Option<&'static libloading::Library> {
         }
     })
     .as_ref()
+    .map(|(_, lib)| lib)
 }
 
 #[cfg(all(feature = "updates", target_os = "linux"))]
-fn load() -> streaming_updates::Result<Option<libloading::Library>> {
+fn load() -> streaming_updates::Result<Option<(String, libloading::Library)>> {
     streaming_updates::open_recovering(&crate::MODULE, |update| {
         // SAFETY: only an operator-pinned native publisher can supply this ABI.
         let lib = unsafe { libloading::Library::new(update.path)? };
@@ -47,7 +57,7 @@ fn load() -> streaming_updates::Result<Option<libloading::Library>> {
                 lib.get::<*const ()>(symbol.as_bytes())?;
             }
         }
-        Ok(lib)
+        Ok((update.version.to_string(), lib))
     })
 }
 

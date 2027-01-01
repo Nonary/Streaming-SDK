@@ -4,6 +4,8 @@ mod cuda_input;
 #[cfg(target_os = "macos")]
 mod cv;
 mod ffi;
+#[cfg(all(feature = "updates", target_os = "linux"))]
+pub(crate) use ffi::pinned_version;
 mod hdr;
 mod headers;
 mod input;

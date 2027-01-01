@@ -108,7 +108,9 @@ fn queue_call(queue: &PackageUpdates, method: &str, input: &[u8]) -> Result<Vec<
     match method {
         "updates.notices" => {
             let n = queue.notices();
-            json(json!({"available":n.available,"failed":n.failed,"restart":n.restart}))
+            json(
+                json!({"available":n.available,"failed":n.failed,"restart":n.restart,"busy":n.busy}),
+            )
         }
         "updates.tick_at" => {
             queue.tick_at(parse(input)?);

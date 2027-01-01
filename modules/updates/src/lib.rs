@@ -121,6 +121,10 @@ struct State {
     highest: Option<Version>,
     current: Option<Signed>,
     previous: Option<Signed>,
+    // A second install can arrive before the first has ever been opened.
+    // Keep the last ABI that initialized independently of manual undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_good: Option<Signed>,
 }
 #[derive(Clone)]
 pub struct Installed {
@@ -415,6 +419,27 @@ impl<'a> Store<'a> {
     fn reviewed_action(&self, m: &Module, action: &str, approval: Option<&str>) -> Result<Outcome> {
         self.commit(m, action, approval, None)
     }
+    fn writer(&self) -> Result<File> {
+        private_dir(&self.root)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join("lock"))?;
+        lock.try_lock()?;
+        Ok(lock)
+    }
+
+    fn confirm(&self, opened: &Signed) -> Result<()> {
+        let _lock = self.writer()?;
+        let mut state = self.state()?;
+        if state.current.as_ref() == Some(opened) {
+            state.last_good = Some(opened.clone());
+            atomic(&self.root.join("state.json"), &serde_json::to_vec(&state)?)?;
+        }
+        Ok(())
+    }
+
     fn commit(
         &self,
         m: &Module,
@@ -429,13 +454,7 @@ impl<'a> Store<'a> {
                 status,
             })
         };
-        private_dir(&self.root)?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.root.join("lock"))?;
-        lock.try_lock()?;
+        let _lock = self.writer()?;
         let mut state = self.state()?;
         let file = self.root.join("state.json");
         match action {
@@ -456,9 +475,11 @@ impl<'a> Store<'a> {
                 if state.current.is_none() {
                     return Err("already using bundled module".into());
                 }
-                state.current = state
-                    .previous
-                    .take()
+                let good = state.last_good.take();
+                let previous = state.previous.take();
+                state.current = good
+                    .filter(|s| failed.is_some() && Some(s) != failed)
+                    .or(previous)
                     .filter(|prev| self.load(m, prev, false).is_ok());
             }
             "check" | "update" => {
@@ -556,7 +577,13 @@ pub fn open_recovering<T>(m: &Module, open: impl Fn(Installed) -> Result<T>) -> 
     };
     let load = |s| store.load(m, s, false).and_then(&open);
     match load(current) {
-        Ok(value) => Ok(Some(value)),
+        Ok(value) => {
+            if state.last_good.as_ref() != Some(current) && store.confirm(current).is_err() {
+                // A concurrent writer cannot invalidate an already-open handle.
+                eprintln!("{} could not record successful initialization", m.id);
+            }
+            Ok(Some(value))
+        }
         Err(error) => {
             let outcome = store.commit(m, "rollback", None, Some(current))?;
             eprintln!(
@@ -566,8 +593,10 @@ pub fn open_recovering<T>(m: &Module, open: impl Fn(Installed) -> Result<T>) -> 
             if outcome.version == m.bundled {
                 return Err(error);
             }
-            let previous = state.previous.as_ref().ok_or("missing previous release")?;
-            load(previous).map(Some)
+            let restored = store.state()?.current.ok_or("missing previous release")?;
+            let value = load(&restored)?;
+            let _ = store.confirm(&restored);
+            Ok(Some(value))
         }
     }
 }

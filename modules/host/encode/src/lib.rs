@@ -187,6 +187,20 @@ pub const MODULE: streaming_updates::Module = streaming_updates::Module {
     validate: streaming_updates::library_format,
 };
 
+/// None until a native call has bound the process-wide dispatch table.
+/// The first use will pick up the current selection without a relaunch.
+#[cfg(feature = "updates")]
+pub fn pinned_version() -> Option<&'static str> {
+    #[cfg(all(target_os = "linux", streaming_ffmpeg))]
+    {
+        ffmpeg::pinned_version()
+    }
+    #[cfg(not(all(target_os = "linux", streaming_ffmpeg)))]
+    {
+        None
+    }
+}
+
 #[cfg(feature = "updates")]
 pub fn update_module() -> Option<streaming_updates::Module<'static>> {
     #[cfg(all(target_os = "linux", streaming_ffmpeg))]

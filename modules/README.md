@@ -79,12 +79,13 @@ account running the application.
 | [`client.launcher.input`](../client/qt/README.md) | Qt navigation, controller mapping and polling | Next launcher start |
 | `client.launcher.ui` | Versioned Qt resource, including the application's UI defaults | Next launcher start |
 | [`client.video.hud`](hud/README.md) | Statistics layout and live text on built-in renderers | Next renderer open |
-| [`host.management.console`](web-console/README.md) | Complete web console | Next management listener start |
+| [`host.management.console`](web-console/README.md) | Complete web console | Next management listener start on linked hosts. A signed host swaps its verified console and pairing policy live. |
+| `host.input.devices` | Keyboard map on a signed host | When all sessions have ended |
 | [`host.input.pointer`](device-output/POINTER.md) | Touch, pen and absolute pointer conversion on Linux and Windows | Next pointer helper |
 | [`host.input.desktop`](device-output/DESKTOP.md) | Windows keyboard and mouse device output | Next shared desktop route |
-| `host.input.controller` | Windows virtual gamepad device interface | Next host process |
-| `host.video.capture` | Windows x64 capture backend built in the Amaterasu workspace | Next host process |
-| `host.session.seats` | [Linux private desktop worker](../host-runtime/crates/linux-seat/README.md) or [Windows managed seat helpers](seat-helpers/README.md) | Next private desktop on Linux, next host process on Windows |
+| `host.input.controller` | Windows virtual gamepad device interface | Next device open |
+| `host.video.capture` | Windows x64 capture backend built in the Amaterasu workspace | Next capture |
+| `host.session.seats` | [Linux private desktop worker](../host-runtime/crates/linux-seat/README.md) or [Windows managed seat helpers](seat-helpers/README.md) | Next private desktop on Linux, when all sessions have ended on Windows |
 
 Build the device providers from this directory with
 `cargo build --locked --release -p streaming-host-device-output --example pointer_output`.
@@ -347,7 +348,9 @@ tsuki modules rollback client.input.devices
 vibeshine-core modules update host.video.encoder
 ```
 
-Status shows the selected version for the next launch. Restart the host or start a new viewer process when convenient. Running sessions are never restarted by these commands. Verification repeats before use. Invalid local data falls back to bundled defaults. An unverifiable client redirection policy disables paste for that process. Rollback selects the previous verified version, then the bundled one. Network updates cannot reinstall a rolled-back release. Publish a higher version to roll forward. If native initialization fails, roll back before retrying. Keep old artifacts until no process uses them.
+Status shows the selected version. Existing sessions keep their open providers. Managed hosts publish prepared changes at a safe boundary. A host that must replace process-wide code closes admission only after pending, active and paused sessions and their cleanup have finished. Linked applications decide how to relaunch. Start a new viewer process when convenient.
+
+The host loader records a successfully initialized native interface for pointer, desktop, controller, Windows capture and independent FFmpeg updates. If verification or ABI loading fails, it tries the last successful signed build, then the bundled implementation. A busy device or unsupported stream does not trigger rollback. Verification repeats before use. Invalid local data falls back to bundled defaults. An unverifiable client redirection policy disables paste for that process. Rollback selects the previous verified version, then the bundled one. Network updates cannot reinstall a rolled-back release. Publish a higher version to roll forward. Keep old artifacts until no process uses them.
 
 ## Publish one module
 

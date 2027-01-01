@@ -14,11 +14,13 @@ pub(super) struct Notices {
     pub(super) available: usize,
     pub(super) failed: bool,
     pub(super) restart: bool,
+    #[serde(default)]
+    busy: bool,
 }
 
 /// A process-wide queue shared across management listener rebinds.
 #[derive(Clone)]
-pub struct PackageUpdates(Shared);
+pub struct PackageUpdates(Shared, std::sync::Arc<std::sync::Mutex<bool>>);
 
 impl PackageUpdates {
     pub fn new(
@@ -28,7 +30,8 @@ impl PackageUpdates {
         sessions: &[PathBuf],
         capture: Option<&Path>,
     ) -> Result<Self, Error> {
-        provider::publish(pairing, host, bundle, sessions, capture).map(Self)
+        provider::publish(pairing, host, bundle, sessions, capture)
+            .map(|queue| Self(queue, Default::default()))
     }
 
     // Endpoints are thread-affine. The grant keeps the same queue and active
@@ -48,18 +51,27 @@ impl PackageUpdates {
             .unwrap_or_default()
     }
 
-    /// An active package writer must finish before a process handoff.
-    pub fn restart_pending(&self) -> Option<bool> {
-        let state = self.status().ok()?;
-        if !state.get("busy")?.is_null() {
-            return None;
+    /// Serialize a process handoff against both queued installs and the
+    /// admission of a new manual request. The service timer shares the caller.
+    pub fn activate(&self, apply: impl FnOnce(bool) -> bool) -> bool {
+        let Ok(mut retiring) = self.1.try_lock() else {
+            return false;
+        };
+        if *retiring {
+            return false;
         }
-        Some(
-            state["packages"]
-                .as_array()?
-                .iter()
-                .any(|p| p["restartRequired"] == true),
-        )
+        let Some(status) = self.endpoint().ok().and_then(|mut queue| {
+            queue
+                .call_json_empty::<Notices>(api::METHOD_MANAGERS_UPDATES_NOTICES)
+                .ok()
+        }) else {
+            return false;
+        };
+        if status.busy {
+            return false;
+        }
+        *retiring = apply(status.restart);
+        *retiring
     }
 
     pub(super) fn status(&self) -> Result<Value, Fault> {
@@ -75,6 +87,10 @@ impl PackageUpdates {
     }
 
     pub(super) fn request(&self, body: Value) -> Result<Value, Fault> {
+        let retiring = self.1.lock().map_err(|_| Fault::Unavailable)?;
+        if *retiring {
+            return Err(Fault::Conflict);
+        }
         self.endpoint()?
             .call_json(api::METHOD_MANAGERS_UPDATES_REQUEST, &body)
             .map_err(fault)

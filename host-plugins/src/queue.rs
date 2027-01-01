@@ -133,6 +133,7 @@ pub struct Notices {
     pub available: usize,
     pub failed: bool,
     pub restart: bool,
+    pub busy: bool,
 }
 
 /// Current state of a single package, safe to present without its source
@@ -192,6 +193,7 @@ struct Entry {
     downloaded: bool,
     checked: bool,
     restart_required: bool,
+    process_bound: bool,
     error: Option<&'static str>,
 }
 
@@ -206,6 +208,7 @@ impl Entry {
             downloaded: false,
             checked: false,
             restart_required: false,
+            process_bound: true,
             error: None,
         };
         match source {
@@ -392,7 +395,7 @@ impl Entry {
             }
             .map_err(permission_error)?;
             self.installed = Some(release.version().into());
-            self.restart_required = true;
+            self.restart_required = self.process_bound;
             self.candidate = None;
             self.downloaded = false;
         } else if let Some(db) = db {
@@ -493,7 +496,11 @@ impl Inventory {
         let mut inventory = Self::new();
         for (id, file) in config.bundles {
             crate::module::validate_id(&id)?;
-            inventory.insert(&id, Package::bundle_named(&id, &root.join(file)).map(Some));
+            inventory.insert(
+                &id,
+                Package::bundle_named(&id, &root.join(file)).map(Some),
+                true,
+            );
         }
         #[cfg(any(target_os = "linux", windows))]
         {
@@ -526,11 +533,12 @@ impl Inventory {
     /// for that package and remain visible in the status.
     pub fn add(&mut self, package: Package) {
         let id = package.id().to_owned();
-        self.insert(&id, Ok(Some(package)));
+        self.insert(&id, Ok(Some(package)), true);
     }
 
-    fn insert(&mut self, id: &str, package: Result<Option<Package>, Error>) {
+    fn insert(&mut self, id: &str, package: Result<Option<Package>, Error>, process_bound: bool) {
         if let Some(existing) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            existing.process_bound |= process_bound;
             if package.as_ref().ok() != Some(&existing.package) {
                 // An ID alone cannot disambiguate two publishers or deployments.
                 existing.package = None;
@@ -539,14 +547,16 @@ impl Inventory {
                 existing.fail("configuration");
             }
         } else {
-            self.entries.push(Entry::new(id, package));
+            let mut entry = Entry::new(id, package);
+            entry.process_bound = process_bound;
+            self.entries.push(entry);
         }
     }
 
     /// Discover worker packages from a session provider configuration.
     #[cfg(any(target_os = "linux", windows))]
     pub fn add_session(&mut self, path: &Path) {
-        self.discover(path, crate::session_config::packages(path));
+        self.discover(path, crate::session_config::packages(path), true);
     }
 
     /// Include the pinned worker used for signed playback encoding.
@@ -556,17 +566,25 @@ impl Inventory {
             path,
             crate::interfaces::SignedEncoderProvider::configured_package(path)
                 .map(|package| vec![package]),
+            true,
         );
     }
 
     /// Discover worker packages from a capture observer configuration.
     #[cfg(target_os = "linux")]
     pub fn add_observers(&mut self, path: &Path) {
-        self.discover(path, crate::observers::packages(path));
+        // An observer is reopened on every capture. A shared session or
+        // encoder registration still pins this same ID until process exit.
+        self.discover(path, crate::observers::packages(path), false);
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    fn discover(&mut self, path: &Path, result: Result<Vec<crate::ConfiguredPackage>, Error>) {
+    fn discover(
+        &mut self,
+        path: &Path,
+        result: Result<Vec<crate::ConfiguredPackage>, Error>,
+        process_bound: bool,
+    ) {
         let Ok(packages) = result else {
             self.discovery_failed = true;
             let _ = diagnostic_logger("package-updates").log_warning(
@@ -578,7 +596,7 @@ impl Inventory {
         };
         for config in packages {
             let package = config.update_package(path.parent().unwrap_or(Path::new(".")));
-            self.insert(&config.id, package);
+            self.insert(&config.id, package, process_bound);
         }
     }
 }
@@ -657,6 +675,7 @@ impl PackageUpdates {
         self.state
             .lock()
             .map(|state| Notices {
+                busy: state.progress.is_some(),
                 available: state
                     .entries
                     .iter()
@@ -665,7 +684,11 @@ impl PackageUpdates {
                 failed: state.discovery_failed || state.entries.iter().any(|e| e.error.is_some()),
                 restart: state.entries.iter().any(|e| e.restart_required),
             })
-            .unwrap_or_default()
+            .unwrap_or(Notices {
+                busy: true,
+                failed: true,
+                ..Default::default()
+            })
     }
 
     /// Read the current automatic policy, package versions and progress.

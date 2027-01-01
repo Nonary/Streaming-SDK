@@ -82,4 +82,6 @@ pub fn network_denial_message(code: &str) -> String {
 #[cfg(test)]
 mod tests;
 
-pub use streaming_host_encode::update_module as encoder_module;
+pub use streaming_host_encode::{
+    pinned_version as pinned_encoder, update_module as encoder_module,
+};
