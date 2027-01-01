@@ -20,15 +20,15 @@ fn serve(
         s.server.http_addr().port(),
     )
     .unwrap();
-    assert!(
-        admin
-            .start_phone_pairing(&mut s.server, &network, bind)
-            .is_err()
+    assert_eq!(
+        s.pairing
+            .config
+            .snapshot()
+            .unwrap()
+            .value
+            .option("origin_web_ui_allowed"),
+        Some(&json!("pc"))
     );
-    s.pairing
-        .config
-        .save(&json!({"origin_web_ui_allowed":"lan"}), false, None)
-        .unwrap();
     let phone = admin
         .start_phone_pairing(&mut s.server, &network, bind)
         .unwrap();
@@ -326,9 +326,6 @@ fn client_phone_roundtrip() -> Result<(), Error> {
         &assets,
         48989,
     )?;
-    s.pairing
-        .config
-        .save(&json!({"origin_web_ui_allowed":"lan"}), false, None)?;
     admin.start_phone_pairing(&mut s.server, &network, phone)?;
     // An unrelated private subnet must be refused before TLS. The same
     // listener must remain available to the real browser afterwards.
@@ -457,4 +454,20 @@ fn client_phone_roundtrip() -> Result<(), Error> {
     assert_eq!(paired.len(), 2);
     assert!(paired.iter().any(|entry| entry["name"] == "Manual client"));
     Ok(())
+}
+
+#[test]
+fn phone_permission_is_independent_of_console_and_upnp() {
+    let db = Database::new();
+    let s = Service::open(&db);
+    assert!(s.pairing.qr_allowed());
+    s.pairing
+        .config
+        .save(
+            &json!({"phone_pairing":false,"origin_web_ui_allowed":"lan","upnp":true}),
+            false,
+            None,
+        )
+        .unwrap();
+    assert!(!s.pairing.qr_allowed());
 }

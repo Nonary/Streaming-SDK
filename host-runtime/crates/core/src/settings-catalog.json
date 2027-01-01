@@ -555,6 +555,10 @@
     "min": 15,
     "max": 600
   },
+  "phone_pairing": {
+    "kind": "boolean",
+    "default": true
+  },
   "ping_timeout": {
     "kind": "number",
     "default": 10000,

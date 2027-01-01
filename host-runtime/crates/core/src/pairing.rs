@@ -599,15 +599,8 @@ impl Pairing {
     }
 
     pub(crate) fn qr_allowed(&self) -> bool {
-        self.config.snapshot().is_ok_and(|settings| {
-            matches!(
-                settings
-                    .value
-                    .option("origin_web_ui_allowed")
-                    .and_then(serde_json::Value::as_str),
-                Some("lan")
-            )
-        }) && self.protocol.settings().is_ok_and(|s| s.enable_pairing)
+        self.network_options().is_ok_and(|(_, _, phone)| phone)
+            && self.protocol.settings().is_ok_and(|s| s.enable_pairing)
     }
 
     /// Supplies the Moonlight-displayed PIN to one outstanding request, once.

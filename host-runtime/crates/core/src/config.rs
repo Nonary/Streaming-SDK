@@ -161,7 +161,7 @@ impl Settings {
         (
             enabled("remote_streaming"),
             enabled("upnp"),
-            self.option("origin_web_ui_allowed").and_then(Value::as_str) == Some("lan"),
+            enabled("phone_pairing"),
         )
     }
 
