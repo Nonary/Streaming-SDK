@@ -2,6 +2,8 @@
 #![allow(unsafe_code)]
 
 mod profile;
+#[cfg(windows)]
+pub(crate) use profile::verify_desktop_user;
 mod scheduled;
 use crate::client::actions::Environment;
 pub(super) use profile::Profile;
@@ -108,6 +110,9 @@ impl Process {
         environment: &Environment,
         profile: Option<&Profile>,
     ) -> io::Result<Self> {
+        if profile.is_none() {
+            verify_desktop_user()?;
+        }
         let environment =
             environment_block(environment, profile.map(|p| p.environment.as_slice()))?;
         let directory = directory.map(wide).transpose()?;
@@ -377,6 +382,7 @@ fn wait_exit(handle: HANDLE, millis: u32) -> io::Result<Option<u32>> {
 }
 
 pub(super) fn dispatch_steam(id: u32) -> io::Result<()> {
+    verify_desktop_user()?;
     let uri = wide(&format!("steam://rungameid/{id}"))?;
     // The only dynamic part is a validated numeric ID. ShellExecute returns an
     // outcome for handing off the URI, without granting ownership of the game.

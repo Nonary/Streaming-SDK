@@ -8,7 +8,7 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("core") {
+    if matches!(std::env::args().nth(1).as_deref(), Some("core" | "serve")) {
         return core::main();
     }
     let me = std::env::current_exe().unwrap();
@@ -34,7 +34,18 @@ fn main() {
         cp "$1" /mnt/launch; cp "$2" /mnt/core
         chmod 755 /mnt /mnt/launch /mnt/core
         setcap cap_sys_nice=p /mnt/launch
-        exec setpriv --reuid=1 --regid=1 --clear-groups /mnt/launch /mnt/core core"#;
+        mkdir -m 755 /mnt/etc /mnt/etc/streaming-host /mnt/usr /mnt/proc
+        mkdir -m 755 /mnt/dev; touch /mnt/dev/null; chmod 644 /mnt/dev/null
+        ln -s usr/lib /mnt/lib
+        ln -s usr/lib64 /mnt/lib64
+        mount --rbind /usr /mnt/usr
+        mount --rbind /proc /mnt/proc
+        digest=$(sha256sum /mnt/core | cut -d" " -f1)
+        printf '{"version":1,"uid":1,"operation":"streaming_priority","executable":"/core","sha256":"%s","arguments":["serve"],"environment":{}}' "$digest" >/mnt/etc/streaming-host/priority-v1.json
+        chmod 644 /mnt/etc/streaming-host/priority-v1.json
+        denied=$(chroot /mnt /usr/bin/setpriv --reuid=1 --regid=1 --clear-groups /launch /core core)
+        echo "$denied" | grep -qx adopted=false
+        exec chroot /mnt /usr/bin/setpriv --reuid=1 --regid=1 --clear-groups /launch /core serve"#;
     let output = std::process::Command::new("unshare")
         .args(["--user", "--map-root-user", "--map-auto", "--mount"])
         .args(["sh", "-c", script, "sh", launcher])
@@ -52,6 +63,7 @@ fn main() {
             return;
         }
     };
+
     let text = String::from_utf8(output.stdout).unwrap();
     for expected in [
         "adopted=true",

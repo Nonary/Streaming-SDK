@@ -22,6 +22,8 @@ use streaming_host_sdk::{
 
 mod placement;
 mod process;
+#[cfg(windows)]
+pub(crate) use process::verify_desktop_user;
 
 pub(in crate::moonlight) use placement::WindowsPlacement;
 

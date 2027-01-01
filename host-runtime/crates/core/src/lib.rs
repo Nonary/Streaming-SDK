@@ -17,6 +17,8 @@ mod capture_plugins;
 mod catalog_store;
 mod client;
 mod config;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod desktop_identity;
 pub use config::{NetworkOptions, WebUiAccess};
 mod pairing_policy;
 pub use pairing_policy::{HostData, install_host_data};

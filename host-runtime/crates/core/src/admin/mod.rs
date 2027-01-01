@@ -4,6 +4,8 @@ mod assets;
 mod auth;
 mod core_updates;
 mod guard;
+#[cfg(target_os = "linux")]
+pub(crate) mod isolated;
 pub use core_updates::CoreUpdates;
 mod display_layout;
 mod library;
@@ -835,6 +837,9 @@ impl Console {
             _ => return Err(Fault::NotFound),
         };
         let bytes = match (selected, &self.updated_ui) {
+            #[cfg(target_os = "linux")]
+            (Some(ui), _) => ui.get(name).ok_or(Fault::NotFound)?,
+            #[cfg(not(target_os = "linux"))]
             (Some(ui), _) => ui.get(name).ok_or(Fault::NotFound)?.to_vec(),
             (_, Some(ui)) => ui.get(name)?,
             _ => fs::read(file).map_err(|_| Fault::NotFound)?,

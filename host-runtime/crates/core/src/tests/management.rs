@@ -213,6 +213,12 @@ fn console_shares_live_log_policy_receipts_and_export_with_the_host() {
 #[test]
 #[ignore = "requires the embedding app's built console, local Chromium, Playwright and certutil"]
 fn owner_passkey_browser() {
+    // Run just this ignored test in its own process when supplying the
+    // release-format fixture, since deployment selection is process-wide.
+    if let Some(path) = std::env::var_os("STREAMING_TEST_OWNER_BUNDLE") {
+        crate::install_host_data(br#"{"version":1,"pending":2}"#, std::fs::read(path).unwrap())
+            .unwrap();
+    }
     let db = Database::new();
     let vault = Arc::new(TestVault::default());
     let pairing = Arc::new(Pairing::open_with_protected(&db.0, vault.as_ref(), |_| {}).unwrap());

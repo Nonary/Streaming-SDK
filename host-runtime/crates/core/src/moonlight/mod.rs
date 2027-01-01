@@ -35,6 +35,8 @@ pub(crate) use input::direct::Route as PointerRoute;
 pub(crate) use input::vhf::{Preference as WindowsGamepad, inspect_driver};
 mod client_library;
 mod library;
+#[cfg(windows)]
+pub(crate) use library::verify_desktop_user;
 #[cfg(target_os = "linux")]
 mod local;
 #[cfg(windows)]

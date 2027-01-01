@@ -37,6 +37,11 @@ impl Console {
         Self::from_verified(update.bytes).map(Some)
     }
 
+    /// Iterate only the authenticated, bounded files of this generation.
+    pub fn files(&self) -> impl ExactSizeIterator<Item = (&str, &[u8])> {
+        self.files.iter().map(|(name, range)| (name.as_str(), &self.bytes[range.clone()]))
+    }
+
     pub fn get(&self, name: &str) -> Option<&[u8]> {
         self.bytes.get(self.files.get(name)?.clone())
     }

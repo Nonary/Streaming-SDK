@@ -25,6 +25,8 @@ mod windows;
 pub(super) use linux::Provider;
 #[cfg(target_os = "macos")]
 pub(super) use unix::Provider;
+#[cfg(windows)]
+pub(crate) use windows::verify_desktop_user;
 #[cfg(target_os = "windows")]
 pub(super) use windows::{Provider, WindowsPlacement};
 

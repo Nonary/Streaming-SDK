@@ -8,8 +8,9 @@ use std::{
 // Keep stdin open until the owner retires this process. It ignores TERM so
 // its group identity stays reserved throughout the application's grace period.
 pub(super) fn anchor() -> std::io::Result<Child> {
-    Command::new("/bin/sh")
-        .args(["-c", "trap '' TERM; exec /bin/cat"])
+    let mut c = Command::new("/bin/sh");
+    crate::desktop_identity::restrict(&mut c)?;
+    c.args(["-c", "trap '' TERM; exec /bin/cat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

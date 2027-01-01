@@ -29,10 +29,10 @@ use streaming_host_sdk::{application::ApplicationExit, logging::Logger};
 
 #[cfg(target_os = "linux")]
 fn anchor() -> std::io::Result<Child> {
-    shell("trap '' TERM; exec sleep infinity", None).spawn()
+    shell("trap '' TERM; exec /usr/bin/sleep infinity", None)?.spawn()
 }
 
-fn shell(command: &str, dir: Option<&str>) -> Command {
+fn shell(command: &str, dir: Option<&str>) -> std::io::Result<Command> {
     let mut c = Command::new("/bin/sh");
     c.arg("-c")
         .arg(command)
@@ -43,7 +43,8 @@ fn shell(command: &str, dir: Option<&str>) -> Command {
     if let Some(dir) = dir {
         c.current_dir(dir);
     }
-    c
+    crate::desktop_identity::restrict(&mut c)?;
+    Ok(c)
 }
 // The sentinel pins each process group ID until all of its descendants have
 // exited, even after the shell leader exits. Keep setup helpers until cleanup.
@@ -72,7 +73,7 @@ impl PrepGroup {
         directory: Option<&str>,
         environment: &crate::client::actions::Environment,
     ) -> std::io::Result<Child> {
-        shell(command, directory)
+        shell(command, directory)?
             .envs(environment)
             .process_group(self.id() as i32)
             .spawn()
@@ -438,7 +439,7 @@ impl Running {
             // Detached children outlive rollback, so never start another
             // command after this launch has been cancelled.
             check_cancelled()?;
-            let mut child = shell(command, app.directory.as_deref())
+            let mut child = shell(command, app.directory.as_deref())?
                 .envs(&environment)
                 .spawn()?;
             thread::spawn(move || {
@@ -465,7 +466,7 @@ impl Running {
             streaming_host_display_engine::linux::placement::Placement::group_identity(anchor.id())
                 .ok()
         });
-        let mut command = shell(&app.command, app.directory.as_deref());
+        let mut command = shell(&app.command, app.directory.as_deref())?;
         command.envs(environment);
         // Keep the launcher capability out of prep commands, launch plans,
         // detached children and lifecycle hooks.
@@ -1862,6 +1863,15 @@ mod tests {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(target_os="linux")]
+        let app = catalog_records(&[json!({
+            "uuid":"provider","name":"Provider","working-dir":dir.to_str().unwrap(),
+            "cmd":"cat /proc/self/status > main-id; printf started > started; sleep 0.3; printf done > ended",
+            "auto-detach":false,"wait-all":false,"exit-timeout":0,
+            "prep-cmd":[{"do":"cat /proc/self/status > prep-id; printf prep > prepared # provider-lifecycle",
+                 "undo":"cat /proc/self/status > cleanup-id; printf undo > undone # provider-lifecycle"}]
+        })]).remove(0);
+        #[cfg(not(target_os="linux"))]
         let app = catalog_records(&[json!({"uuid":"provider", "name":"Provider", "working-dir":dir.to_str().unwrap(), "cmd":"printf started > started; sleep 0.3; printf done > ended", "auto-detach":false, "wait-all":false, "exit-timeout":0, "prep-cmd":[{"do":"printf prep > prepared # provider-lifecycle", "undo":"printf undo > undone # provider-lifecycle"}]} )]).remove(0);
         let logger = Logger::stderr("library provider test");
         let key = format!(
@@ -1892,6 +1902,14 @@ mod tests {
             thread::sleep(Duration::from_millis(25));
         }
         assert!(dir.join("undone").exists());
+        #[cfg(target_os = "linux")]
+        for stage in ["prep-id", "main-id", "cleanup-id"] {
+            let uid = rustix::process::getuid().as_raw();
+            let status = std::fs::read_to_string(dir.join(stage)).unwrap();
+            assert!(status.contains(&format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")));
+            assert!(status.contains("NoNewPrivs:\t1\n"));
+            assert!(status.contains("CapEff:\t0000000000000000\n"));
+        }
         let retry = loop {
             if Instant::now() >= deadline {
                 panic!("application resource remained fenced after cleanup");

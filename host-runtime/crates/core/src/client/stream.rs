@@ -1049,5 +1049,9 @@ fn run(
     if let Some(dir) = directory {
         command.current_dir(dir);
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    crate::desktop_identity::restrict(&mut command)?;
+    #[cfg(windows)]
+    crate::moonlight::verify_desktop_user()?;
     command.status()
 }

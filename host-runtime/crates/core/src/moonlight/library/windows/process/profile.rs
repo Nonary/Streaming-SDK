@@ -190,7 +190,7 @@ impl Profile {
         let token = worker.as_raw_handle();
         if self.worker.is_some() {
             // The trusted provider pins and verifies the account itself.
-            return if medium_integrity(token)? {
+            return if medium_integrity(token)? && !elevated(token)? {
                 Ok(())
             } else {
                 Err(unavailable())
@@ -301,10 +301,29 @@ fn logon_id(token: HANDLE) -> io::Result<(i32, u32)> {
     ))
 }
 
+/// No handoff provider selected. The current process must already be
+/// the standard interactive account of this Windows session.
+pub(crate) fn verify_desktop_user() -> io::Result<()> {
+    let mut raw = null_mut();
+    // SAFETY: query only the current primary token, then own the returned handle.
+    if unsafe {
+        OpenProcessToken(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut raw,
+        )
+    } == 0
+    {
+        return Err(unavailable());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    verify_user(token.as_raw_handle())
+}
+
 fn verify_user(token: HANDLE) -> io::Result<()> {
     let mut session = 0;
     let mut owner = 0u32;
-    if elevated(token)? {
+    if elevated(token)? || !medium_integrity(token)? {
         return Err(unavailable());
     }
     let mut bytes = 0;

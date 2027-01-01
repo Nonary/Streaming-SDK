@@ -1,8 +1,12 @@
 //! Data contract for a single, bounded administrative choice. A policy can
 //! change capacity, never confer trust, approve a ticket or enable pairing.
+#[cfg(target_os = "linux")]
+use crate::admin::isolated::Console as WebConsole;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, RwLock};
+#[cfg(not(target_os = "linux"))]
+use streaming_host_web_console::Console as WebConsole;
 
 pub const FIELD: &str = "pairing_max_pending";
 const MAX_PENDING: usize = 8;
@@ -75,7 +79,7 @@ impl Policy {
 /// One immutable pair. Each request retains its snapshot while a release is swapped.
 pub struct HostData {
     policy: Arc<Policy>,
-    console: Arc<streaming_host_web_console::Console>,
+    console: Arc<WebConsole>,
 }
 
 static DEPLOYMENT: OnceLock<RwLock<HostData>> = OnceLock::new();
@@ -87,8 +91,7 @@ impl HostData {
         Ok(Self {
             policy: Arc::new(Policy::parse(policy)?),
             console: Arc::new(
-                streaming_host_web_console::Console::from_verified(console)
-                    .map_err(|_| "invalid selected web console")?,
+                WebConsole::from_verified(console).map_err(|_| "invalid selected web console")?,
             ),
         })
     }
@@ -112,7 +115,7 @@ pub fn install_host_data(policy: &[u8], console: Vec<u8>) -> Result<(), crate::E
         .map_err(|_| "host data already installed".into())
 }
 
-pub(crate) fn console() -> Option<Arc<streaming_host_web_console::Console>> {
+pub(crate) fn console() -> Option<Arc<WebConsole>> {
     DEPLOYMENT
         .get()
         .map(|d| d.read().unwrap_or_else(|e| e.into_inner()).console.clone())
@@ -173,10 +176,10 @@ mod tests {
         apply(next, package(b"new")).unwrap();
         assert_eq!(live.read().unwrap().policy.limit(None), 6);
         assert_eq!(
-            live.read().unwrap().console.get("app.js"),
+            live.read().unwrap().console.get("app.js").as_deref(),
             Some(&b"new"[..])
         );
-        assert_eq!(reading.get("app.js"), Some(&b"old"[..]));
+        assert_eq!(reading.get("app.js").as_deref(), Some(&b"old"[..]));
     }
 
     #[test]
