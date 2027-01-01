@@ -20,6 +20,7 @@ mod telemetry;
 mod tests;
 mod updates;
 pub use updates::PackageUpdates;
+mod transport;
 mod wire;
 use self::{
     auth::{Auth, cookie_id},
@@ -29,11 +30,9 @@ use crate::{
     Error, Pairing,
     web::{RequestReadError, Workers},
 };
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
@@ -112,6 +111,7 @@ impl AdminService {
                     .into(),
             );
         }
+        transport::probe()?;
         let selected = crate::pairing_policy::console();
         let assets = if selected.is_some() {
             PathBuf::new()
@@ -195,7 +195,9 @@ impl AdminService {
             (
                 options.upnp,
                 options.web_ui == crate::WebUiAccess::Internet
+                    && c.network_options.web_ui == options.web_ui
                     && c.remote_admin
+                    && c.tls.publicly_trusted()
                     && c.auth.domain_allowed(c.dns.as_deref()).unwrap_or(false),
             )
         }
@@ -266,7 +268,7 @@ struct Console {
     dns: Option<String>,
     operation: Mutex<()>,
     phone_grants: Mutex<std::collections::BTreeMap<u64, std::time::Instant>>,
-    tls: Arc<ServerConfig>,
+    tls: Arc<auth::Certificates>,
 }
 
 impl Console {
@@ -277,13 +279,13 @@ impl Console {
         phone_port: Option<u16>,
         peer: std::net::IpAddr,
     ) -> Result<Decision, Error> {
-        let mut wire = StreamOwned::new(ServerConnection::new(self.tls.clone())?, stream);
-        let mut response = match Request::read(&mut wire) {
+        let mut wire = transport::Connection::start(stream, &self.tls)?;
+        let mut response = match wire.request(&self.tls) {
             Ok(None) => return Ok(Decision::fulfilled()),
             Ok(Some(request)) => {
                 let dns = self.dns.as_deref();
                 let secure = auth::security_origin(request.header("host"), self.addr.port(), dns);
-                if secure.is_some() && secure.as_deref() != wire.conn.server_name() {
+                if secure.is_some() && secure.as_deref() != wire.server_name() {
                     Fault::Forbidden.response()
                 } else {
                     self.management(&request, phone_port, peer)
@@ -307,8 +309,7 @@ impl Console {
                     if reply.send(&mut wire).is_err() {
                         let _ = logger.warn("Could not deliver the restarted console address");
                     }
-                    wire.conn.send_close_notify();
-                    let _ = wire.flush();
+                    let _ = wire.close();
                 })?;
             return Ok(Decision::fulfilled());
         }
@@ -325,8 +326,7 @@ impl Console {
             None => Decision::fulfilled(),
         };
         response.send(&mut wire)?;
-        wire.conn.send_close_notify();
-        wire.flush()?;
+        wire.close()?;
         Ok(decision)
     }
 
@@ -365,7 +365,9 @@ impl Console {
             if remote {
                 if !self.remote_admin
                     || (audience.role == auth::Role::Internet
-                        && (!domain || !self.auth.domain_allowed(self.dns.as_deref())?))
+                        && (!domain
+                            || !self.tls.publicly_trusted()
+                            || !self.auth.domain_allowed(self.dns.as_deref())?))
                 {
                     return Err(Fault::Forbidden);
                 }
@@ -376,10 +378,7 @@ impl Console {
                     .value
                     .network_options()
                     .web_ui;
-                if current == crate::WebUiAccess::Local
-                    || (self.network_options.web_ui == crate::WebUiAccess::Internet
-                        && current != self.network_options.web_ui)
-                {
+                if current == crate::WebUiAccess::Local || current != self.network_options.web_ui {
                     return Err(Fault::Forbidden);
                 }
             }

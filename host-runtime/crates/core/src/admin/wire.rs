@@ -1,7 +1,10 @@
+#[cfg(test)]
 use crate::web::RequestReadError;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(test)]
+use std::io::Read;
+use std::io::{self, Write};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy)]
@@ -101,59 +104,17 @@ impl Request {
         }
         serde_json::from_slice(&self.body).map_err(|_| Fault::Invalid)
     }
-    pub fn read(wire: impl Read) -> Result<Option<Self>, RequestReadError> {
-        use RequestReadError::InvalidFraming;
-        const LIMIT: usize = 16384;
-        let mut input = BufReader::new(wire);
-        let mut bytes = Zeroizing::new(Vec::new());
-        while !bytes.ends_with(b"\r\n\r\n") {
-            let count = input
-                .by_ref()
-                .take((LIMIT - bytes.len()) as u64)
-                .read_until(b'\n', &mut bytes)?;
-            if count == 0 && bytes.is_empty() {
-                return Ok(None);
+    #[cfg(test)]
+    pub fn read(mut wire: impl Read) -> Result<Option<Self>, RequestReadError> {
+        use super::transport::{http, validated};
+        let parsed = http::parse(&mut wire)
+            .and_then(|input| input.map(|(call, body)| validated(call, body)).transpose());
+        parsed.map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
+                RequestReadError::InvalidFraming
             }
-            if count == 0 || bytes.len() >= LIMIT {
-                return Err(InvalidFraming);
-            }
-        }
-        let mut buffer = [httparse::EMPTY_HEADER; 64];
-        let mut req = httparse::Request::new(&mut buffer);
-        if !req.parse(&bytes).map_err(|_| InvalidFraming)?.is_complete() {
-            return Err(InvalidFraming);
-        }
-        let mut headers = HashMap::new();
-        for h in req.headers.iter() {
-            let name = h.name.to_ascii_lowercase();
-            let value = std::str::from_utf8(h.value).map_err(|_| InvalidFraming)?;
-            if name == "transfer-encoding" || headers.insert(name, value.to_owned()).is_some() {
-                return Err(InvalidFraming);
-            }
-        }
-        let len = headers
-            .get("content-length")
-            .map(|v| v.parse::<usize>())
-            .transpose()
-            .map_err(|_| InvalidFraming)?
-            .unwrap_or(0);
-        if len > 2 * 1024 * 1024 {
-            return Err(InvalidFraming);
-        }
-        let mut body = Zeroizing::new(Vec::with_capacity(len));
-        input.take(len as u64).read_to_end(&mut body)?;
-        if body.len() != len {
-            return Err(InvalidFraming);
-        }
-        let target = req.path.ok_or(InvalidFraming)?;
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        Ok(Some(Self {
-            method: req.method.ok_or(InvalidFraming)?.into(),
-            path: path.into(),
-            query: query.into(),
-            headers,
-            body,
-        }))
+            _ => RequestReadError::Transport(e),
+        })
     }
 }
 

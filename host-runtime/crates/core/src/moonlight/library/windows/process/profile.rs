@@ -304,19 +304,33 @@ fn logon_id(token: HANDLE) -> io::Result<(i32, u32)> {
 /// No handoff provider selected. The current process must already be
 /// the standard interactive account of this Windows session.
 pub(crate) fn verify_desktop_user() -> io::Result<()> {
+    // SAFETY: the current process pseudo-handle remains valid for this call.
+    verify_created(
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() },
+        None,
+    )
+}
+
+/// For ordinary direct launches pin the actual suspended process token, too.
+/// An explicitly selected native identity must match the verified logon.
+pub(super) fn verify_created(process: HANDLE, inherited: Option<&Profile>) -> io::Result<()> {
     let mut raw = null_mut();
-    // SAFETY: query only the current primary token, then own the returned handle.
-    if unsafe {
-        OpenProcessToken(
-            windows_sys::Win32::System::Threading::GetCurrentProcess(),
-            TOKEN_QUERY,
-            &mut raw,
-        )
-    } == 0
-    {
+    // SAFETY: the child or current process handle is pinned by the caller.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
         return Err(unavailable());
     }
     let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if let Some(profile) = inherited {
+        let actual = token.as_raw_handle();
+        if !profile.inherit_identity
+            || elevated(actual)?
+            || !medium_integrity(actual)?
+            || logon_id(actual)? != logon_id(profile.token.as_raw_handle())?
+        {
+            return Err(unavailable());
+        }
+        return Ok(());
+    }
     verify_user(token.as_raw_handle())
 }
 

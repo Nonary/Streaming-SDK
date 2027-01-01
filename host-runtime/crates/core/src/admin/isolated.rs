@@ -34,7 +34,7 @@ impl Drop for Process {
     }
 }
 #[allow(unsafe_code)]
-fn image() -> io::Result<File> {
+pub(super) fn image(bytes: &[u8]) -> io::Result<File> {
     // SAFETY: a fixed NUL terminated name, and ownership transfers only
     // after a successful syscall. No file is written to an executable path.
     let fd = unsafe {
@@ -47,7 +47,7 @@ fn image() -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
-    file.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/console-worker")))?;
+    file.write_all(bytes)?;
     let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
     // SAFETY: this fd stays owned by file through the entire operation.
     if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } != 0 {
@@ -59,7 +59,7 @@ fn image() -> io::Result<File> {
 impl Console {
     pub(crate) fn from_verified(bytes: Vec<u8>) -> Result<Self, crate::Error> {
         let release = streaming_host_web_console::Console::from_verified(bytes)?;
-        let binary = image()?;
+        let binary = image(include_bytes!(concat!(env!("OUT_DIR"), "/console-worker")))?;
         let (host, worker) = UnixStream::pair()?;
         host.set_read_timeout(Some(Duration::from_secs(5)))?;
         host.set_write_timeout(Some(Duration::from_secs(5)))?;

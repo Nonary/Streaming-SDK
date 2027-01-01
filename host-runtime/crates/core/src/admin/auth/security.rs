@@ -6,10 +6,8 @@ use super::super::{
 };
 use super::*;
 use rustls::{
-    ServerConfig,
     client::danger::ServerCertVerifier,
     pki_types::{ServerName, UnixTime},
-    server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
 };
 use std::{fs::File, io::BufReader, net::IpAddr};
@@ -27,6 +25,10 @@ pub(crate) enum Role {
 pub(crate) struct Audience {
     pub role: Role,
     pub host: String,
+    // Supplied only by the host's network broker. A session issued before
+    // peer binding is intentionally not accepted by a live connection.
+    #[serde(default)]
+    pub peer: Option<IpAddr>,
 }
 #[derive(Serialize, Deserialize, Default)]
 pub(super) struct Owner {
@@ -74,19 +76,32 @@ pub(super) fn strong(password: &str, name: &str) -> bool {
 }
 
 #[derive(Debug)]
-struct Certificates {
-    local: Arc<CertifiedKey>,
-    public: Option<(String, Arc<CertifiedKey>)>,
+pub(crate) struct Certificates {
+    pub(crate) local: Arc<CertifiedKey>,
+    pub(crate) public: Option<(String, Arc<CertifiedKey>)>,
 }
-impl ResolvesServerCert for Certificates {
-    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        if let Some((name, cert)) = &self.public
-            && hello.server_name() == Some(name.as_str())
-        {
-            return Some(cert.clone());
-        }
-        Some(self.local.clone())
+
+impl Certificates {
+    pub(crate) fn publicly_trusted(&self) -> bool {
+        self.public
+            .as_ref()
+            .is_some_and(|(name, key)| verify_chain(name, &key.cert).is_ok())
     }
+}
+fn verify_chain(name: &str, chain: &[rustls::pki_types::CertificateDer<'_>]) -> Result<(), Error> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let (leaf, rest) = chain.split_first().ok_or("empty management certificate")?;
+    rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()?
+        .verify_server_cert(
+            leaf,
+            rest,
+            &ServerName::try_from(name)?,
+            &[],
+            UnixTime::now(),
+        )?;
+    Ok(())
 }
 
 // Only the deployment operator selects the RP and private key. Neither a
@@ -112,23 +127,13 @@ fn public_certificate() -> Result<(String, Arc<CertifiedKey>), Error> {
         .collect::<Result<Vec<_>, _>>()?;
     let key = rustls_pemfile::private_key(&mut reader("STREAMING_ADMIN_KEY")?)?
         .ok_or("missing management key")?;
-    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    verify_chain(&name, &chain)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let (leaf, rest) = chain.split_first().ok_or("empty management certificate")?;
-    rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-        .build()?
-        .verify_server_cert(
-            leaf,
-            rest,
-            &ServerName::try_from(name.as_str())?,
-            &[],
-            UnixTime::now(),
-        )?;
     let cert = CertifiedKey::from_der(chain, key, &provider)?;
     cert.keys_match()?;
     Ok((name, Arc::new(cert)))
 }
-pub(crate) fn management_tls(pairing: &Pairing) -> Result<(ServerConfig, Option<String>), Error> {
+pub(crate) fn management_tls(pairing: &Pairing) -> Result<(Certificates, Option<String>), Error> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let local = Arc::new(CertifiedKey::from_der(
         vec![pairing.host.cert.clone()],
@@ -137,10 +142,7 @@ pub(crate) fn management_tls(pairing: &Pairing) -> Result<(ServerConfig, Option<
     )?);
     let public = public_certificate().ok();
     let name = public.as_ref().map(|(s, _)| s.clone());
-    let tls = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(Certificates { local, public }));
+    let tls = Certificates { local, public };
     Ok((tls, name))
 }
 pub(crate) fn security_origin(host: &str, port: u16, dns: Option<&str>) -> Option<String> {
@@ -514,6 +516,7 @@ mod tests {
         Audience {
             role,
             host: "localhost:5123".into(),
+            peer: Some("127.0.0.1".parse().unwrap()),
         }
     }
     fn sign_in(auth: &Auth, role: Role) -> String {
@@ -539,7 +542,7 @@ mod tests {
         let local = audience(Role::Local);
         let peer = "127.0.0.1".parse().unwrap();
         let mut request =
-            Request::read(&b"POST /fixture HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"[..])
+            Request::read(&b"POST /api/token HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"[..])
                 .unwrap()
                 .unwrap();
         let issue = |request: &Request| {
@@ -593,6 +596,11 @@ mod tests {
         let id = sign_in(&auth, Role::Lan);
         let lan = audience(Role::Lan);
         assert!(auth.context(&id, &lan).unwrap().1);
+        let mut moved = lan.clone();
+        moved.peer = Some("192.0.2.2".parse().unwrap());
+        assert!(!auth.context(&id, &moved).unwrap().1);
+        moved.peer = None;
+        assert!(!auth.context(&id, &moved).unwrap().1);
         assert!(!auth.context(&id, &audience(Role::Internet)).unwrap().1);
         assert!(!auth.context(&id, &audience(Role::Local)).unwrap().1);
         let minted = auth

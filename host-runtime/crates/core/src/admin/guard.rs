@@ -23,6 +23,14 @@ impl Grant {
         Self(action)
     }
 }
+fn actor(peer: std::net::IpAddr, session: &str, token: Option<&str>) -> String {
+    match token {
+        Some(raw) if !raw.is_empty() => format!("token/{raw}"),
+        _ if !session.is_empty() => format!("session/{session}"),
+        _ => format!("peer/{peer}"),
+    }
+}
+
 fn preference(key: &str) -> bool {
     matches!(
         key,
@@ -212,7 +220,8 @@ impl Console {
             self.auth.success(peer);
         }
         if result.is_none() {
-            self.auth.audit(role, action, "approved", id)?;
+            self.auth
+                .audit(role, action, "approved", &actor(peer, id, None))?;
         }
         Ok(match result {
             Some(r) => Gate::Challenge(r),
@@ -238,6 +247,7 @@ impl Console {
         let audience = Audience {
             role,
             host: req.header("host").to_owned(),
+            peer: Some(peer),
         };
         let _write = if req.method != "GET" {
             Some(self.operation.lock().map_err(|_| Fault::Unavailable)?)
@@ -252,7 +262,11 @@ impl Console {
                 Err(Fault::RateLimited) => "throttled",
                 Err(_) => "denied",
             };
-            let actor = cookie_id(req.header("cookie"));
+            let principal = actor(
+                peer,
+                cookie_id(req.header("cookie")),
+                req.header("authorization").strip_prefix("Bearer "),
+            );
             let action = self.action(req, true).unwrap_or(Action::System);
             if outcome == "throttled"
                 || (outcome == "completed"
@@ -263,7 +277,7 @@ impl Console {
                     .security_notice
                     .store(true, std::sync::atomic::Ordering::Release);
             }
-            if let Err(e) = self.auth.audit(role, action, outcome, actor) {
+            if let Err(e) = self.auth.audit(role, action, outcome, &principal) {
                 eprintln!("Management audit unavailable ({e})");
             }
         }

@@ -4,7 +4,7 @@ use crate::{
     web::complete_connection,
 };
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     net::Ipv4Addr,
     num::NonZeroUsize,
     sync::mpsc,
@@ -104,6 +104,7 @@ fn admitted_lan_browser_is_limited_and_does_not_inherit_owner_authority() {
     let peer = "192.0.2.4".parse().unwrap();
     let audience = Audience {
         role: Role::Lan,
+        peer: Some(peer),
         host: format!("192.0.2.3:{}", service.addr.port()),
     };
     let password = "dedicated laboratory credential";
@@ -189,6 +190,68 @@ fn admitted_lan_browser_is_limited_and_does_not_inherit_owner_authority() {
             Err(Fault::OwnerRequired)
         ))
     }
+    // Give a transport the *entire* legitimate local browser session.
+    // The broker must still require independent proof for a sensitive write.
+    use transport::protocol::{Call, Operation};
+    let local = Audience {
+        role: Role::Local,
+        peer: Some(bind.ip()),
+        host: service.addr.to_string(),
+    };
+    let cookie = console
+        .auth
+        .login(
+            "operator",
+            password,
+            "",
+            "fixture",
+            SessionPolicy {
+                audience: local.clone(),
+                remember: false,
+                ttl: 3600,
+                pairing_only: false,
+            },
+        )
+        .unwrap();
+    let id = cookie_id(&cookie);
+    let (_, valid, csrf) = console.auth.context(id, &local).unwrap();
+    assert!(valid);
+    let mut moved = local.clone();
+    moved.peer = Some("127.0.0.2".parse().unwrap());
+    assert!(!console.auth.context(id, &moved).unwrap().1);
+    let invoke = |operation, value: Value| {
+        let body = serde_json::to_vec(&value).unwrap();
+        let call = Call {
+            operation,
+            length: body.len(),
+            query: String::new(),
+            headers: [
+                ("host".into(), local.host.clone()),
+                ("cookie".into(), cookie.clone()),
+                ("content-type".into(), "application/json".into()),
+                ("x-csrf-token".into(), csrf.clone()),
+            ]
+            .into(),
+        };
+        let ipc = serde_json::to_vec(&call).unwrap();
+        let req = transport::validated(serde_json::from_slice(&ipc).unwrap(), body).unwrap();
+        console.management(&req, None, bind.ip())
+    };
+    assert!(
+        invoke(Operation::PatchConfig, json!({"locale":"es"}))
+            .unwrap()
+            .status
+            .starts_with("200")
+    );
+    for (operation, data) in [
+        (Operation::PostAppsLaunch, json!({})),
+        (Operation::PatchConfig, json!({"upnp":true})),
+        (Operation::PostPin, json!({})),
+    ] {
+        assert!(invoke(operation, data).unwrap().status.starts_with("428"));
+    }
+    console.auth.logout(id).unwrap();
+    assert!(invoke(Operation::PatchConfig, json!({"locale":"fr"})).is_err());
     drop(service);
     fs::remove_dir_all(assets).unwrap();
 }

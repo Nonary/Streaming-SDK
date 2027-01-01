@@ -202,6 +202,11 @@ impl Process {
                 OwnedHandle::from_raw_handle(process.hThread),
             )
         };
+        if let Err(error) = profile::verify_created(root.as_raw_handle(), profile) {
+            // SAFETY: the child is still suspended and we own its process handle.
+            unsafe { TerminateProcess(root.as_raw_handle(), 1) };
+            return Err(error);
+        }
         // The shell cannot run or spawn descendants until assigned to our job.
         // On failure terminate only the child whose process handle we just acquired.
         if let Some(job) = job

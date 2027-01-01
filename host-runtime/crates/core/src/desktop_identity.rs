@@ -78,7 +78,12 @@ fn interactive(uid: u32, session: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn ids() -> io::Result<u32> {
+    // SAFETY: Darwin reports prior set-id transitions even after a drop.
+    if unsafe { libc::issetugid() } != 0 {
+        return Err(denied());
+    }
     use rustix::process::{getegid, geteuid, getgid, getuid};
     let u = getuid().as_raw();
     let g = getgid().as_raw();

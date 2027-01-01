@@ -6,6 +6,73 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(moonlight_host)");
     let os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo target OS");
     let arch = env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo target architecture");
+    if env::var("CARGO_PKG_NAME").unwrap() == "streaming-host-core"
+        && matches!(os.as_str(), "linux" | "macos" | "windows")
+    {
+        for path in [
+            "console-transport/Cargo.toml",
+            "console-transport/Cargo.lock",
+            "console-transport/src",
+        ] {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        let target = env::var("TARGET").unwrap();
+        let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        let dir = out.join("transport");
+        // A separate dependency graph keeps host code and plugins out of
+        // the worker. Its exact bytes are covered by the host signature.
+        let status = std::process::Command::new(env::var_os("CARGO").unwrap())
+            .args([
+                "build",
+                "--manifest-path",
+                "console-transport/Cargo.toml",
+                "--release",
+                "--locked",
+                "--target",
+                &target,
+                "--target-dir",
+            ])
+            .arg(&dir)
+            .status()
+            .expect("build console transport");
+        assert!(status.success(), "could not build console transport");
+        let name = if os == "windows" {
+            "console-transport.exe"
+        } else {
+            "console-transport"
+        };
+        std::fs::copy(
+            dir.join(target).join("release").join(name),
+            out.join("console-transport"),
+        )
+        .unwrap();
+        if os == "macos" {
+            println!("cargo:rerun-if-env-changed=SIGN_IDENTITY");
+            // Sign before embedding, so the bundle can copy the identical
+            // image from the build output without signing it a second time.
+            if env::var("HOST").unwrap().ends_with("-apple-darwin") {
+                let signer = env::var("SIGN_IDENTITY")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "-".into());
+                let status = std::process::Command::new("/usr/bin/codesign")
+                    .args([
+                        "--force",
+                        "--sign",
+                        &signer,
+                        if signer == "-" {
+                            "--timestamp=none"
+                        } else {
+                            "--timestamp"
+                        },
+                    ])
+                    .arg(out.join("console-transport"))
+                    .status()
+                    .expect("sign console transport");
+                assert!(status.success(), "could not sign console transport");
+            }
+        }
+    }
     if os == "linux" && env::var("CARGO_PKG_NAME").unwrap() == "streaming-host-core" {
         let source = "src/admin/console_worker.c";
         println!("cargo:rerun-if-changed={source}");

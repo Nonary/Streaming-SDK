@@ -2,7 +2,7 @@ mod security;
 use super::wire::Fault;
 use aws_lc_rs::{digest, pbkdf2, rand};
 use data_encoding::HEXLOWER;
-pub(super) use security::{Action, Audience, Role, management_tls, security_origin};
+pub(super) use security::{Action, Audience, Certificates, Role, management_tls, security_origin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
