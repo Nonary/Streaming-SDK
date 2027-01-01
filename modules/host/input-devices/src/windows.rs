@@ -10,7 +10,7 @@ use streaming_host_sdk::outcome::Decision;
 use streaming_host_sdk::stream::{InputEvent, InputProvider, ProviderResult};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use super::KEYS;
+use super::keys;
 use streaming_host_device_output::desktop::{Desktop, Event};
 
 // SendInput targets one desktop. The host owns its single SDK claim.
@@ -275,7 +275,7 @@ fn virtual_key(usage: u16) -> Option<u16> {
         224 => VK_LCONTROL.0,
         225 => VK_LSHIFT.0,
         226 => VK_LMENU.0,
-        _ => u16::from(KEYS.iter().find(|&&(_, hid, _)| hid == usage)?.0),
+        _ => u16::from(keys().iter().find(|&&(_, hid, _)| hid == usage)?.0),
     })
 }
 

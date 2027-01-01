@@ -8,10 +8,7 @@ struct Image {
     _library: Library,
 }
 
-fn load() -> streaming_updates::Result<Option<Image>> {
-    let Some(selected) = streaming_updates::selected(&MODULE)? else {
-        return Ok(None);
-    };
+fn load(selected: streaming_updates::Installed) -> streaming_updates::Result<Image> {
     if !selected.path.is_absolute() {
         return Err("A capture DLL requires an absolute path".into());
     }
@@ -23,22 +20,32 @@ fn load() -> streaming_updates::Result<Option<Image>> {
     // header. Validate the header before reading any function pointers.
     let entry = unsafe { library.get::<Entry>(b"amaterasu_windows_capture_v1\0") }?;
     let api = unsafe { Api::read(entry()) }.ok_or("Incompatible Windows capture ABI")?;
-    Ok(Some(Image {
+    Ok(Image {
         api,
         _library: library,
-    }))
+    })
 }
 
 fn selected() -> streaming_updates::Result<Option<&'static Api>> {
     // WinRT may still own a Closed handler and an encoder may still own a
     // frame after close. Never unload a selected DLL underneath either.
-    static IMAGE: OnceLock<Result<Option<Image>, String>> = OnceLock::new();
-    match IMAGE.get_or_init(|| {
-        load().map_err(|_| "The signed Windows capture selection could not be loaded".into())
-    }) {
-        Ok(value) => Ok(value.as_ref().map(|image| &image.api)),
-        Err(reason) => Err(reason.clone().into()),
-    }
+    // Cache by the verified content path. A new capture can use a new
+    // image while callbacks and frames continue using their original table.
+    use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+    static IMAGES: OnceLock<Mutex<BTreeMap<PathBuf, &'static Image>>> = OnceLock::new();
+    streaming_updates::open_recovering(&MODULE, |selected| {
+        let mut images = IMAGES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let key = selected.path.clone();
+        if let Some(&image) = images.get(&key) {
+            return Ok(&image.api);
+        }
+        let image: &'static Image = Box::leak(Box::new(load(selected)?));
+        images.insert(key, image);
+        Ok(&image.api)
+    })
 }
 
 unsafe extern "C" fn diagnostic(context: usize, data: *const u8, len: usize) {

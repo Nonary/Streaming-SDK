@@ -111,7 +111,7 @@ struct Manifest {
     sha256: String,
     size: usize,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Signed {
     manifest: String,
     signature: String,
@@ -413,6 +413,15 @@ impl<'a> Store<'a> {
         self.reviewed_action(m, action, None)
     }
     fn reviewed_action(&self, m: &Module, action: &str, approval: Option<&str>) -> Result<Outcome> {
+        self.commit(m, action, approval, None)
+    }
+    fn commit(
+        &self,
+        m: &Module,
+        action: &str,
+        approval: Option<&str>,
+        failed: Option<&Signed>,
+    ) -> Result<Outcome> {
         let outcome = |version, status| {
             Ok(Outcome {
                 id: m.id.into(),
@@ -440,6 +449,10 @@ impl<'a> Store<'a> {
                 );
             }
             "rollback" => {
+                // A late loader failure must not roll back a newer selection.
+                if failed.is_some() && state.current.as_ref() != failed {
+                    return Err("selection changed during recovery".into());
+                }
                 if state.current.is_none() {
                     return Err("already using bundled module".into());
                 }
@@ -530,6 +543,35 @@ pub fn selected_with(m: &Module, validation: Validation<'_>) -> Result<Option<In
         .map(|s| store.load(m, &s, false))
         .transpose()
 }
+/// Resolve a signed host module and its required ABI before creating any
+/// resources. Only permanent image/contract failures belong in `open`. A busy
+/// device, unsupported stream or failed session is never grounds for rollback.
+pub fn open_recovering<T>(m: &Module, open: impl Fn(Installed) -> Result<T>) -> Result<Option<T>> {
+    let Some(store) = Store::open(m)? else {
+        return Ok(None);
+    };
+    let state = store.state()?;
+    let Some(current) = state.current.as_ref() else {
+        return Ok(None);
+    };
+    let load = |s| store.load(m, s, false).and_then(&open);
+    match load(current) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            let outcome = store.commit(m, "rollback", None, Some(current))?;
+            eprintln!(
+                "{} failed verification or initialization. Restored {}.",
+                m.id, outcome.version
+            );
+            if outcome.version == m.bundled {
+                return Err(error);
+            }
+            let previous = state.previous.as_ref().ok_or("missing previous release")?;
+            load(previous).map(Some)
+        }
+    }
+}
+
 /// Tab-separated release coordinates for distributors and CLI users.
 pub fn describe(m: &Module) {
     println!("{}\t{}\t{}\t{}", m.id, m.contract, m.target, m.bundled);

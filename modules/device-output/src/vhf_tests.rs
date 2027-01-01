@@ -21,6 +21,35 @@ fn check() {
     first.exchange(0x803, &request, &mut []).unwrap();
     assert_eq!(second.exchange(0x804, &request, &mut reply), Err(259));
     second.exchange(0x803, &[2; 12], &mut []).unwrap();
+    // A signed shared object with missing exports passes header validation.
+    // Loading it must restore the prior provider without closing either device.
+    assert!(
+        Command::new("cc")
+            .args(["-shared", "-fPIC", "broken.c", "-o", "broken.so"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("python3")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../publish.py"))
+            .args([
+                "feed",
+                "key",
+                "broken.so",
+                VHF.id,
+                VHF.contract,
+                VHF.target,
+                "1.2.4"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(execute(&VHF, "update").unwrap().version, "1.2.4");
+    assert!(Provider::selected().unwrap().is_updated());
+    assert_eq!(execute(&VHF, "status").unwrap().version, "1.2.3");
+    assert!(execute(&VHF, "update").is_err());
     execute(&VHF, "rollback").unwrap();
     assert!(Provider::selected().is_err());
     assert_eq!(first.exchange(0x804, &request, &mut reply), Ok(1));
@@ -84,6 +113,7 @@ void streaming_vhf_close_v1(uintptr_t handle) {
 "#,
     )
     .unwrap();
+    fs::write(temp.join("broken.c"), "int unrelated(void) { return 0; }").unwrap();
     run("cc", &["-shared", "-fPIC", "driver.c", "-o", "driver.so"]);
     run(
         "openssl",

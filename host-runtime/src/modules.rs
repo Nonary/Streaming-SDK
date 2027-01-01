@@ -235,3 +235,54 @@ pub(super) fn command(args: &[String], provider: Option<super::DistributionUpdat
         _ => Err("usage: modules list | modules status|check|update|rollback ID | modules updater status|check|update|rollback|policy|tick [ID_OR_MODE] | modules updater channel stable|pre-release".into()),
     }
 }
+
+/// Prepared off the listener thread. A key release must use the same mapping
+/// as its press. The native encoder has process-global cached C entry points.
+#[derive(Default)]
+pub(super) struct Activation {
+    keys: Option<streaming_host_input::Mapping>,
+    #[cfg(all(windows, feature = "multiuser"))]
+    seats: Option<Option<streaming_host_seat_helpers::Selection>>,
+    pub(super) restart: bool,
+}
+
+impl Activation {
+    pub(super) fn prepare(&mut self, report: &mut Value) {
+        for row in report["modules"].as_array_mut().into_iter().flatten() {
+            if row["changed"] != true || !row["error"].is_null() {
+                continue;
+            }
+            match row["id"].as_str() {
+                Some(id) if id == streaming_host_input::HOST.id => {
+                    self.keys = streaming_host_input::Mapping::selected().ok();
+                    if self.keys.is_none() {
+                        row["error"] =
+                            json!("Keyboard mapping unavailable. Keeping the current mapping.");
+                    }
+                }
+                #[cfg(all(windows, feature = "multiuser"))]
+                Some(id) if id == streaming_host_seat_helpers::MODULE.id => {
+                    self.seats = streaming_host_seat_helpers::selected().ok();
+                    if self.seats.is_none() {
+                        row["error"] =
+                            json!("Seat helpers unavailable. Keeping the current helpers.");
+                    }
+                }
+                Some(id) if streaming_host_core::encoder_module().is_some_and(|m| m.id == id) => {
+                    self.restart = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn publish(&mut self) {
+        if let Some(keys) = self.keys.take() {
+            keys.activate();
+        }
+        #[cfg(all(windows, feature = "multiuser"))]
+        if let Some(seats) = self.seats.take() {
+            streaming_host_multiuser::activate_seat_release(seats);
+        }
+    }
+}

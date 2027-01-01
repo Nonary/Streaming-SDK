@@ -89,19 +89,19 @@ pub struct Desktop(Option<Loaded>);
 
 impl Desktop {
     pub fn selected() -> streaming_updates::Result<Self> {
-        let Some(image) = streaming_updates::selected(&DESKTOP)? else {
-            return Ok(Self::default());
-        };
-        // SAFETY: Only a signed image matching the pinned native publisher,
-        // OS, architecture and ABI is eligible. Keep it loaded through release.
-        unsafe {
-            let lib = libloading::Library::new(image.path)?;
-            let submit = *lib.get::<Submit>(b"streaming_desktop_input_v1")?;
-            Ok(Self(Some(Loaded {
-                submit,
-                _library: lib,
-            })))
-        }
+        let provider = streaming_updates::open_recovering(&DESKTOP, |image| {
+            // SAFETY: Only a signed image matching the pinned native publisher,
+            // OS, architecture and ABI is eligible. Keep it loaded through release.
+            unsafe {
+                let lib = libloading::Library::new(image.path)?;
+                let submit = *lib.get::<Submit>(b"streaming_desktop_input_v1")?;
+                Ok(Self(Some(Loaded {
+                    submit,
+                    _library: lib,
+                })))
+            }
+        })?;
+        Ok(provider.unwrap_or_default())
     }
 
     pub fn send(&self, event: Event) -> io::Result<()> {

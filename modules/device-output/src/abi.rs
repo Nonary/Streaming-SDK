@@ -122,19 +122,19 @@ pub struct Pointer(Option<Loaded>);
 impl Pointer {
     /// Capture one signed implementation for the pointer helper's lifetime.
     pub fn selected() -> streaming_updates::Result<Self> {
-        let Some(image) = streaming_updates::selected(&POINTER)? else {
-            return Ok(Self::default());
-        };
-        // SAFETY: Only explicit native publisher pins authorize this target
-        // and contract. Hold the library through the last synchronous call.
-        unsafe {
-            let lib = libloading::Library::new(image.path)?;
-            let convert = *lib.get::<Convert>(b"streaming_pointer_output_v1")?;
-            Ok(Self(Some(Loaded {
-                convert,
-                _library: lib,
-            })))
-        }
+        let provider = streaming_updates::open_recovering(&POINTER, |image| {
+            // SAFETY: Only explicit native publisher pins authorize this target
+            // and contract. Hold the library through the last synchronous call.
+            unsafe {
+                let lib = libloading::Library::new(image.path)?;
+                let convert = *lib.get::<Convert>(b"streaming_pointer_output_v1")?;
+                Ok(Self(Some(Loaded {
+                    convert,
+                    _library: lib,
+                })))
+            }
+        })?;
+        Ok(provider.unwrap_or_default())
     }
     pub fn is_updated(&self) -> bool {
         self.0.is_some()

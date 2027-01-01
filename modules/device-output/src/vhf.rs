@@ -94,23 +94,26 @@ impl Default for Provider {
 }
 impl Provider {
     pub fn selected() -> streaming_updates::Result<Self> {
-        let Some(image) = streaming_updates::selected(&super::VHF)? else {
-            #[cfg(windows)]
-            return Ok(Self::default());
-            #[cfg(not(windows))]
-            return Err("no test port selected".into());
-        };
-        // SAFETY: A pinned native publisher signs this exact target and ABI.
-        // Resolve every symbol before opening a device. Pin code per handle.
-        unsafe {
-            let lib = libloading::Library::new(image.path)?;
-            Ok(Self(Arc::new(Api {
-                open: *lib.get(b"streaming_vhf_open_v1")?,
-                close: *lib.get(b"streaming_vhf_close_v1")?,
-                exchange: *lib.get(b"streaming_vhf_exchange_v1")?,
-                _library: Some(lib),
-            })))
+        let provider = streaming_updates::open_recovering(&super::VHF, |image| {
+            // SAFETY: A pinned native publisher signs this exact target and ABI.
+            // Resolve every symbol before opening a device. Pin code per handle.
+            unsafe {
+                let lib = libloading::Library::new(image.path)?;
+                Ok(Self(Arc::new(Api {
+                    open: *lib.get(b"streaming_vhf_open_v1")?,
+                    close: *lib.get(b"streaming_vhf_close_v1")?,
+                    exchange: *lib.get(b"streaming_vhf_exchange_v1")?,
+                    _library: Some(lib),
+                })))
+            }
+        })?;
+        if let Some(provider) = provider {
+            return Ok(provider);
         }
+        #[cfg(windows)]
+        return Ok(Self::default());
+        #[cfg(not(windows))]
+        Err("no test port selected".into())
     }
 
     pub fn is_updated(&self) -> bool {

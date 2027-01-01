@@ -115,7 +115,7 @@ impl Endpoint for Keymap {
             #[cfg(feature = "host-protocol-values")]
             "keys" => {
                 empty(input)?;
-                json(&*host_input::KEYS)
+                json(&*host_input::keys())
             }
             "sdl.model" => {
                 let Identity {

@@ -16,13 +16,41 @@ impl Default for Activity {
 }
 
 impl Activity {
+    pub(crate) fn begin_trial(&self) -> bool {
+        self.retire_if_idle()
+    }
+
+    pub(crate) fn end_trial(&self) {
+        let mut gate = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *gate = Some(Lease::default());
+    }
+
     pub(crate) fn enter(&self) -> Option<Lease> {
         self.0.lock().ok()?.clone()
     }
 
+    pub(crate) fn publish_if_idle(&self, publish: impl FnOnce()) -> bool {
+        let Ok(gate) = self.0.try_lock() else {
+            return false;
+        };
+        if !gate
+            .as_ref()
+            .is_some_and(|owner| Arc::strong_count(&owner.0) == 1)
+        {
+            return false;
+        }
+        publish();
+        true
+    }
+
     pub(crate) fn retire_if_idle(&self) -> bool {
-        let Ok(mut gate) = self.0.try_lock() else { return false };
-        if gate.as_ref().is_some_and(|owner| Arc::strong_count(&owner.0) == 1) {
+        let Ok(mut gate) = self.0.try_lock() else {
+            return false;
+        };
+        if gate
+            .as_ref()
+            .is_some_and(|owner| Arc::strong_count(&owner.0) == 1)
+        {
             *gate = None;
             return true;
         }

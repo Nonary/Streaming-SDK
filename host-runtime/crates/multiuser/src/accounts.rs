@@ -10,22 +10,34 @@ pub mod hosted;
 pub(crate) mod native;
 
 #[cfg(windows)]
-pub(crate) fn seat_release() -> Option<&'static streaming_host_seat_helpers::Selection> {
-    use std::sync::LazyLock;
-    // Hold one complete release through process exit, including across
-    // simultaneous controller starts. Never mix files from two selections.
-    static RELEASE: LazyLock<Option<streaming_host_seat_helpers::Selection>> =
-        LazyLock::new(|| {
-            streaming_host_seat_helpers::selected().unwrap_or_else(|_| {
+type Helpers = Option<std::sync::Arc<streaming_host_seat_helpers::Selection>>;
+#[cfg(windows)]
+static RELEASE: std::sync::OnceLock<std::sync::RwLock<Helpers>> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+pub fn activate_seat_release(new: Option<streaming_host_seat_helpers::Selection>) {
+    let next = new.map(std::sync::Arc::new);
+    let current = RELEASE.get_or_init(|| std::sync::RwLock::new(next.clone()));
+    *current.write().unwrap_or_else(|e| e.into_inner()) = next;
+}
+
+#[cfg(windows)]
+pub(crate) fn seat_release() -> Helpers {
+    RELEASE
+        .get_or_init(|| {
+            let selection = streaming_host_seat_helpers::selected().unwrap_or_else(|_| {
                 let _ = streaming_host_sdk::logging::Logger::stderr(crate::MODULE_ID).log_warning(
                     "Managed seat update unavailable",
                     "The pinned helper package or its installation could not be verified",
                     "All managed sessions keep the bundled helpers until the next host start",
                 );
                 None
-            })
-        });
-    RELEASE.as_ref()
+            });
+            std::sync::RwLock::new(selection.map(std::sync::Arc::new))
+        })
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 #[cfg(windows)]

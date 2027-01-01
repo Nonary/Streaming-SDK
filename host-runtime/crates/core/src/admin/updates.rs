@@ -48,6 +48,20 @@ impl PackageUpdates {
             .unwrap_or_default()
     }
 
+    /// An active package writer must finish before a process handoff.
+    pub fn restart_pending(&self) -> Option<bool> {
+        let state = self.status().ok()?;
+        if !state.get("busy")?.is_null() {
+            return None;
+        }
+        Some(
+            state["packages"]
+                .as_array()?
+                .iter()
+                .any(|p| p["restartRequired"] == true),
+        )
+    }
+
     pub(super) fn status(&self) -> Result<Value, Fault> {
         self.endpoint()?
             .call_json_empty(api::METHOD_MANAGERS_UPDATES_STATUS)

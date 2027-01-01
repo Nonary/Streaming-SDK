@@ -43,7 +43,7 @@ use streaming_host_sdk::stream::{GamepadEffect, GamepadFeedback, InputProvider, 
 
 #[cfg(target_os = "linux")]
 use gamepad::Gamepad;
-use streaming_host_input::KEYS;
+use streaming_host_input::keys;
 #[cfg(target_os = "linux")]
 use uinput::Device;
 
@@ -72,11 +72,11 @@ pub fn decode(kind: u32, data: &[u8]) -> Packet {
         (3 | 4, [flags, key, prefix, modifiers, 0, 0])
             if *flags <= 1 && *modifiers <= 15 && *prefix == 0x80 =>
         {
-            let Some((_, usage, _)) = KEYS.iter().find(|(vk, _, _)| vk == key) else {
+            let Some(&(_, usage, _)) = keys().iter().find(|(vk, _, _)| vk == key) else {
                 return Packet::Unsupported;
             };
             Key {
-                usage: *usage,
+                usage,
                 pressed: kind == 3,
             }
         }
@@ -240,7 +240,7 @@ impl LinuxInput {
         Ok(Self {
             keyboard: Device::open(
                 "Streaming Keyboard",
-                KEYS.iter().map(|&(_, _, code)| code),
+                keys().iter().map(|&(_, _, code)| code),
                 &[],
             )?,
             pointer: Device::open("Streaming Mouse", BUTTONS, &REL_AXES)?,
@@ -288,11 +288,11 @@ impl LinuxInput {
         }
         let delivered = match event {
             InputEvent::Key { usage, pressed } => {
-                let (_, _, code) = KEYS
+                let &(_, _, code) = keys()
                     .iter()
                     .find(|&&(_, hid, _)| hid == usage)
                     .ok_or(io::ErrorKind::InvalidInput)?;
-                key(&mut self.keyboard, &mut self.keys, *code, pressed)
+                key(&mut self.keyboard, &mut self.keys, code, pressed)
             }
             InputEvent::PointerButton { usage, pressed } => {
                 let code = BUTTONS
@@ -1137,7 +1137,8 @@ mod tests {
 }
 #[cfg(target_os = "linux")]
 pub fn evdev(usage: u16) -> Option<u16> {
-    KEYS.iter()
+    keys()
+        .iter()
         .find(|(_, hid, _)| *hid == usage)
         .map(|key| key.2)
 }

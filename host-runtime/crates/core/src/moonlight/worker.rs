@@ -339,7 +339,10 @@ impl Broker {
         fields: &compatibility::Fields<'_>,
         resume: bool,
     ) -> Result<LaunchReply, Failure> {
-        let activity = pairing.activity.enter().ok_or(Failure::StreamCapacity(BUSY))?;
+        let activity = pairing
+            .activity
+            .enter()
+            .ok_or(Failure::StreamCapacity(BUSY))?;
         let client = pairing.request_client(
             Some(cert),
             if resume { "/resume" } else { "/launch" },

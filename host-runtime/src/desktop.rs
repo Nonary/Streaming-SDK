@@ -285,6 +285,7 @@ impl Host<'_> {
         &self,
         wait: &mut mpsc::Receiver<()>,
         maintain: &mut (impl FnMut() + Send),
+        activate: &(impl Fn() -> bool + Sync),
     ) -> bool {
         let Some(provider) = *PROVIDER.get_or_init(|| Some(bundled)) else {
             return false;
@@ -333,6 +334,9 @@ impl Host<'_> {
                         if observed.elapsed() >= Duration::from_secs(1)
                             || current.muted != controls.muted
                         {
+                            if activate() {
+                                return true;
+                            }
                             let next = self.snapshot(controls.muted);
                             if current != next {
                                 view = provider(&next, Some(&current));

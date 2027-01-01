@@ -1,12 +1,12 @@
-//! Host virtual-key to HID and evdev mappings. Each process uses one snapshot
+//! Host virtual-key to HID and evdev mappings. The host swaps snapshots only at idle
 //! so releases always match the corresponding key presses.
 mod host;
 pub use host::KEYS as BUNDLED_KEYS;
-pub use managed::{HOST, KEYS};
+pub use managed::{HOST, KEYS, Mapping, keys};
 
 mod managed {
     use super::*;
-    use std::sync::LazyLock;
+    use std::sync::{Arc, LazyLock, OnceLock, RwLock};
     use streaming_updates::{Module, Result, selected};
 
     type Host = Vec<(u8, u16, u16)>;
@@ -48,6 +48,32 @@ mod managed {
             })
             .unwrap_or_else(|| BUNDLED_KEYS.to_vec())
     });
+
+    static LIVE: OnceLock<RwLock<Arc<Host>>> = OnceLock::new();
+
+    pub struct Mapping(Arc<Host>);
+    impl Mapping {
+        pub fn selected() -> Result<Self> {
+            let rows = selected(&HOST)?
+                .map(|file| host_map(&file.bytes))
+                .transpose()?;
+            Ok(Self(Arc::new(
+                rows.unwrap_or_else(|| BUNDLED_KEYS.to_vec()),
+            )))
+        }
+
+        pub fn activate(self) {
+            let live = LIVE.get_or_init(|| RwLock::new(self.0.clone()));
+            *live.write().unwrap_or_else(|e| e.into_inner()) = self.0;
+        }
+    }
+
+    pub fn keys() -> Arc<Host> {
+        LIVE.get_or_init(|| RwLock::new(Arc::new(KEYS.clone())))
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 
     #[test]
     fn defaults_round_trip() {

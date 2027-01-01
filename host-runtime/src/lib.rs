@@ -5,8 +5,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-pub use streaming_host_core::{Error, HostData};
 use streaming_host_core::{AdminRuntime, AdminService, Pairing, PairingService, Product};
+pub use streaming_host_core::{Error, HostData};
 use streaming_host_module_state::logging::owner as log_owner;
 use streaming_host_sdk::{
     logging::{FailureAction, Logger, Warning},
@@ -268,7 +268,44 @@ impl Application {
         updates: Option<DistributionUpdates>,
     ) -> Result<(), Error> {
         streaming_host_core::install_host_data(policy, console)?;
-        self.run_inner(args, Some(Verified { ready, updates }))
+        self.run_inner(
+            args,
+            Some(Verified {
+                ready,
+                updates,
+                trial: false,
+                restart: None,
+            }),
+        )
+    }
+
+    /// Opt into idle activation. True means all listeners have been retired
+    /// for a process-bound change and the distribution should relaunch.
+    /// The decision callback must only inspect the latest completed report.
+    pub fn run_managed(
+        self,
+        args: impl IntoIterator<Item = String>,
+        policy: &[u8],
+        console: Vec<u8>,
+        ready: fn(SocketAddr) -> Result<(), Error>,
+        updates: DistributionUpdates,
+        restart: fn(&serde_json::Value) -> bool,
+        trial: bool,
+    ) -> Result<bool, Error> {
+        streaming_host_core::install_host_data(policy, console)?;
+        let result = self.run_inner(
+            args,
+            Some(Verified {
+                ready,
+                updates: Some(updates),
+                trial,
+                restart: Some(restart),
+            }),
+        );
+        match result {
+            Err(e) if e.is::<IdleRestart>() => Ok(true),
+            other => other.map(|()| false),
+        }
     }
 
     fn run_inner(
@@ -340,10 +377,21 @@ pub type ModuleUpdates = fn(&str, Option<&str>) -> Result<serde_json::Value, Err
 pub type DistributionUpdates =
     fn(ModuleUpdates, &str, Option<&str>) -> Result<serde_json::Value, Error>;
 
+#[derive(Debug)]
+struct IdleRestart;
+impl std::fmt::Display for IdleRestart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("idle host ready for replacement")
+    }
+}
+impl std::error::Error for IdleRestart {}
+
 #[derive(Clone, Copy)]
 struct Verified {
     ready: fn(SocketAddr) -> Result<(), Error>,
     updates: Option<DistributionUpdates>,
+    restart: Option<fn(&serde_json::Value) -> bool>,
+    trial: bool,
 }
 
 fn dispatch(
@@ -963,6 +1011,10 @@ fn serve_with_operator(
     } else {
         pairing
     });
+    let mut trial = verified.is_some_and(|v| v.trial);
+    if trial {
+        pairing.start_trial()?;
+    }
     pairing.apply_log_settings(&logs)?;
     let mut sessions = Vec::new();
     if let Some(path) = std::env::var_os("VIBESHINE_SESSION_HOOKS") {
@@ -992,8 +1044,15 @@ fn serve_with_operator(
         pairing.initialize_port(port)?;
     }
     let provider = verified.and_then(|v| v.updates);
+    let activation = Arc::new(std::sync::Mutex::new(modules::Activation::default()));
+    let staged = activation.clone();
     let core_updates = streaming_host_core::CoreUpdates::new(move |action, argument| {
-        modules::run_updates(provider, action, argument)
+        let mut report = modules::run_updates(provider, action, argument)?;
+        staged
+            .lock()
+            .map_err(|_| "activation unavailable")?
+            .prepare(&mut report);
+        Ok(report)
     });
     let port_logger = streaming_host_module_state::diagnostic_logger(crate::log_owner::core());
     #[cfg(moonlight_host)]
@@ -1032,6 +1091,7 @@ fn serve_with_operator(
                 monitor_supervisor(io::stdin().lock(), &stopping, &wake)
             })?;
     }
+    let replacing = AtomicBool::new(false);
     let mut previous_console: Option<std::sync::mpsc::SyncSender<u16>> = None;
     while !stopping.load(Ordering::Acquire) {
         let (bound, next) = std::sync::mpsc::sync_channel(1);
@@ -1196,8 +1256,15 @@ fn serve_with_operator(
                 let media = cfg!(moonlight_host) && streaming && stream_error.is_none();
                 Ok(((moonlight, Some(console), media), stream_error))
             })?;
+        if trial && !background && cfg!(moonlight_host) && !media {
+            return Err("candidate could not start streaming listeners".into());
+        }
         let moonlight = moonlight.start()?;
         ready(&pairing, moonlight.http_addr())?;
+        if trial {
+            pairing.confirm_trial();
+            trial = false;
+        }
         if let Some(admin) = &console
             && let Some(previous) = previous_console.replace(bound)
         {
@@ -1254,6 +1321,30 @@ fn serve_with_operator(
             }
         };
         maintain();
+        let managed_console = console.is_some();
+        let activate = || {
+            if stopping.load(Ordering::Acquire) || !managed_console {
+                return false;
+            }
+            let policy = verified.and_then(|v| v.restart);
+            let Some(packages) = updates.restart_pending() else {
+                return false;
+            };
+            let Ok(mut pending) = activation.try_lock() else {
+                return false;
+            };
+            let native = pending.restart;
+            let retire = core_updates.activate(
+                &pairing,
+                |report| policy.is_some_and(|ask| native || packages || ask(report)),
+                || pending.publish(),
+            );
+            if retire {
+                replacing.store(true, Ordering::Release);
+                stopping.store(true, Ordering::Release);
+            }
+            retire
+        };
         #[cfg(all(feature = "desktop-shell", moonlight_host))]
         if let Some(console) = &console {
             let desktop = desktop::Host {
@@ -1264,19 +1355,31 @@ fn serve_with_operator(
                 stopping: &stopping,
                 supervised: supervised || session_providers::supervised(),
             };
-            if desktop.run(&mut wait, &mut maintain) {
+            if desktop.run(&mut wait, &mut maintain, &activate) {
                 continue;
             }
         }
+        let mut tick = std::time::Instant::now();
         while !stopping.load(Ordering::Acquire) {
-            match wait.recv_timeout(std::time::Duration::from_secs(60)) {
+            match wait.recv_timeout(std::time::Duration::from_secs(2)) {
                 Ok(()) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => maintain(),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if activate() {
+                        break;
+                    }
+                    if tick.elapsed() >= std::time::Duration::from_secs(60) {
+                        maintain();
+                        tick = std::time::Instant::now();
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
         }
     }
     let _ = logs.flush();
+    if replacing.load(Ordering::Acquire) {
+        return Err(IdleRestart.into());
+    }
     Ok(())
 }
 

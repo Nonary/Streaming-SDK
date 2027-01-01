@@ -503,7 +503,10 @@ impl Sessions {
         }
         self.calibration_cancelled.store(false, Ordering::Release);
         drop(slot);
-        Some(CalibrationPermit { sessions: self, _activity: activity })
+        Some(CalibrationPermit {
+            sessions: self,
+            _activity: activity,
+        })
     }
 
     pub(crate) fn calibration_local_ip(&self, peer: IpAddr) -> io::Result<IpAddr> {
@@ -811,7 +814,10 @@ impl Sessions {
     ) -> Result<LaunchReply, Failure> {
         use protocol::hooks::{Outcome, Stage};
         use selection::Role;
-        let _admission = pairing.activity.enter().ok_or(Failure::StreamCapacity("Host is retiring"))?;
+        let _admission = pairing
+            .activity
+            .enter()
+            .ok_or(Failure::StreamCapacity("Host is retiring"))?;
         if pairing.handoff.as_ref().is_some_and(|h| !h.admitting()) {
             return Err(Failure::Forbidden(
                 "Console handoff already owns this stream",
@@ -1416,7 +1422,10 @@ impl Sessions {
             },
         );
         let launch = Launch {
-            activity: pairing.activity.enter().ok_or(Failure::StreamCapacity("Host is retiring"))?,
+            activity: pairing
+                .activity
+                .enter()
+                .ok_or(Failure::StreamCapacity("Host is retiring"))?,
             attempt,
             game,
             display: shared_display,

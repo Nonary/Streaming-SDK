@@ -1098,10 +1098,25 @@ impl Pairing {
         })
     }
 
+    /// A signed trial must answer discovery without accepting a stream
+    /// until the supervising launcher has accepted the candidate.
+    pub fn start_trial(&self) -> Result<(), Error> {
+        self.activity
+            .begin_trial()
+            .then_some(())
+            .ok_or_else(|| "host already busy".into())
+    }
+
+    pub fn confirm_trial(&self) {
+        self.activity.end_trial();
+    }
+
     /// Close admission atomically with the last session, retained game,
     /// worker, calibration and outstanding pairing exchange leaving.
     pub fn retire_for_update(&self) -> bool {
-        let Ok(attempts) = self.attempts.try_lock() else { return false };
+        let Ok(attempts) = self.attempts.try_lock() else {
+            return false;
+        };
         let now = Instant::now();
         !attempts.values().any(|a| a.expires > now) && self.activity.retire_if_idle()
     }

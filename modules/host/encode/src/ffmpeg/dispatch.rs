@@ -16,39 +16,39 @@ fn library() -> Option<&'static libloading::Library> {
 
 #[cfg(all(feature = "updates", target_os = "linux"))]
 fn load() -> streaming_updates::Result<Option<libloading::Library>> {
-    let Some(update) = streaming_updates::selected(&crate::MODULE)? else {
-        return Ok(None);
-    };
-    // SAFETY: only an operator-pinned native publisher can supply this ABI.
-    let lib = unsafe { libloading::Library::new(update.path)? };
-    for symbol in [
-        "vibe_has_codec",
-        "vibe_encoder_open",
-        "vibe_encoder_free",
-        "vibe_encoder_submit",
-        "vibe_encoder_flush",
-        "vibe_encoder_retire_svt",
-        "vibe_encoder_poll",
-        "vibe_encoder_has_deferred",
-        "vibe_encoder_decode_probe",
-        "vibe_encoder_probe_render_node",
-        #[cfg(streaming_ffmpeg_dma)]
-        "vibe_encoder_submit_dma",
-        #[cfg(streaming_ffmpeg_dma)]
-        "vibe_encoder_stop_dma",
-        #[cfg(streaming_ffmpeg_vaapi_dma)]
-        "vibe_encoder_prepare_vaapi_lut",
-        #[cfg(any(streaming_ffmpeg_vaapi_dma, streaming_ffmpeg_cuda))]
-        "vibe_submit_gpu",
-        #[cfg(streaming_ffmpeg_cuda)]
-        "vibe_encoder_prepare_cuda",
-    ] {
-        // Only check presence. The declarations below supply the precise type.
-        unsafe {
-            lib.get::<*const ()>(symbol.as_bytes())?;
+    streaming_updates::open_recovering(&crate::MODULE, |update| {
+        // SAFETY: only an operator-pinned native publisher can supply this ABI.
+        let lib = unsafe { libloading::Library::new(update.path)? };
+        for symbol in [
+            "vibe_has_codec",
+            "vibe_encoder_open",
+            "vibe_encoder_free",
+            "vibe_encoder_regions",
+            "vibe_encoder_submit",
+            "vibe_encoder_flush",
+            "vibe_encoder_retire_svt",
+            "vibe_encoder_poll",
+            "vibe_encoder_has_deferred",
+            "vibe_encoder_decode_probe",
+            "vibe_encoder_probe_render_node",
+            #[cfg(streaming_ffmpeg_dma)]
+            "vibe_encoder_submit_dma",
+            #[cfg(streaming_ffmpeg_dma)]
+            "vibe_encoder_stop_dma",
+            #[cfg(streaming_ffmpeg_vaapi_dma)]
+            "vibe_encoder_prepare_vaapi_lut",
+            #[cfg(any(streaming_ffmpeg_vaapi_dma, streaming_ffmpeg_cuda))]
+            "vibe_submit_gpu",
+            #[cfg(streaming_ffmpeg_cuda)]
+            "vibe_encoder_prepare_cuda",
+        ] {
+            // Only check presence. The declarations below supply the precise type.
+            unsafe {
+                lib.get::<*const ()>(symbol.as_bytes())?;
+            }
         }
-    }
-    Ok(Some(lib))
+        Ok(lib)
+    })
 }
 
 // Generate the linked declarations and the dynamic calls from the same types.

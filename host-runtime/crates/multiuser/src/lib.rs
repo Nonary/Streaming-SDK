@@ -5,12 +5,12 @@ mod accounts;
 #[cfg(windows)]
 mod hid;
 #[cfg(windows)]
+pub use accounts::{activate_seat_release, controller, hosted::helper as logon_helper};
+#[cfg(windows)]
 pub use accounts::{
     broker::{paired_status, worker_status},
     native::desktops,
 };
-#[cfg(windows)]
-pub use accounts::{controller, hosted::helper as logon_helper};
 mod pacing;
 mod private;
 #[cfg(windows)]

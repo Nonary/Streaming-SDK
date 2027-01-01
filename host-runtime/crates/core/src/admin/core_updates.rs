@@ -18,6 +18,7 @@ pub struct CoreUpdates {
 #[derive(Default)]
 struct State {
     busy: bool,
+    retiring: bool,
     report: Value,
     error: Option<&'static str>,
 }
@@ -92,6 +93,28 @@ impl CoreUpdates {
         }
     }
 
+    /// Serialize the final admission decision with update and rollback jobs.
+    /// Only in-memory decisions and prepared pointer swaps belong here.
+    pub fn activate(
+        &self,
+        pairing: &crate::Pairing,
+        restart: impl FnOnce(&Value) -> bool,
+        publish: impl FnOnce(),
+    ) -> bool {
+        let Ok(mut state) = self.state.try_lock() else {
+            return false;
+        };
+        if state.busy || state.retiring || state.error.is_some() || state.report.is_null() {
+            return false;
+        }
+        if restart(&state.report) {
+            state.retiring = pairing.retire_for_update();
+        } else {
+            pairing.activity.publish_if_idle(publish);
+        }
+        state.retiring
+    }
+
     pub fn notices(&self) -> (usize, bool) {
         let Ok(state) = self.state.lock() else {
             return (0, true);
@@ -134,7 +157,10 @@ impl CoreUpdates {
 
     fn start(&self, action: &'static str, argument: Option<String>) -> Result<Value, Fault> {
         let mut state = self.state.lock().map_err(|_| Fault::Unavailable)?;
-        if state.busy || (action == "channel" && state.report["channel"].is_null()) {
+        if state.busy
+            || state.retiring
+            || (action == "channel" && state.report["channel"].is_null())
+        {
             return Err(Fault::Conflict);
         }
         // Only accept IDs advertised by this installation. The SDK checks the
@@ -186,5 +212,43 @@ impl CoreUpdates {
         state.error = None;
         state.busy = true;
         Ok(state.snapshot())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_jobs_only_and_rollback_cancels_retirement() {
+        let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+        let queue = CoreUpdates::new(|_, _| unreachable!());
+        let poll = || queue.activate(&pairing, |report| report["restart"] == true, || {});
+        assert!(!poll());
+        pairing.start_trial().unwrap();
+        assert!(pairing.activity.enter().is_none());
+        pairing.confirm_trial();
+        let seat = pairing.activity.enter().unwrap();
+        let paused = seat.clone();
+        queue.state.lock().unwrap().report = json!({"restart":true});
+        assert!(!poll());
+        drop(seat);
+        assert!(!poll());
+        queue.state.lock().unwrap().report = json!({"restart":false});
+        drop(paused);
+        assert!(!poll());
+        let mut published = false;
+        assert!(!queue.activate(&pairing, |_| false, || published = true));
+        assert!(published);
+        {
+            let mut state = queue.state.lock().unwrap();
+            state.report = json!({"restart":true});
+            state.busy = true;
+        }
+        assert!(!poll());
+        queue.state.lock().unwrap().busy = false;
+        assert!(poll());
+        assert!(queue.start("update", None).is_err());
+        assert!(pairing.activity.enter().is_none());
     }
 }
