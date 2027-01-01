@@ -40,6 +40,18 @@ pub struct Release {
     pub sequence: u64,
     pub version: String,
 }
+impl Release {
+    // Windows application DLLs and the sandbox have strict path budgets.
+    // A sequence is unique within a store. Always verify the full signed
+    // manifest digest before use, regardless of the directory name.
+    fn directory(&self) -> String {
+        if cfg!(windows) {
+            format!("{:016x}", self.sequence)
+        } else {
+            self.id.clone()
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
     pub active: Release,
@@ -261,12 +273,12 @@ impl<'a> Store<'a> {
         let state: State = serde_json::from_slice(&read(&root.join("selection.json"))?)?;
         if !state.active.id.bytes().all(|b| b.is_ascii_hexdigit())
             || state.active.id.len() != 64
-            || root.join(&state.active.id).join("image") != image
+            || root.join(state.active.directory()).join("image") != image
         {
             return Err("not the active generation".into());
         }
         let (_, r) = trust.parse(
-            &read(&root.join(&state.active.id).join("generation.v1"))?,
+            &read(&root.join(state.active.directory()).join("generation.v1"))?,
             false,
         )?;
         if r != state.active || state.floor < r.sequence {
@@ -304,7 +316,7 @@ impl<'a> Store<'a> {
         };
         if !path.try_exists()?
             || base.sequence > s.state.floor
-            || (s.state.active == base && !root.join(&base.id).try_exists()?)
+            || (s.state.active == base && !root.join(base.directory()).try_exists()?)
         {
             s.install(&base, &raw, &manifest, |f, dest| {
                 let name = if shadow.contains(&f.path.as_str()) {
@@ -348,7 +360,7 @@ impl<'a> Store<'a> {
         manifest: &Manifest,
         mut write: impl FnMut(&Entry, &Path) -> Result<()>,
     ) -> Result<()> {
-        let dir = self.root.join(&r.id);
+        let dir = self.root.join(r.directory());
 
         let tmp = tempfile::tempdir_in(&self.root)?;
         for f in &manifest.files {
@@ -367,7 +379,7 @@ impl<'a> Store<'a> {
         if r.id.len() != 64 || !r.id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid selection".into());
         }
-        let dir = self.root.join(&r.id);
+        let dir = self.root.join(r.directory());
         plain(&dir)?;
         let (m, release) = self
             .trust

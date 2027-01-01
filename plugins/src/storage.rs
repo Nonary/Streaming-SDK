@@ -260,7 +260,7 @@ fn portable_root(package: &Path) -> Option<&Path> {
     let data = store.parent()?;
     let digest = id.file_name()?.to_str()?;
     (package.file_name()? == "image"
-        && digest.len() == 64
+        && matches!(digest.len(), 16 | 64)
         && digest
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -645,6 +645,10 @@ mod tests {
             portable
         );
         assert!(portable_root(&image.join("subdir")).is_none());
+        assert_eq!(
+            portable_root(&pkg.join("data/.generations/0000000000000001/image")),
+            Some(pkg.as_path())
+        );
         fs::write(portable.join("fixture"), b"portable copy").unwrap();
         let moved = tmp.path().join("moved package");
         fs::rename(pkg, &moved).unwrap();
