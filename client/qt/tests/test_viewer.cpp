@@ -710,6 +710,34 @@ private slots:
     QVERIFY(!profile.contains(key));
   }
 
+  void rememberSetOnlyOnce() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    QCoreApplication::setOrganizationName("ViewerSetPermissionTest");
+    for (int run = 0; run < 2; ++run) {
+      int prompts = 0;
+      qputenv("VIEWER_TRACE", dir.filePath(QString("set-%1").arg(run)).toUtf8());
+      qputenv("VIEWER_CASE", "set");
+      ClientBridge bridge(QCoreApplication::applicationFilePath(), dir.path());
+      bridge.installViewerHost({[&](const QString &text, StreamingQt::ViewerHost::Decision answer) {
+        ++prompts;
+        QVERIFY(text.contains("brightness = 175"));
+        QVERIFY(text.contains("Remember this approval"));
+        answer(true);
+      }, {}, {}, true});
+      QSignalSpy done(&bridge, &ClientBridge::done);
+      QVERIFY(bridge.run("ui-library-v3", "192.0.2.4", {}));
+      QVERIFY(done.wait());
+      QVERIFY(done.takeFirst().first().toBool());
+      QVERIFY(bridge.run("stream", "192.0.2.4", {"3", "--resume", "--bitrate=20000"}));
+      QVERIFY(done.wait());
+      QVERIFY(done.takeFirst().first().toBool());
+      QCOMPARE(prompts, run == 0 ? 1 : 0);
+    }
+  }
+
   void effects_data() {
     QTest::addColumn<QByteArray>("scenario");
     for (const auto *s : {"access", "navigation", "video-transfer", "navigation-send", "bad-combination", "bad-duplicate", "fields", "set", "bad-field", "settings", "reconnect", "disconnect", "end", "deny",

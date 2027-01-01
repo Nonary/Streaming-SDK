@@ -528,14 +528,22 @@ public:
         clear();
         return;
       }
-      // Persist access only. Actions such as quit, settings changes and
-      // controller adjustments always require a fresh user decision.
+      // Persist access and plugin setting changes. A setting value is not a
+      // permission: once the user has approved a plugin image to change one
+      // setting, later values of that setting must not re-prompt. A new
+      // image, owner or setting still asks, as do quit and controller
+      // adjustments, which always require a fresh user decision.
       const QByteArray allow = additional ? "allow-panel-shortcut" : keys ? "allow-panel-keys" :
           (shared ? "allow-controllers" : (protect ? "allow-focus" : "allow"));
       QString permission;
-      if (host.rememberAccess && !digest.isEmpty() && proposal["op"] == "access" &&
-          !proposal.contains("combinations")) {
-        QJsonArray identity{id, digest, target.identity, target.endpoint, target.app, proposal};
+      const bool rememberable = (proposal["op"] == "access" && !proposal.contains("combinations")) ||
+          proposal["op"] == "set";
+      if (host.rememberAccess && !digest.isEmpty() && rememberable) {
+        QJsonArray identity{id, digest, target.identity, target.endpoint, target.app,
+                            proposal["op"] == "set"
+                                ? QJsonObject{{"op", "set"}, {"owner", proposal["owner"]},
+                                              {"key", proposal["key"]}}
+                                : proposal};
         if (protect) identity.append("protect_gamepad");
         if (shared) identity.append("shared_navigation");
         if (keys) identity.append(body["panel_shortcut"]);
