@@ -20,7 +20,7 @@ pub fn fields() -> impl Iterator<Item = Field> {
         ],
     };
     let steam = Field::new(KEY, "Steam connectivity", kind).with_description(
-        "Automatic starts Steam online unless another Steam session on this host is online or its status is uncertain. Offline mode blocks network access for Steam games. Applies to new isolated desktops only.",
+        "Automatic starts Steam online when the console is idle, even if Steam is signed in. An active online game, another online seat or unknown activity selects offline mode. Offline mode blocks network access for Steam games. Applies to new isolated desktops only.",
     );
     viewer::fields().into_iter().chain([steam])
 }
@@ -47,9 +47,52 @@ fn reserve_at(root: &Path, home: &Path, proc: &Path) -> Option<fs::File> {
     Some(lease)
 }
 
-// Native Steam can run both a supervisor and a nested runtime client.
-// Only exempt the verified offline client and its direct ancestor chain.
-fn offline_console(proc: &Path, home: &Path) -> Option<Vec<u32>> {
+// A signed-in Steam UI is not a game. Consult only the current client run,
+// ignore exited helpers and require a still-live process for a tracked title.
+fn console_playing(proc: &Path, events: &str) -> Option<bool> {
+    let mut seen_client = false;
+    let mut games = std::collections::BTreeSet::new();
+    for line in events.lines() {
+        let Some((_, event)) = line.split_once("] ") else {
+            continue;
+        };
+        if event.starts_with("Client version:") {
+            games.clear();
+            seen_client = true;
+            continue;
+        }
+        let mut fields = event.split_ascii_whitespace();
+        match (fields.next(), fields.next(), fields.next(), fields.next()) {
+            (Some("AppID"), Some(app), Some("adding"), Some("PID")) => {
+                let pid = fields.next()?.parse::<u32>().ok()?;
+                games.insert((app, pid));
+            }
+            (Some("AppID"), Some(app), Some("no"), Some("longer")) => {
+                if fields.next() == Some("tracking") && fields.next() == Some("PID") {
+                    let pid = fields.next()?.trim_end_matches(',').parse::<u32>().ok()?;
+                    games.remove(&(app, pid));
+                }
+            }
+            (Some("Remove"), Some(app), Some("from"), Some("running")) => {
+                games.retain(|(id, _)| *id != app)
+            }
+            _ => {}
+        }
+    }
+    if !seen_client && games.is_empty() {
+        return None;
+    }
+    for (_, pid) in games {
+        if proc.join(pid.to_string()).try_exists().ok()? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+// Native Steam can run both a supervisor and a nested runtime client. Never
+// exempt a second, unrelated Steam client based on the console's activity.
+fn idle_console(proc: &Path, home: &Path) -> Option<Vec<u32>> {
     let pid_file = home.join(".steam/steam.pid");
     let mut pid: u32 = fs::read_to_string(&pid_file).ok()?.trim().parse().ok()?;
     if fs::read_to_string(proc.join(pid.to_string()).join("comm"))
@@ -60,12 +103,24 @@ fn offline_console(proc: &Path, home: &Path) -> Option<Vec<u32>> {
         return None;
     }
     let path = home.join(".local/share/Steam/logs/steamui_login.txt");
+    let started = fs::metadata(pid_file).ok()?.modified().ok()?;
     let log = fs::metadata(&path).ok()?;
-    if log.modified().ok()? < fs::metadata(pid_file).ok()?.modified().ok()?
-        || log.len() > 1024 * 1024
-        || !session::offline_login(&fs::read_to_string(path).ok()?)
-    {
+    if log.modified().ok()? < started || log.len() > 1024 * 1024 {
         return None;
+    }
+    let login = fs::read_to_string(&path).ok()?;
+    if !session::offline_login(&login) {
+        if !session::online_login(&login) {
+            return None;
+        }
+        let games = path.with_file_name("gameprocess_log.txt");
+        let metadata = fs::metadata(&games).ok()?;
+        if metadata.modified().ok()? < started || metadata.len() > 16 * 1024 * 1024 {
+            return None;
+        }
+        if console_playing(proc, &fs::read_to_string(games).ok()?)? {
+            return None;
+        }
     }
     let mut chain = Vec::new();
     while pid > 1 && chain.len() < 32 {
@@ -85,14 +140,14 @@ fn offline_console(proc: &Path, home: &Path) -> Option<Vec<u32>> {
 }
 
 fn busy(proc: &Path, home: &Path) -> io::Result<bool> {
-    let offline = offline_console(proc, home).unwrap_or_default();
+    let idle = idle_console(proc, home).unwrap_or_default();
     for entry in fs::read_dir(proc)? {
         let entry = entry?;
         let pid = entry.file_name();
         let Ok(pid) = pid.to_string_lossy().parse::<u32>() else {
             continue;
         };
-        if offline.contains(&pid) {
+        if idle.contains(&pid) {
             continue;
         }
         let path = entry.path();
@@ -199,6 +254,31 @@ mod tests {
         assert!(launch().is_some());
         fs::write(&log, "Start offline - 0\nSetLoginState: Success - OK")?;
         assert!(launch().is_none());
+        fs::write(
+            &log,
+            "SetLoginState: WaitingForServerResponse - OK\nSetLoginState: Success - OK",
+        )?;
+        let games = log.with_file_name("gameprocess_log.txt");
+        let idle = "[now] Client version: 123\n";
+        fs::write(&games, idle)?;
+        assert!(launch().is_some(), "signed in with no game");
+        let playing = format!("{idle}[now] AppID 55 adding PID 77 as a tracked process\n");
+        fs::create_dir(proc.join("77"))?;
+        fs::write(&games, &playing)?;
+        assert!(launch().is_none(), "online game running");
+        fs::write(
+            &games,
+            format!("{playing}[now] AppID 55 no longer tracking PID 77, exit code 0\n"),
+        )?;
+        assert!(launch().is_some(), "game exited but Steam stayed open");
+        fs::write(
+            &games,
+            format!("{playing}[now] Remove 55 from running list\n"),
+        )?;
+        assert!(launch().is_some());
+        fs::write(&games, &playing)?;
+        fs::remove_dir(proc.join("77"))?;
+        assert!(launch().is_some(), "stale process");
         Ok(())
     }
 }

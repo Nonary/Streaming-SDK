@@ -574,7 +574,7 @@ fn start_steam(root: &Path, online: bool) -> io::Result<()> {
     ))
 }
 
-fn online_login(events: &str) -> bool {
+pub(super) fn online_login(events: &str) -> bool {
     let mut connecting = false;
     let mut ready = false;
     for line in events.lines() {

@@ -11,7 +11,7 @@ The optional `multiuser` feature registers the Linux provider on hosts configure
 
 ## Steam connectivity
 
-In Amaterasu’s **Multiuser** plugin settings, **Automatic** (default) requests online mode for the first isolated desktop when no other online Steam client is detected on this Linux host. A live console client counts unless its current login log confirms offline mode. Unrecognized clients or uncertain state count as busy. An online reservation lasts until the desktop exits, including reconnects and the grace period. This prevents two simultaneous isolated launches from both going online. It cannot prevent someone opening Steam manually later or detect logins on other machines.
+In Amaterasu’s **Multiuser** plugin settings, **Automatic** (default) requests online mode for the first isolated desktop when the console is not playing an online Steam game. An idle, signed-in console does not block online mode. The provider checks the current Steam game process log against live process IDs. Unrecognized clients or uncertain state count as busy. An online reservation lasts until the desktop exits, including reconnects and the grace period. This prevents two simultaneous isolated launches from both going online. It cannot prevent someone opening Steam manually later or detect logins on other machines.
 
 **Always offline** keeps Steam and its games on loopback only. Neither choice changes the console profile or switches a running desktop. End the isolated desktop and start a new one to apply changes. Steam still needs a remembered login and may require interactive sign-in. Qualification checks always stay offline.
 
