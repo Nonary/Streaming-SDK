@@ -57,18 +57,23 @@ def launch(binary, root, port, expected, assets, portable=False):
 def isolated(binary, broker, name, assets):
     """Use the production storage broker inside a disposable user namespace.
 
-    Namespace UID 0 maps only to the invoking unprivileged user. There is no
+    Namespace root maps to the unprivileged caller and runs only the broker.
+    The host uses a separate subordinate UID with no capabilities. There is no
     mounted home, system broker socket, external network or writable host data.
     """
     if os.geteuid() == 0:
         raise RuntimeError("run the namespace fixture from an unprivileged account")
-    args = ["bwrap", "--die-with-parent", "--unshare-all", "--uid", "0", "--gid", "0",
+    args = ["unshare", "--user", "--map-root-user", "--map-auto",
+            "bwrap", "--die-with-parent", "--unshare-pid", "--unshare-net",
+            "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
+            "--cap-add", "CAP_CHOWN", "--cap-add", "CAP_DAC_OVERRIDE",
+            "--cap-add", "CAP_SETUID", "--cap-add", "CAP_SETGID",
             "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
             "--setenv", "HOME", "/tmp", "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
             "--symlink", "usr/lib64" if Path("/usr/lib64").exists() else "usr/lib", "/lib64",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run", "--tmpfs", "/var",
-            "--dir", "/var/lib", "--tmpfs", "/tmp", "--chdir", "/tmp",
+            "--dir", "/var/lib", "--perms", "01777", "--tmpfs", "/tmp", "--chdir", "/tmp",
             "--ro-bind", binary, "/host", "--ro-bind", broker, "/broker",
             "--ro-bind", Path(__file__).resolve(), "/loopback.py"]
     if assets:
@@ -76,7 +81,7 @@ def isolated(binary, broker, name, assets):
     # Keep both children inside the PID namespace. A short-lived peer may
     # exit before serving the first request, which should fail this check.
     args += ["--", "/bin/bash", "-ec", """
-        /broker protect-core 0 &
+        /broker protect-core 12001 &
         broker=$!
         trap 'kill "$broker" 2>/dev/null || :' EXIT
         for i in {1..100}; do
@@ -85,7 +90,7 @@ def isolated(binary, broker, name, assets):
             sleep .05
         done
         test -S /run/vibeshine-protected/core.sock
-        python3 -B /loopback.py /host "$@"
+        setpriv --reuid=12001 --regid=12001 --clear-groups --no-new-privs python3 -I -B /loopback.py /host "$@"
         """, "fixture", name]
     if assets:
         args += ["--assets", "/web"]

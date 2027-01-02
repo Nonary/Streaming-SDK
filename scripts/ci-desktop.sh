@@ -6,7 +6,7 @@ test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "$(id -u)" != 0
 test "$(id -un)" = runner
-sudo apt-get install -y xvfb xauth x11-utils libpam-systemd
+sudo apt-get install -y xvfb xauth x11-utils libpam-systemd uidmap
 # Launch outside the job's own session. su opens the distro PAM session
 # for runner. Only runner starts Xvfb, with a private cookie and no TCP.
 unit=streaming-ci-desktop
