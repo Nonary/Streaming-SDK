@@ -60,7 +60,7 @@ def administration(s, root):
             lambda msg: msg.startswith(b"conflict:"))
     s.call("updates.tick_at", 1, inactive)
     s.call("updates.tick", result=inactive)
-    s.call("updates.notices", result={"available": 0, "failed": False, "restart": False})
+    s.call("updates.notices", result={"available": 0, "busy": False, "failed": False, "restart": False})
 
 
 def operations(s):

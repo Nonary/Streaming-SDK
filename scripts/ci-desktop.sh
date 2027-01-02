@@ -10,12 +10,13 @@ sudo apt-get install -y xvfb xauth x11-utils libpam-systemd
 # Launch outside the job's own session. su opens the distro PAM session
 # for runner. Only runner starts Xvfb, with a private cookie and no TCP.
 unit=streaming-ci-desktop
-sudo systemd-run --unit="$unit" --collect --setenv=DISPLAY=:97 \
+auth=$(mktemp)
+sudo systemd-run --unit="$unit" --collect --setenv=DISPLAY=:97 --setenv=CI_DISPLAY_AUTH="$auth" \
     --setenv=XDG_SESSION_TYPE=x11 --setenv=XDG_SESSION_CLASS=user \
     /usr/bin/su -s /bin/sh runner -c \
-    'exec /usr/bin/xvfb-run -n 97 /bin/sh -ec "/usr/bin/xdpyinfo >/dev/null && echo X display ready && exec /usr/bin/sleep 6h"'
+    'exec /usr/bin/xvfb-run -n 97 -f "$CI_DISPLAY_AUTH" /usr/bin/sleep 6h'
 for attempt in $(seq 1 30); do
-    if sudo journalctl -u "$unit" -o cat --no-pager | grep -qx 'X display ready'; then
+    if XAUTHORITY="$auth" /usr/bin/xdpyinfo -display :97 >/dev/null 2>&1; then
         session=$(loginctl show-user runner -p Display --value)
         if test -n "$session"; then
             loginctl show-session "$session" -p User -p Type -p Active -p Class
@@ -29,4 +30,8 @@ for attempt in $(seq 1 30); do
 done
 sudo journalctl -u "$unit" --no-pager
 loginctl list-sessions
+loginctl show-user runner -p Display -p Sessions -p State
+for id in $(loginctl show-user runner -p Sessions --value); do
+    loginctl show-session "$id" -p User -p Display -p Type -p Active -p Class
+done
 exit 1
