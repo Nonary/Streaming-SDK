@@ -161,7 +161,7 @@ impl<S: Read + Write> Client<S> {
         self.stream.write_all(pixels)?;
         self.stream.flush()?;
         let (decision, reply): (Decision, Reply) = if self.role == Role::Target {
-            receive(&mut self.stream, 4096)?.ok_or_else(|| io::ErrorKind::UnexpectedEof)?
+            receive(&mut self.stream, 4096)?.ok_or(io::ErrorKind::UnexpectedEof)?
         } else {
             required(&mut self.stream)?
         };

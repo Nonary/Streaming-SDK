@@ -29,7 +29,7 @@ host	streaming_host_sdk::client::launch::Agreement::matches	direct	protocol.agre
 host	streaming_host_sdk::client::launch::ControlDelivery::lane	direct	protocol.control.lane	Return the control delivery lane.
 host	streaming_host_sdk::client::launch::DisplayMode::fps	direct	protocol.display.fps	Round the display refresh rate to frames per second.
 host	streaming_host_sdk::client::launch::DisplayMode::scaled	direct	protocol.display.scaled	Scale a display mode by an integer percentage or return null if invalid.
-host	streaming_host_sdk::client::launch::GamepadMode::family	direct	protocol.gamepad.family	Map a gamepad mode to a family or null.
+host	streaming_host_sdk::stream::GamepadMode::family	direct	protocol.gamepad.family	Map a gamepad mode to a family or null.
 host	streaming_host_sdk::client::projection::Discovery::ordinary	direct	protocol.discovery.ordinary	Construct the ordinary discovery response from discovery facts.
 host	streaming_host_sdk::client::routes::ActionRequest::json	direct	protocol.action.json	Decode an ActionRequest body as JSON or return null.
 host	streaming_host_sdk::client::routes::Adjustment::kind	direct	protocol.adjustment.kind	Read the adjustment kind from an Adjustment.

@@ -81,3 +81,4 @@ host	streaming_host_sdk::gpu::render_node	owner	packages.assigned.review	The nat
 host	streaming_host_sdk::isolated::publish_target	owner	packages.assigned.review	The operator reviews the target contract. The native host owns resolution and admission.
 host-plugins	streaming_host_plugins::interfaces::assigned::Target::contract	owner	packages.assigned.review	The operator reviews the target contract. The native host owns resolution and admission.
 host-plugins	streaming_host_plugins::interfaces::assigned::Provider::resolve_target	owner	packages.assigned.review	The operator reviews the target contract. The native host owns resolution and admission.
+host-plugins	streaming_host_plugins::protected::portable_core_store	owner	packages.@share.protected_core	A local operator opens the private portable store and shares a capability. Callers cannot select the directory.

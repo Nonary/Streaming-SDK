@@ -36,6 +36,10 @@ fn media(out: &mut Values<'_>) -> Result<()> {
     #[cfg(feature = "client-modules")]
     {
         out.put(
+            "streaming_client_input::policy::menu::MENU_OPEN",
+            streaming_client_input::policy::MENU_OPEN,
+        )?;
+        out.put(
             "streaming_client_input::managed::CLIENT",
             descriptor(streaming_client_input::CLIENT),
         )?;
@@ -73,6 +77,7 @@ fn host_protocol(out: &mut Values<'_>) -> Result<()> {
         CLIPBOARD,
         CLIPBOARD_PATH,
         COMMAND,
+        CONSOLE_PREFERENCES,
         FILE_NONCE,
         MODULE_ID
     );
@@ -202,6 +207,14 @@ fn host_providers(out: &mut Values<'_>) -> Result<()> {
 
 #[cfg(feature = "host-console")]
 fn console(out: &mut Values<'_>) -> Result<()> {
+    values!(
+        out,
+        "streaming_host_seat_helpers",
+        streaming_host_seat_helpers,
+        RELEASE_PREFIX,
+        SEAT_EXECUTABLE,
+        WORKER_SCRIPT
+    );
     out.put(
         "streaming_host_seat_helpers::MODULE",
         descriptor(streaming_host_seat_helpers::MODULE),

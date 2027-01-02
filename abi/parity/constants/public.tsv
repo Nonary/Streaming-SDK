@@ -305,3 +305,19 @@ host	streaming_host_sdk::session::processing::samples::PcmObservation::MAX_FRAME
 host	streaming_host_sdk::session::processing::GAMEPAD_FILTER	adapter	bridge.constants	Request selected controller button suppression on explicitly assigned slots.
 host	streaming_host_sdk::session::processing::HAPTICS_OBSERVE	adapter	bridge.constants	Observe approved controller rumble and stereo haptics.
 host	streaming_host_sdk::session::processing::PCM_FILTER	adapter	bridge.constants	PCM replacement hook name. Raw desktop audio requires independent approval.
+host	streaming_host_sdk::stream::shared_texture::CAPTURE	direct	bridge.constants	Local D3D11 texture protocol. The value carries no GPU handle.
+host	streaming_host_sdk::stream::shared_texture::ENCODE	direct	bridge.constants	Local D3D11 texture protocol. The value carries no GPU handle.
+host	streaming_host_sdk::stream::shared_texture::FORMAT	direct	bridge.constants	Local D3D11 texture protocol. The value carries no GPU handle.
+host	streaming_host_sdk::stream::shared_texture::PROCESS	direct	bridge.constants	Local D3D11 texture protocol. The value carries no GPU handle.
+host-plugins	streaming_host_plugins::logging::owner::CAPTURE	direct	bridge.constants	Built-in diagnostic owner ID before distribution source selection.
+host-plugins	streaming_host_plugins::logging::owner::CLIENTS	direct	bridge.constants	Built-in diagnostic owner ID before distribution source selection.
+host-plugins	streaming_host_plugins::logging::owner::CORE	direct	bridge.constants	Built-in diagnostic owner ID before distribution source selection.
+host-plugins	streaming_host_plugins::logging::owner::DISPLAY	direct	bridge.constants	Built-in diagnostic owner ID before distribution source selection.
+host-plugins	streaming_host_plugins::logging::owner::ENCODER	direct	bridge.constants	Built-in diagnostic owner ID before distribution source selection.
+host-plugins	streaming_host_plugins::logging::owner::SERVICE	direct	bridge.constants	Built-in diagnostic owner ID before distribution source selection.
+host-plugins	streaming_host_plugins::logging::owner::SESSION	direct	bridge.constants	Built-in diagnostic owner ID before distribution source selection.
+modules/client/input	streaming_client_input::policy::menu::MENU_OPEN	direct	bridge.constants	Controller menu chord mask.
+modules/host/apollo-compat	streaming_host_apollo::CONSOLE_PREFERENCES	direct	bridge.constants	Console preference keys. Reading these names grants no edit rights.
+modules/seat-helpers	streaming_host_seat_helpers::RELEASE_PREFIX	direct	bridge.constants	Installed helper naming convention. No executable or path is selected.
+modules/seat-helpers	streaming_host_seat_helpers::SEAT_EXECUTABLE	direct	bridge.constants	Installed helper naming convention. No executable or path is selected.
+modules/seat-helpers	streaming_host_seat_helpers::WORKER_SCRIPT	direct	bridge.constants	Installed helper naming convention. No executable or path is selected.

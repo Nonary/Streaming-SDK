@@ -41,6 +41,16 @@ host-plugins/services	streaming_host_services::stream_layers::service::ServiceSl
 host-plugins/services	streaming_host_services::stream_layers::session::SessionLayer::notify	adapter	desktop.session.event	Queue one session notification and await the receipt.
 host-plugins/services	streaming_host_services::stream_layers::session::SessionLayer::prepare	adapter	desktop.session.prepare	Plan against a negotiated stream and a shared preparation deadline.
 host-plugins/services	streaming_host_services::stream_layers::session::SessionLayer::start_with_context	lifecycle	desktop.session.init	Supply scoped worker services at session initialization, prepare and event callbacks.
+host-plugins/services	streaming_host_services::retained_gamepad::Backend::apply	owner	desktop.input.apply	The retained device owner delivers input to the currently attached route.
+host-plugins/services	streaming_host_services::retained_gamepad::Backend::attach	owner	desktop.input.start	The host owns player assignment and attachment across stream restarts.
+host-plugins/services	streaming_host_services::retained_gamepad::Backend::feedback	owner	desktop.input.feedback	The retained route polls device feedback on behalf of its current session.
+host-plugins/services	streaming_host_services::retained_gamepad::Backend::park	owner	desktop.layers.close	The host may park a route after detaching its input layer. No device lease is transferred to the caller.
+host-plugins/services	streaming_host_services::retained_gamepad::Retained::attach	owner	desktop.input.start	The host owns player assignment and attachment across stream restarts.
+host-plugins/services	streaming_host_services::retained_gamepad::Retained::start	owner	desktop.input.start	The host owns player assignment and attachment across stream restarts.
+host-plugins/services	streaming_host_services::retained_gamepad::Route::apply	owner	desktop.input.apply	The retained device owner delivers input to the currently attached route.
+host-plugins/services	streaming_host_services::retained_gamepad::Route::feedback	owner	desktop.input.feedback	The retained route polls device feedback on behalf of its current session.
+host-plugins/services	streaming_host_services::retained_gamepad::Route::park	owner	desktop.layers.close	The host may park a route after detaching its input layer. No device lease is transferred to the caller.
+host-plugins/services	streaming_host_services::retained_gamepad::single::SinglePlayer::new	owner	desktop.input.start	The host owns player assignment and attachment across stream restarts.
 modules/host/layers	streaming_host_layers::plugin_cleanup::warn_within	callback	desktop.cleanup.warn	Same SDK layer source used by host services. Send a bounded retirement warning through the host diagnostic sink.
 modules/host/layers	streaming_host_layers::plugin_cleanup::worker_logger	callback	desktop.cleanup.enqueue	Same SDK layer source used by host services. One cached worker logger validates and asynchronously queues structured warnings.
 modules/host/layers	streaming_host_layers::stream_layers::AudioLayer::request_packet	direct	desktop.audio.packet	Same SDK layer source used by host services. Request an Opus packet using the caller timeout and maintain the SDK sequence.
@@ -76,3 +86,5 @@ modules/host/layers	streaming_host_layers::stream_layers::service::ServiceSlot::
 modules/host/layers	streaming_host_layers::stream_layers::session::SessionLayer::notify	adapter	desktop.session.event	Same SDK layer source used by host services. Queue one session notification and await the receipt.
 modules/host/layers	streaming_host_layers::stream_layers::session::SessionLayer::prepare	adapter	desktop.session.prepare	Same SDK layer source used by host services. Plan against a negotiated stream and a shared preparation deadline.
 modules/host/layers	streaming_host_layers::stream_layers::session::SessionLayer::start_with_context	lifecycle	desktop.session.init	Same SDK layer source used by host services. Supply scoped worker services at session initialization, prepare and event callbacks.
+host	streaming_host_sdk::lifecycle::ProviderContext::gamepad	owner	desktop.input.start	The provider lifecycle owns the gamepad mode supplied to the input worker.
+host	streaming_host_sdk::lifecycle::ProviderContext::with_gamepad	owner	desktop.input.start	The provider lifecycle owns the gamepad mode supplied to the input worker.

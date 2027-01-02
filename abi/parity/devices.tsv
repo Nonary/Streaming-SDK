@@ -39,3 +39,4 @@ modules/host/input-devices	streaming_host_input_devices::usbip::provider::UsbIpG
 modules/host/input-devices	streaming_host_input_devices::usbip::provider::UsbIpGamepads::with_profile	adapter	devices.provider.open	Optional fixed profile overrides automatic selection on this session
 modules/host/input-devices	streaming_host_input_devices::usbip::reports::GamepadProfile::from_family	direct	devices.profile.from_family	Use the SDK family mapping including unidentified controller fallback
 modules/host/input-devices	streaming_host_input_devices::usbip::reports::GamepadProfile::from_sdl	direct	devices.profile.from_sdl	Use the SDK SDL model mapping with the shared keymap vocabulary
+modules/host/input-devices	streaming_host_input_devices::evdev	owner	devices.uinput.key	The provider resolves a HID usage to an evdev key before injecting the event.

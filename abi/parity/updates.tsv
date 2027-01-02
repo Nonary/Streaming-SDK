@@ -16,3 +16,7 @@ modules/updates	streaming_updates::selected_with	callback	updates.selected	Reche
 modules/updates	streaming_updates::sources_enabled	direct	updates.sources_enabled	Read the SDK's process-wide operator or application source status.
 modules/updates	streaming_updates::updater::run	direct	updates.run	Pass the application inventory, operation and argument to the scheduler. Return the full per-module report.
 modules/updates	streaming_updates::updater::run_with	callback	updates.run	Run the scheduler with per-module peer checks for application descriptors. The signed fixture verifies a rejected update remains unselected.
+modules/updates	streaming_updates::cache::get	owner	updates.execute	The updater owns its bounded content cache by digest. A cache hit still requires release verification.
+modules/updates	streaming_updates::cache::put	owner	updates.execute	The updater owns its bounded content cache by digest. A cache hit still requires release verification.
+modules/updates	streaming_updates::open_recovering	owner	updates.selected	The caller supplies an open callback and recovers a previously working selection on failure. Raw callback pointers stay local.
+modules/host/encode	streaming_host_encode::pinned_version	owner	updates.selected	The encoder owner reports its process pin independently from the latest installed selection.

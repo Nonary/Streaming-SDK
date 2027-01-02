@@ -15,6 +15,8 @@ host-plugins/services	streaming_host_services::plugin_network::rtsp_service::Gov
 host-plugins/services	streaming_host_services::plugin_network::rtsp_service::RtspExchangeCodec::open	callback	admission.exchange.serve	Read and authenticate bounded envelope with admission.open
 host-plugins/services	streaming_host_services::plugin_network::rtsp_service::RtspExchangeCodec::seal	callback	admission.exchange.serve	Host admission.seal writes the authenticated response
 host-plugins/services	streaming_host_services::plugin_network::rtsp_service::RtspRefusal::preparation_deadline	adapter	admission.exchange.serve	Host preparation steps supply an SDK preparation deadline refusal
+host-plugins/services	streaming_host_services::plugin_network::PluginNetworkGrants::allow_remote_management	owner	network.@open	Only the embedding network policy can issue this remote grant. Opening a peer endpoint cannot expand its listener scope.
+host-plugins/services	streaming_host_services::plugin_network::PluginNetworkGrants::allow_remote_streaming	owner	network.@open	Only the embedding network policy can issue this remote grant. Opening a peer endpoint cannot expand its listener scope.
 host	streaming_host_sdk::network::Network::connect_tcp	direct	network.connect_tcp	Open approved literal peer using host-bound identity
 host	streaming_host_sdk::network::Network::connect_udp	direct	network.connect_udp	Open host-owned datagram connection to approved literal peer
 host	streaming_host_sdk::network::Network::serve_rtsp	direct	network.serve_rtsp	Bind approved structured RTSP listener

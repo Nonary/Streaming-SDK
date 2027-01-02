@@ -541,8 +541,8 @@ impl Resources<'_> {
             }
         }
         #[cfg(target_os = "linux")]
-        if self.pacing_display.is_some() || self.pacing_profile.is_some() {
-            if !self
+        if (self.pacing_display.is_some() || self.pacing_profile.is_some())
+            && (!self
                 .client_plugin
                 .as_ref()
                 .is_some_and(|p| p.stock_vrr.is_some() && !p.media)
@@ -555,10 +555,9 @@ impl Resources<'_> {
                         || !name
                             .bytes()
                             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                })
-            {
-                return Err("invalid isolated client timing projection".into());
-            }
+                }))
+        {
+            return Err("invalid isolated client timing projection".into());
         }
         #[cfg(windows)]
         if self.encoder_channel.is_some()

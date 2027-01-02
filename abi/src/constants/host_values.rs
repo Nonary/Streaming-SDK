@@ -11,6 +11,28 @@ fn method<I, O>(declaration: Method<I, O>) -> Value {
 }
 
 pub(super) fn add(out: &mut Values<'_>) -> Result<()> {
+    values!(
+        out,
+        "streaming_host_sdk::stream::shared_texture",
+        host::stream::shared_texture,
+        CAPTURE,
+        ENCODE,
+        FORMAT,
+        PROCESS
+    );
+    #[cfg(feature = "host-managers")]
+    values!(
+        out,
+        "streaming_host_plugins::logging::owner",
+        streaming_host_plugins::logging::owner,
+        CAPTURE,
+        CLIENTS,
+        CORE,
+        DISPLAY,
+        ENCODER,
+        SERVICE,
+        SESSION
+    );
     protocol(out)?;
     worker_identifiers(out)?;
     values!(

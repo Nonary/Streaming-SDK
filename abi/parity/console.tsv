@@ -1,6 +1,7 @@
 modules/web-console	streaming_host_web_console::Console::from_verified	owner	console.web.selected	The trusted host indexes authenticated console bytes and retains them for the listener lifetime.
 modules/web-console	streaming_host_web_console::Console::get	direct	console.web.get	Copy exact asset bytes from the retained console. Missing names return empty bytes and never query another release.
 modules/web-console	streaming_host_web_console::Console::selected	lifecycle	console.web.selected	Retain the signed SDK selection, bundled result or verification failure for one listener lifetime. Tested across rollback.
+modules/web-console	streaming_host_web_console::Console::files	owner	console.web.selected	The listener retains the verified asset inventory. Individual files are read via web.get.
 modules/seat-helpers	streaming_host_seat_helpers::Selection::directory	data	console.seat.selected	Return the verified directory with its matching pacing policy while holding the SDK file guards until close.
 modules/seat-helpers	streaming_host_seat_helpers::command	direct	console.seat.command	Run an approved individual SDK updater action with the machine configuration and stdout behavior intact.
 modules/seat-helpers	streaming_host_seat_helpers::policy::PacingPolicy::decode	direct	console.seat.pacing.decode	Pass the six raw policy bytes to the SDK and return all validated fields. Tests reject truncation, extra bytes and invalid ranges.

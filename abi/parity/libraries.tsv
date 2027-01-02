@@ -24,3 +24,4 @@ modules/host/steam-library	streaming_host_steam_library::SteamProvider::new	life
 modules/host/steam-library	streaming_host_steam_library::default_roots	direct	libraries.steam.default_roots	Follow the SDK's per-platform current-user checks when the host opts into default roots.
 modules/host/steam-library	streaming_host_steam_library::discover	adapter	libraries.steam.scan	Serialize all Game fields and the completeness flag, retaining the first scan warning inline.
 modules/host/steam-library	streaming_host_steam_library::launch::launch_command	direct	libraries.steam.launch_command	Use the re-exported canonical app ID projection, preserving null for invalid or unsupported IDs.
+modules/host/steam-library	streaming_host_steam_library::indexed_roots	owner	libraries.steam.scan	The library owner reads indexed roots from libraryfolders.vdf before scanning selected libraries.

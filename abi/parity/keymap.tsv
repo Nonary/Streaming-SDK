@@ -11,7 +11,17 @@ modules/client/input	streaming_client_input::policy::prepare_bundled	lifecycle	c
 modules/client/input	streaming_client_input::policy::shortcut	direct	keymap.policy.shortcut	Return the policy's allowed ASCII action for an SDL keycode or null for an unbound key.
 modules/client/input	streaming_client_input::policy::waveform	adapter	keymap.policy.waveform	Pass sequence and validated PCM with private scratch space. Copy the SDK's selected slice, preserving silence and passthrough.
 modules/client/input	streaming_client_input::policy::wheel	direct	keymap.policy.wheel	Pass the signed delta and reverse flag to the active policy.
+modules/client/input	streaming_client_input::policy::bundled_disconnect	owner	keymap.policy.disconnect	The playback policy owns the compiled fallback. A peer checks the active mask without overriding selection.
+modules/client/input	streaming_client_input::policy::menu::MenuGesture::after_gap	owner	keymap.policy.controller	The playback owner retains shortcut configuration, per-device button history and menu pulse timing outside the controller conversion call.
+modules/client/input	streaming_client_input::policy::menu::MenuGesture::sample	owner	keymap.policy.controller	The playback owner retains shortcut configuration, per-device button history and menu pulse timing outside the controller conversion call.
+modules/client/input	streaming_client_input::policy::menu::MenuPulse::translated	owner	keymap.policy.controller	The playback owner retains shortcut configuration, per-device button history and menu pulse timing outside the controller conversion call.
+modules/client/input	streaming_client_input::policy::menu::MenuShortcut::name	owner	keymap.policy.controller	The playback owner retains shortcut configuration, per-device button history and menu pulse timing outside the controller conversion call.
+modules/client/input	streaming_client_input::policy::menu::MenuShortcut::parse	owner	keymap.policy.controller	The playback owner retains shortcut configuration, per-device button history and menu pulse timing outside the controller conversion call.
+modules/client/input	streaming_client_input::policy::pointer::GamepadPointer::step	owner	keymap.policy.controller	A playback session integrates movement over time. Pointer state persists between controller samples.
 modules/input	streaming_input::sdl::SdlGamepad::moonlight	adapter	keymap.sdl.moonlight	Convert an SDL snapshot with SDK button mapping, axis inversion and trigger scaling.
 modules/input	streaming_input::sdl::SdlGamepad::moonlight_body	adapter	keymap.sdl.moonlight_body	Return the SDK packet body including neutral disconnects and report invalid slots as invalid input.
 modules/input	streaming_input::sdl::SdlModel::from_sdl2	adapter	keymap.sdl.model	Dispatch sdl=2 to SDL2 type and USB ID refinement and serialize the resulting model.
 modules/input	streaming_input::sdl::SdlModel::from_sdl3	adapter	keymap.sdl.model	Dispatch sdl=3 to SDL3 type and USB ID refinement and serialize the resulting model.
+modules/host/input	streaming_host_input::managed::Mapping::activate	owner	keymap.keys	The application publishes an already verified map. Key readers cannot activate replacements.
+modules/host/input	streaming_host_input::managed::Mapping::selected	owner	keymap.keys	The host chooses the signed keyboard selection before publishing the active map.
+modules/host/input	streaming_host_input::managed::keys	adapter	keymap.keys	Read the current virtual-key, HID and evdev rows from the active host snapshot.

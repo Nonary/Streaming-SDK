@@ -1679,7 +1679,7 @@ rust.base	local.protocol	streaming_host_sdk::client::http::Response::json stream
 rust.base	local.protocol	streaming_host_sdk::client::http::Response::text streaming_host_sdk::client::launch::Agreement::key
 rust.base	local.protocol	streaming_host_sdk::client::launch::Agreement::matches streaming_host_sdk::client::launch::ControlDelivery::lane
 rust.base	local.protocol	streaming_host_sdk::client::launch::DisplayMode::fps streaming_host_sdk::client::launch::DisplayMode::scaled
-rust.base	local.protocol	streaming_host_sdk::client::launch::GamepadMode::family streaming_host_sdk::client::projection::Discovery::ordinary
+rust.base	local.protocol	streaming_host_sdk::stream::GamepadMode::family streaming_host_sdk::client::projection::Discovery::ordinary
 rust.base	local.protocol	streaming_host_sdk::client::routes::ActionRequest::json streaming_host_sdk::client::routes::Adjustment::kind
 rust.base	local.protocol	streaming_host_sdk::client::routes::FrameSent::encode_datagrams streaming_host_sdk::client::routes::Source::overlaps
 rust.base	local.protocol	streaming_host_sdk::client::routes::Source::parameters streaming_host_sdk::client::routes::Source::path
@@ -2514,3 +2514,39 @@ tsuki.LauncherPreferences.signal	tsuki.pref-admin	automaticPluginUpdatesChanged
 tsuki.WorkerBridge.signal	tsuki.pref-display	windowModeRequested
 contract	owner.console	owner-console/1
 amaterasu.module	host.linux-seat-image	host.session.seats@linux-seat-worker/1
+rust.base	local.keymap	streaming_client_input::policy::bundled_disconnect streaming_client_input::policy::menu::MenuGesture::after_gap streaming_client_input::policy::menu::MenuGesture::sample
+rust.base	local.keymap	streaming_client_input::policy::menu::MenuPulse::translated streaming_client_input::policy::menu::MenuShortcut::name streaming_client_input::policy::menu::MenuShortcut::parse
+rust.base	local.keymap	streaming_client_input::policy::pointer::GamepadPointer::step
+rust.base	native.manager	streaming_client_plugins::native::Factories::setting streaming_client_plugins::native::Factory::setting
+rust.base	live.owner	streaming_client_plugins::plugins::live::Live::published_requests
+rust.base	abi.display	streaming_host_display_engine::linux::Session::handoff_to_owner streaming_host_virtual_screen::broker::relay::SeatRelay::bind streaming_host_virtual_screen::desktop::DesktopCapture::open
+rust.base	abi.display	streaming_host_virtual_screen::desktop::Source::parse streaming_host_virtual_screen::provider::VirtualScreenCapture::open_seat
+rust.base	abi.encoder	streaming_host_encode::pinned_version
+rust.base	abi.keymap	streaming_host_input::managed::Mapping::activate streaming_host_input::managed::Mapping::selected streaming_host_input::managed::keys
+rust.base	local.devices	streaming_host_input_devices::evdev
+rust.base	abi.logs	streaming_host_plugins::logging::owner::core streaming_host_plugins::logging::owner::install_core_source
+rust.base	owner.shared	streaming_host_plugins::protected::portable_core_store
+rust.base	abi.diagnostics	streaming_host_sdk::lifecycle::ProviderContext::gamepad streaming_host_sdk::lifecycle::ProviderContext::with_gamepad
+rust.base	abi.capture	streaming_host_sdk::stream::CaptureProvider::set_local_editor streaming_host_sdk::stream::local::LocalFrames::accepts streaming_host_sdk::stream::local::LocalFrames::complete
+rust.base	abi.capture	streaming_host_sdk::stream::local::LocalFrames::edit streaming_host_sdk::stream::local::LocalFrames::forward streaming_host_sdk::stream::local::LocalFrames::new
+rust.base	abi.capture	streaming_host_sdk::stream::local::LocalFrames::process streaming_host_sdk::stream::local::LocalFrames::receive streaming_host_sdk::stream::local::LocalFrames::receive_pixels
+rust.base	abi.capture	streaming_host_sdk::stream::local::Pixels::file streaming_host_sdk::stream::local::Pixels::sequence streaming_host_sdk::stream::local::Pixels::size
+rust.base	abi.capture	streaming_host_sdk::stream::local::Pixels::timestamp_ns streaming_host_sdk::stream::shared_texture::Offer::accepts streaming_host_sdk::stream::shared_texture::Offer::output
+rust.base	abi.capture	streaming_host_sdk::stream::shared_texture::Offer::receive streaming_host_sdk::stream::shared_texture::Offer::send streaming_host_sdk::stream::shared_texture::Picture::complete
+rust.base	abi.capture	streaming_host_sdk::stream::shared_texture::Picture::confirm streaming_host_sdk::stream::shared_texture::Picture::processed streaming_host_sdk::stream::shared_texture::Picture::receive
+rust.base	abi.capture	streaming_host_sdk::stream::shared_texture::Picture::send
+rust.base	abi.registry	streaming_host_services::encoder::EncoderVideo::has_pending_output streaming_host_services::encoder::EncoderVideo::request_output_and_wake
+rust.base	abi.network	streaming_host_services::plugin_network::PluginNetworkGrants::allow_remote_management streaming_host_services::plugin_network::PluginNetworkGrants::allow_remote_streaming
+rust.base	abi.desktop	streaming_host_services::retained_gamepad::Backend::apply streaming_host_services::retained_gamepad::Backend::attach streaming_host_services::retained_gamepad::Backend::feedback
+rust.base	abi.desktop	streaming_host_services::retained_gamepad::Backend::park streaming_host_services::retained_gamepad::Retained::attach streaming_host_services::retained_gamepad::Retained::start
+rust.base	abi.desktop	streaming_host_services::retained_gamepad::Route::apply streaming_host_services::retained_gamepad::Route::feedback streaming_host_services::retained_gamepad::Route::park
+rust.base	abi.desktop	streaming_host_services::retained_gamepad::single::SinglePlayer::new
+rust.base	abi.libraries	streaming_host_steam_library::indexed_roots
+rust.base	abi.console	streaming_host_web_console::Console::files
+rust.base	abi.updates	streaming_updates::cache::get streaming_updates::cache::put streaming_updates::open_recovering
+value.public	local.bridge	streaming_client_input::policy::menu::MENU_OPEN streaming_host_apollo::CONSOLE_PREFERENCES streaming_host_plugins::logging::owner::CAPTURE
+value.public	local.bridge	streaming_host_plugins::logging::owner::CLIENTS streaming_host_plugins::logging::owner::CORE streaming_host_plugins::logging::owner::DISPLAY
+value.public	local.bridge	streaming_host_plugins::logging::owner::ENCODER streaming_host_plugins::logging::owner::SERVICE streaming_host_plugins::logging::owner::SESSION
+value.public	local.bridge	streaming_host_sdk::stream::shared_texture::CAPTURE streaming_host_sdk::stream::shared_texture::ENCODE streaming_host_sdk::stream::shared_texture::FORMAT
+value.public	local.bridge	streaming_host_sdk::stream::shared_texture::PROCESS streaming_host_seat_helpers::RELEASE_PREFIX streaming_host_seat_helpers::SEAT_EXECUTABLE
+value.public	local.bridge	streaming_host_seat_helpers::WORKER_SCRIPT

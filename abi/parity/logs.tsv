@@ -16,3 +16,5 @@ host-plugins	streaming_host_plugins::logging::diagnostics::Diagnostics::snapshot
 host-plugins	streaming_host_plugins::logging::diagnostics::Diagnostics::start	lifecycle	logs.diagnostics.start	Start the process-wide trace collector and journal in the supplied directory or the configured store directory.
 host-plugins	streaming_host_plugins::parse_log_level	direct	logs.parse_log_level	Decode numeric or named thresholds using the SDK's saved-level parser.
 host-plugins	streaming_host_plugins::set_diagnostic_factory	callback	logs.factory.peer	Install a process-wide owner-aware logs.record callback. The logs.factory.store variant routes to a retained LogStore.
+host-plugins	streaming_host_plugins::logging::owner::core	owner	logs.record	The logger resolves the core source when constructing the record.
+host-plugins	streaming_host_plugins::logging::owner::install_core_source	owner	logs.@open	Only the embedding application sets the core diagnostic identity before logging.

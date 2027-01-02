@@ -113,10 +113,7 @@ pub fn portable_core_store(directory: &Path) -> Result<Arc<dyn ProtectedStateSto
                 if m.is_file()
                     && m.uid() == uid
                     && m.nlink() == 1
-                    && m.mode() & 0o7777 == 0o600 =>
-            {
-                ()
-            }
+                    && m.mode() & 0o7777 == 0o600 => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             _ => return Err("portable state needs private regular files (0600)".into()),
         }
