@@ -62,6 +62,60 @@ impl Topology {
         self.paths.iter().any(|path| target.matches(path))
     }
 
+    /// Apply Windows per-monitor DPI scaling (CCD -3 / -4, mirroring Vibepollo)
+    /// to the active Sunshine virtual display source path, clamped to the
+    /// supported [min_scale_rel..=max_scale_rel] range reported by Windows.
+    pub(super) fn apply_dpi_scale(
+        &self,
+        target: Target,
+        target_percent: u32,
+    ) -> Result<(u32, u32), i32> {
+        let path = self
+            .paths
+            .iter()
+            .find(|path| target.matches(path))
+            .ok_or(1168)?; // ERROR_NOT_FOUND
+        let mut get = DpiScaleGet {
+            header: header(
+                DISPLAYCONFIG_DEVICE_INFO_TYPE(-3),
+                path.sourceInfo.adapterId,
+                path.sourceInfo.id,
+                size_of::<DpiScaleGet>(),
+            ),
+            min_scale_rel: 0,
+            cur_scale_rel: 0,
+            max_scale_rel: 0,
+        };
+        // SAFETY: header describes the allocated 32-byte GET_DPI_SCALE buffer.
+        let get_rc = unsafe { DisplayConfigGetDeviceInfo(&raw mut get.header) };
+        if get_rc != 0 {
+            return Err(get_rc);
+        }
+        let Some((desired_rel, applied_pct, rec_pct)) =
+            compute_dpi_scale(target_percent, get.min_scale_rel, get.max_scale_rel)
+        else {
+            return Err(13); // ERROR_INVALID_DATA
+        };
+        if get.cur_scale_rel == desired_rel {
+            return Ok((applied_pct, rec_pct));
+        }
+        let set = DpiScaleSet {
+            header: header(
+                DISPLAYCONFIG_DEVICE_INFO_TYPE(-4),
+                path.sourceInfo.adapterId,
+                path.sourceInfo.id,
+                size_of::<DpiScaleSet>(),
+            ),
+            scale_rel: desired_rel,
+        };
+        // SAFETY: header describes the initialized 24-byte SET_DPI_SCALE buffer.
+        let set_rc = unsafe { DisplayConfigSetDeviceInfo(&raw const set.header) };
+        if set_rc != 0 {
+            return Err(set_rc);
+        }
+        Ok((applied_pct, rec_pct))
+    }
+
     pub(super) fn output(&self, target: Target) -> Result<Option<(Published, u16)>, Failure> {
         let mut paths = self.paths.iter().filter(|path| target.matches(path));
         let Some(path) = paths.next() else {
@@ -635,6 +689,39 @@ fn read_string(buffer: &[u16]) -> Option<String> {
     String::from_utf16(&buffer[..end]).ok()
 }
 
+const DPI_SCALE_TABLE: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+#[repr(C)]
+struct DpiScaleGet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    min_scale_rel: i32,
+    cur_scale_rel: i32,
+    max_scale_rel: i32,
+}
+
+#[repr(C)]
+struct DpiScaleSet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    scale_rel: i32,
+}
+
+fn compute_dpi_scale(target_percent: u32, min_rel: i32, max_rel: i32) -> Option<(i32, u32, u32)> {
+    if min_rel > max_rel {
+        return None;
+    }
+    let rec_idx = i32::try_from(-i64::from(min_rel)).ok()?;
+    let rec_pct = *DPI_SCALE_TABLE.get(usize::try_from(rec_idx).ok()?)?;
+    let target_idx = DPI_SCALE_TABLE
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, pct)| target_percent.abs_diff(**pct))?
+        .0 as i32;
+    let desired_rel = (target_idx - rec_idx).clamp(min_rel, max_rel);
+    let applied_idx = usize::try_from(rec_idx + desired_rel).ok()?;
+    let applied_pct = *DPI_SCALE_TABLE.get(applied_idx)?;
+    Some((desired_rel, applied_pct, rec_pct))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -749,5 +836,19 @@ mod tests {
         );
         let (alone, target) = fixture(&[(0, 0)]);
         assert!(alone.same_peers(&alone.corner_layout(target).unwrap().0));
+    }
+
+    #[test]
+    fn dpi_scale_clamps_to_windows_reported_bounds() {
+        assert_eq!(size_of::<DpiScaleGet>(), 32);
+        assert_eq!(size_of::<DpiScaleSet>(), 24);
+        // 2532x1170 caps at max_rel=3 (175%, recommended 100%).
+        assert_eq!(compute_dpi_scale(200, 0, 3), Some((3, 175, 100)));
+        // 2752x2064 allows 200% (max_rel=4, recommended 100%).
+        assert_eq!(compute_dpi_scale(200, 0, 4), Some((4, 200, 100)));
+        // Display recommending 150% (min_rel=-2) targeting 200% -> rel=+2.
+        assert_eq!(compute_dpi_scale(200, -2, 4), Some((2, 200, 150)));
+        // Invalid inverted bounds are rejected.
+        assert_eq!(compute_dpi_scale(200, 3, 1), None);
     }
 }

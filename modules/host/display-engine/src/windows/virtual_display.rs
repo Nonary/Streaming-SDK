@@ -267,7 +267,7 @@ pub fn prepare_with_layout(
         request,
         logger,
         cancelled,
-        move |selection| native::open(selection, identity),
+        move |selection| native::open(selection, identity, layout.scale),
         super::TOPOLOGY_RESOURCE,
         display_id,
     )
@@ -316,6 +316,7 @@ trait Backend: 'static {
         logger: &Logger,
         stop: &Stop,
     ) -> Result<(), String>;
+    fn apply_scale(&self, _lease: &Self::Lease, _logger: &Logger) {}
     fn release(&self, lease: &Self::Lease) -> Result<(), Failure>;
 }
 
@@ -573,6 +574,9 @@ fn complete_settings<B: Backend>(
             )
             .for_operation(PREPARE, FailureAction::UseFallback),
         );
+    }
+    if let Some(lease) = active.lease.as_ref() {
+        active.backend.apply_scale(lease, logger);
     }
     stop.check().map_err(|_| Failure::Cancelled)?;
     let mut hdr_enabled = false;

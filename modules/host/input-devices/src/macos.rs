@@ -18,12 +18,7 @@ pub use quartz::{desktop_input_available, position_on_display};
 #[cfg(test)]
 mod tests;
 
-pub(super) fn decode_text(bytes: &[u8]) -> Packet {
-    match std::str::from_utf8(bytes).ok().and_then(KeyboardText::new) {
-        Some(text) => Packet::Event(InputEvent::Text(text)),
-        None => Packet::Invalid,
-    }
-}
+pub(super) use crate::decode_text;
 
 /// Share one instance across all connections to the same desktop.
 #[derive(Clone, Default)]

@@ -228,7 +228,11 @@ impl AdminService {
     pub fn sync_game_libraries(&self) -> Result<(), Error> {
         let settings = self.console.pairing.config.snapshot()?.value;
         let logger = streaming_host_module_state::diagnostic_logger(crate::log_owner::core());
-        for provider in ["steam", "lutris"] {
+        #[cfg(target_os = "linux")]
+        let providers = ["steam", "lutris"];
+        #[cfg(not(target_os = "linux"))]
+        let providers = ["steam"];
+        for provider in providers {
             let enabled = |key: &str| {
                 settings
                     .option(&format!("{provider}_{key}"))

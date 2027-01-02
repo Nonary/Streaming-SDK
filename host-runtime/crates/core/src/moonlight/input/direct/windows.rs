@@ -7,9 +7,12 @@ use std::{io, sync::OnceLock};
 use streaming_host_device_output::{Pointer, Request};
 use streaming_host_sdk::logging::Logger;
 use windows_sys::Win32::{
-    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+    System::{
+        LibraryLoader::{GetModuleHandleW, GetProcAddress},
+        StationsAndDesktops::{CloseDesktop, OpenInputDesktop, SetThreadDesktop},
+    },
     UI::{
-        Controls::{HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO},
+        Controls::{HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO},
         WindowsAndMessaging::*,
     },
 };
@@ -63,7 +66,8 @@ impl Device {
         let api = functions().ok_or(io::ErrorKind::Unsupported)?;
         let count = if kind == PT_TOUCH { CONTACTS as u32 } else { 1 };
         // SAFETY: the device type and its nonzero maximum contact count agree.
-        let handle = unsafe { (api.create)(kind, count, POINTER_FEEDBACK_NONE) };
+        // Use POINTER_FEEDBACK_DEFAULT (matching Vibepollo) so RDP sessions hide the cursor on touch.
+        let handle = unsafe { (api.create)(kind, count, POINTER_FEEDBACK_DEFAULT) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -76,10 +80,30 @@ impl Device {
     fn send(&self, frame: &[POINTER_TYPE_INFO]) -> io::Result<()> {
         // SAFETY: this device owns the live handle and the complete array of
         // correctly tagged touch or pen records remains live through the call.
-        if unsafe { (self.api.inject)(self.handle as _, frame.as_ptr(), frame.len() as u32) } == 0 {
-            return Err(io::Error::last_os_error());
+        if unsafe { (self.api.inject)(self.handle as _, frame.as_ptr(), frame.len() as u32) } != 0 {
+            return Ok(());
         }
-        Ok(())
+        // Mirror Vibepollo's single desktop-sync retry on desktop transitions (e.g. UAC).
+        if sync_thread_desktop()
+            && unsafe { (self.api.inject)(self.handle as _, frame.as_ptr(), frame.len() as u32) }
+                != 0
+        {
+            return Ok(());
+        }
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn sync_thread_desktop() -> bool {
+    // SAFETY: OpenInputDesktop returns a handle owned by this call and closed before returning.
+    unsafe {
+        let desktop = OpenInputDesktop(0, 0, 0x01FF);
+        if desktop.is_null() {
+            return false;
+        }
+        let ok = SetThreadDesktop(desktop) != 0;
+        let _ = CloseDesktop(desktop);
+        ok
     }
 }
 

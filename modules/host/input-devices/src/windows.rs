@@ -121,6 +121,19 @@ impl WindowsInput {
                 };
                 self.set_held(HeldInput::Key(vk), pressed)
             }
+            InputEvent::Text(text) => {
+                // Mirror Vibepollo's UTF-16 KEYEVENTF_UNICODE injection: send all down events
+                // followed by all up events so ASCII, Unicode, and emoji surrogate pairs work.
+                let output = self.output()?;
+                let (units, count) = utf16_units(text.as_str());
+                for &unit in &units[..count] {
+                    output.send(Event::unicode(unit, true))?;
+                }
+                for &unit in &units[..count] {
+                    output.send(Event::unicode(unit, false))?;
+                }
+                Ok(None)
+            }
             InputEvent::PointerButton { usage, pressed } => {
                 if button(usage).is_none() {
                     return Ok(Some(
@@ -290,6 +303,18 @@ fn button(usage: u16) -> Option<VIRTUAL_KEY> {
     })
 }
 
+fn utf16_units(text: &str) -> ([u16; streaming_host_sdk::stream::KeyboardText::MAX_BYTES], usize) {
+    let mut units = [0u16; streaming_host_sdk::stream::KeyboardText::MAX_BYTES];
+    let mut count = 0;
+    for unit in text.encode_utf16() {
+        if count < units.len() {
+            units[count] = unit;
+            count += 1;
+        }
+    }
+    (units, count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +386,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(decision.disposition(), Disposition::Fulfilled);
+        // Verify UTF-16 encoding covers ASCII, BMP, and surrogate pairs without typing on the live desktop.
+        let (units, count) = utf16_units("aé🍎");
+        assert_eq!(count, 4);
+        assert_eq!(&units[..2], &['a' as u16, 'é' as u16]);
         assert!(input.held.is_empty());
         input.cleanup().unwrap();
         WindowsInput::open(logger).unwrap().cleanup().unwrap();

@@ -43,6 +43,14 @@ fn axis(bytes: &[u8]) -> Option<u16> {
         .then(|| (value.clamp(0., 1.) * 65535.).round() as u16)
 }
 
+fn optional_axis(bytes: &[u8]) -> Option<u16> {
+    let value = f32::from_le_bytes(bytes.try_into().ok()?);
+    if !value.is_finite() {
+        return Some(0);
+    }
+    Some((value.clamp(0., 1.) * 65535.).round() as u16)
+}
+
 pub fn decode(kind: u32, data: &[u8]) -> Option<Event> {
     if kind == ABSOLUTE {
         let [xh, xl, yh, yl, 0, 0, wh, wl, hh, hl] = *data else {
@@ -97,11 +105,11 @@ pub fn decode(kind: u32, data: &[u8]) -> Option<Event> {
         Sample {
             x: axis(&data[start..start + 4])?,
             y: axis(&data[start + 4..start + 8])?,
-            pressure: axis(&data[start + 8..start + 12])?,
+            pressure: optional_axis(&data[start + 8..start + 12])?,
             rotation: (rot != u16::MAX).then_some(rot % 360),
             tilt: (kind == PEN_PACKET && data[18] <= 90).then_some(data[18]),
-            major: axis(&data[20..24])?,
-            minor: axis(&data[24..28])?,
+            major: optional_axis(&data[20..24])?,
+            minor: optional_axis(&data[24..28])?,
         }
     };
     Some(Event::Contact {
@@ -275,6 +283,26 @@ mod tests {
                     ..
                 }
             }
+        ));
+        // Non-finite optional telemetry (iPadOS/VoidLink UITouch) clamps to 0 instead of dropping Phase::Down.
+        let mut nan_telemetry = payload;
+        nan_telemetry[16..20].copy_from_slice(&f32::NAN.to_le_bytes());
+        nan_telemetry[20..24].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        nan_telemetry[24..28].copy_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+        assert!(matches!(
+            decode(TOUCH_PACKET, &nan_telemetry),
+            Some(Event::Contact {
+                tool: Tool::Touch(42),
+                phase: Phase::Down,
+                sample: Sample {
+                    x: 32768,
+                    y: 65535,
+                    pressure: 0,
+                    major: 0,
+                    minor: 0,
+                    ..
+                }
+            })
         ));
         payload[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
         assert_eq!(decode(TOUCH_PACKET, &payload), None);
