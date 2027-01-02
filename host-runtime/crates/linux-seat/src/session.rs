@@ -257,10 +257,19 @@ fn prepare_steam(root: &Path, online: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub fn initialize(mut pipe: UnixStream, mode: &str) -> io::Result<Option<(UnixStream, Child)>> {
+pub fn initialize(
+    mut pipe: UnixStream,
+    mode: &str,
+) -> io::Result<Option<(UnixStream, Child, UnixStream)>> {
     rustix::stdio::dup2_stderr(io::stdout())?;
     rustix::stdio::dup2_stdout(fs::OpenOptions::new().write(true).open("/dev/null")?)?;
-    pipe.write_all(b"A")?;
+    let verification = if mode == "serve" {
+        pipe.write_all(b"V")?;
+        Some(verification::receive(&pipe)?)
+    } else {
+        pipe.write_all(b"A")?;
+        None
+    };
     let (width, height) = size()?;
     fs::DirBuilder::new().mode(0o700).create("/tmp/seat")?;
     fs::create_dir("/tmp/.X11-unix")?;
@@ -521,7 +530,11 @@ xprop -root >/dev/null
     if root.is_dir() && start_steam(&root, online).is_err() {
         warn("Private Steam startup was not confirmed. Standalone applications remain available");
     }
-    Ok(Some((pipe, compositor)))
+    Ok(Some((
+        pipe,
+        compositor,
+        verification.ok_or(io::ErrorKind::InvalidData)?,
+    )))
 }
 
 fn start_steam(root: &Path, online: bool) -> io::Result<()> {

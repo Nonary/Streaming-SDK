@@ -70,16 +70,17 @@ pub struct Registration {
 
 /// A qualification run may supply its own disposable state directory.
 pub fn configure(value: &OsStr, exe: PathBuf, state: Option<PathBuf>) -> io::Result<Registration> {
-    registration(value, exe, state, None)
+    registration(value, exe, state, None, None)
 }
 
 pub fn configure_with_settings(
+    verifier: VerifyServer,
     reader: streaming_host_sdk::settings::Reader,
     value: &OsStr,
     exe: PathBuf,
     state: Option<PathBuf>,
 ) -> io::Result<Registration> {
-    registration(value, exe, state, Some(reader))
+    registration(value, exe, state, Some(reader), Some(verifier))
 }
 
 fn registration(
@@ -87,6 +88,7 @@ fn registration(
     exe: PathBuf,
     state: Option<PathBuf>,
     reader: Option<streaming_host_sdk::settings::Reader>,
+    verifier: Option<VerifyServer>,
 ) -> io::Result<Registration> {
     if value != "1" || !AVAILABLE {
         let reason =
@@ -100,7 +102,7 @@ fn registration(
         status: managed_status(),
         device_status: |_| "session-worker",
         target: TARGET,
-        factory: factory_at(exe, state, reader),
+        factory: factory_at(exe, state, reader, verifier),
     })
 }
 
@@ -109,6 +111,7 @@ pub enum Invocation {
     Complete,
     Serve {
         pipe: UnixStream,
+        verification: UnixStream,
         feature: ClientFeature,
         lifetime: Lifetime,
     },
@@ -174,9 +177,10 @@ fn dispatch(args: &[String]) -> io::Result<Invocation> {
         [cmd, mode]
             if cmd == WORKER && matches!(mode.as_str(), "serve" | "check" | "steam-check") =>
         {
-            if let Some((pipe, compositor)) = session::initialize(channel()?, mode)? {
+            if let Some((pipe, compositor, verification)) = session::initialize(channel()?, mode)? {
                 return Ok(Invocation::Serve {
                     pipe,
+                    verification,
                     feature: feature(true),
                     lifetime: Lifetime {
                         _compositor: compositor,

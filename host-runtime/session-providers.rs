@@ -26,6 +26,7 @@ pub(super) fn configure(pairing: Pairing, _host: &NetworkHost) -> Result<(Pairin
             streaming_host_sdk::settings::PeerEdits::Deny,
         )?;
         let r = linux::configure_with_settings(
+            streaming_host_core::serve_desktop_verification,
             settings.clone(),
             &_value,
             std::env::current_exe()?,
@@ -183,6 +184,7 @@ pub(super) fn command(_args: &[String]) -> Result<bool, Error> {
         linux::Invocation::Complete => return Ok(true),
         linux::Invocation::Serve {
             pipe,
+            verification,
             feature,
             lifetime: _lifetime,
         } => {
@@ -191,6 +193,7 @@ pub(super) fn command(_args: &[String]) -> Result<bool, Error> {
             }
             let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(1024).unwrap()));
             let host = NetworkHost::new(audit, Arc::new(StderrEmergencyLog));
+            streaming_host_core::install_desktop_verification(verification)?;
             streaming_host_core::run_desktop_worker_with_ports(
                 pipe,
                 host,

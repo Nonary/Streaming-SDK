@@ -20,6 +20,8 @@ mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod desktop_identity;
 pub use config::{NetworkOptions, WebUiAccess};
+#[cfg(target_os = "linux")]
+pub use desktop_identity::{install_desktop_verification, serve_desktop_verification};
 mod pairing_policy;
 pub use pairing_policy::{HostData, install_host_data};
 

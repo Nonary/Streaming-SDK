@@ -32,6 +32,8 @@ mod profile;
 mod providers;
 mod registration;
 mod session;
+mod verification;
+type VerifyServer = fn(UnixStream) -> io::Result<()>;
 #[path = "../../multiuser/src/viewer.rs"]
 pub mod viewer;
 pub use providers::{Input, Screen};
@@ -52,6 +54,7 @@ fn factory_at(
     exe: PathBuf,
     state: Option<PathBuf>,
     reader: Option<streaming_host_sdk::settings::Reader>,
+    verifier: Option<VerifyServer>,
 ) -> DesktopWorkerFactory {
     Box::new(move |id, mode, _settings| {
         let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
@@ -75,6 +78,9 @@ fn factory_at(
             Some((profile, mask, online)),
         )
         .inspect_err(|_| warn("The private worker could not be created"))?;
+        if let (Some(serve), Some(channel)) = (verifier, child.verification.take()) {
+            serve(channel)?;
+        }
         // The worker cannot launch a game until its first exchange.
         if let Some(mount) = &child._pads
             && mask != 0
@@ -357,7 +363,7 @@ fn start(
     // Nothing, including a Steam command or a launch request, is replayed.
     let limit = Instant::now() + Duration::from_secs(5);
     let mut delay = Duration::from_millis(40);
-    let (socket, child) = loop {
+    let (socket, child, verification) = loop {
         let (mut socket, worker) = UnixStream::pair()?;
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut child = cmd.stdin(Stdio::from(OwnedFd::from(worker))).spawn()?;
@@ -365,7 +371,17 @@ fn start(
         let mut ack = [0];
         let result = socket.read_exact(&mut ack);
         if result.is_ok() && ack == *b"A" {
-            break (socket, child);
+            break (socket, child, None);
+        }
+        if result.is_ok() && ack == *b"V" && mode == "serve" {
+            match verification::offer(&socket) {
+                Ok(channel) => break (socket, child, Some(channel)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            }
         }
         let early = result
             .as_ref()
@@ -400,6 +416,7 @@ fn start(
         delay = (delay * 2).min(Duration::from_millis(500));
     };
     Ok(Worker {
+        verification,
         socket,
         child,
         _profile: profile,
@@ -410,6 +427,7 @@ fn start(
 }
 
 struct Worker {
+    verification: Option<UnixStream>,
     socket: UnixStream,
     child: Child,
     _pads: Option<pads::Mount>,

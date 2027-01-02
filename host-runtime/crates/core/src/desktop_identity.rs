@@ -107,6 +107,16 @@ pub(crate) fn verify() -> io::Result<u32> {
 }
 
 pub(crate) fn restrict(command: &mut Command) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(channel) = broker::WORKER.get() {
+        let uid = ids()?;
+        let runtime = fs::symlink_metadata(format!("/run/user/{uid}"))?;
+        if !runtime.is_dir() || runtime.uid() != uid || runtime.mode() & 0o077 != 0 {
+            return Err(denied());
+        }
+        broker::check(channel)?;
+        return confine(command, uid);
+    }
     confine(command, verify()?)
 }
 
@@ -165,6 +175,111 @@ fn confine(command: &mut Command, uid: u32) -> io::Result<()> {
     let _ = uid;
     Ok(())
 }
+
+// The isolated Linux worker has a private /run and remapped ownership. Only
+// the original console can check logind. No username or UID comes off the wire.
+#[cfg(target_os = "linux")]
+mod broker {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        sync::{Mutex, OnceLock},
+        time::Duration,
+    };
+    pub(super) static WORKER: OnceLock<Mutex<UnixStream>> = OnceLock::new();
+
+    pub(super) fn check(channel: &Mutex<UnixStream>) -> io::Result<()> {
+        let mut stream = channel.lock().map_err(|_| denied())?;
+        let mut result = [0];
+        if stream
+            .write_all(b"?")
+            .and_then(|_| stream.read_exact(&mut result))
+            .is_err()
+        {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return Err(denied());
+        }
+        if result != [1] {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    fn respond(mut stream: UnixStream, mut verified: impl FnMut() -> bool) {
+        let mut request = [0];
+        while stream.read_exact(&mut request).is_ok() && request == *b"?" {
+            if stream.write_all(&[u8::from(verified())]).is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Run outside the seat. Recheck the original active login for every
+    /// launch, preparation and cleanup command, never cache an approval.
+    pub fn serve_desktop_verification(stream: UnixStream) -> io::Result<()> {
+        let uid = verify()?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        std::thread::Builder::new()
+            .name("desktop-identity".into())
+            .spawn(move || respond(stream, || verify().ok() == Some(uid)))?;
+        Ok(())
+    }
+
+    /// Called once by the verified private worker entry point, never by the
+    /// normal host. Its peer must be the same account outside the PID namespace.
+    #[allow(unsafe_code)]
+    pub fn install_desktop_verification(stream: UnixStream) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // SO_PEERCRED returns pid 0 for a peer outside our PID namespace.
+        // Read it as libc::pid_t, not a nonzero Pid.
+        let mut peer = libc::ucred {
+            pid: -1,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: the descriptor is live and both output buffers match SO_PEERCRED.
+        let result = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut peer).cast(),
+                &mut len,
+            )
+        };
+        if result != 0
+            || len as usize != size_of::<libc::ucred>()
+            || std::process::id() != 2
+            || peer.uid != ids()?
+            || peer.pid != 0
+        {
+            return Err(denied());
+        }
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        WORKER.set(Mutex::new(stream)).map_err(|_| denied())
+    }
+    #[test]
+    fn approval_is_never_reused_after_logout_or_channel_loss() {
+        let (parent, worker) = UnixStream::pair().unwrap();
+        let channel = Mutex::new(worker);
+        let thread = std::thread::spawn(move || {
+            let mut first = true;
+            respond(parent, || std::mem::take(&mut first))
+        });
+        check(&channel).unwrap();
+        assert!(check(&channel).is_err());
+        drop(channel);
+        thread.join().unwrap();
+        let (parent, worker) = UnixStream::pair().unwrap();
+        drop(parent);
+        assert!(check(&Mutex::new(worker)).is_err());
+    }
+}
+#[cfg(target_os = "linux")]
+pub use broker::{install_desktop_verification, serve_desktop_verification};
 
 #[cfg(test)]
 mod tests {
