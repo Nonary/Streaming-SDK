@@ -500,6 +500,8 @@ impl WinrtCapture {
             "Windows could not create the Graphics Capture session",
             result.pool.CreateCaptureSession(&result.item),
         )?;
+        // Suppress the Windows 11 capture border where supported (best-effort on older builds).
+        let _ = session.SetIsBorderRequired(false);
         result.session = Some(session);
         checked(
             "Windows could not start the Graphics Capture session",

@@ -257,9 +257,16 @@ fn keyboard(vk: u16, pressed: bool) -> INPUT {
     if !pressed {
         flags |= KEYEVENTF_KEYUP;
     }
-    // Use virtual keys so Windows applies the destination keyboard layout.
-    // Navigation keys, right Ctrl/Alt, and the other E0 keys use extended form.
-    if matches!(vk, 0x21..=0x28 | 0x2c..=0x2e | 0x5b..=0x5c | 0x6f | 0x90 | 0xa3 | 0xa5) {
+    // Use virtual keys so Windows applies the destination keyboard layout,
+    // and populate hardware scancodes (matching Vibepollo) for DirectInput games.
+    let scan = if matches!(vk, 0x13 | 0x5b | 0x5c) {
+        0
+    } else {
+        // SAFETY: MapVirtualKeyW is a pure table lookup with no borrowed pointers.
+        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16 }
+    };
+    // Navigation keys, right Ctrl/Alt, Win/Apps, and other E0 keys use extended form.
+    if matches!(vk, 0x21..=0x28 | 0x2c..=0x2e | 0x5b..=0x5d | 0x6f | 0x90 | 0xa3 | 0xa5) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     INPUT {
@@ -267,6 +274,7 @@ fn keyboard(vk: u16, pressed: bool) -> INPUT {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
                 dwFlags: flags,
                 ..Default::default()
             },
@@ -300,15 +308,21 @@ mod tests {
         let up = Event::unicode('A' as u16, false);
         assert_eq!(down.count(), Some(1));
         assert_eq!(up.count(), Some(1));
-        let invalid = Event {
-            x: 1,
-            ..down
-        };
+        let invalid = Event { x: 1, ..down };
         assert_eq!(invalid.count(), None);
-        let invalid_down = Event {
-            down: 2,
-            ..down
-        };
+        let invalid_down = Event { down: 2, ..down };
         assert_eq!(invalid_down.count(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keyboard_sets_scancode_and_extended_flag_for_apps_key() {
+        let a = keyboard(0x41, true);
+        let apps = keyboard(0x5d, true);
+        // SAFETY: Both INPUT values were just initialized with r#type == INPUT_KEYBOARD.
+        unsafe {
+            assert_ne!(a.Anonymous.ki.wScan, 0);
+            assert_ne!(apps.Anonymous.ki.dwFlags & KEYEVENTF_EXTENDEDKEY, KEYBD_EVENT_FLAGS(0));
+        }
     }
 }

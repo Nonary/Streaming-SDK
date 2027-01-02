@@ -65,12 +65,20 @@ pub enum Packet {
 /// retain the original opaque 32-bit pointer ID.
 pub const SECOND_TOUCHPAD: u32 = 1 << 31;
 
+fn decode_text(bytes: &[u8]) -> Packet {
+    use streaming_host_sdk::stream::KeyboardText;
+    match std::str::from_utf8(bytes).ok().and_then(KeyboardText::new) {
+        Some(text) => Packet::Event(InputEvent::Text(text)),
+        None => Packet::Invalid,
+    }
+}
+
 pub fn decode(kind: u32, data: &[u8]) -> Packet {
     let axis = |high, low| i32::from(i16::from_be_bytes([high, low]));
     use InputEvent::*;
     Packet::Event(match (kind, data) {
-        (3 | 4, [flags, key, prefix, modifiers, 0, 0])
-            if *flags <= 1 && *modifiers <= 15 && *prefix == 0x80 =>
+        (3 | 4, [flags, key, prefix, modifiers, _, _])
+            if *flags <= 1 && *modifiers <= 15 && (*prefix == 0x80 || *prefix == 0x00) =>
         {
             let Some(&(_, usage, _)) = keys().iter().find(|(vk, _, _)| vk == key) else {
                 return Packet::Unsupported;
@@ -80,8 +88,7 @@ pub fn decode(kind: u32, data: &[u8]) -> Packet {
                 pressed: kind == 3,
             }
         }
-        #[cfg(target_os = "macos")]
-        (0x17, bytes) => return macos::decode_text(bytes),
+        (0x17, bytes) => return decode_text(bytes),
         (7, [xh, xl, yh, yl]) => PointerMove {
             dx: axis(*xh, *xl),
             dy: axis(*yh, *yl),
@@ -1133,6 +1140,23 @@ mod tests {
         let logger = Logger::stderr("moonlight-input-test");
         let mut provider = LinuxInput::open(logger, false).expect("open keyboard and mouse");
         provider.cleanup().expect("release the devices");
+    }
+
+    #[test]
+    fn utf8_text_and_relaxed_key_packets_decode_cross_platform() {
+        let Packet::Event(InputEvent::Text(text)) = decode(0x17, "abc🍎".as_bytes()) else {
+            panic!("expected decoded UTF-8 text packet");
+        };
+        assert_eq!(text.as_str(), "abc🍎");
+        assert!(matches!(decode(0x17, &[0xf0, 0x9f]), Packet::Invalid));
+        assert!(matches!(decode(0x17, &[b'a'; 33]), Packet::Invalid));
+        assert!(matches!(
+            decode(3, &[0, 0x41, 0x00, 0, 0, 0]),
+            Packet::Event(InputEvent::Key {
+                usage: 4,
+                pressed: true
+            })
+        ));
     }
 }
 #[cfg(target_os = "linux")]
