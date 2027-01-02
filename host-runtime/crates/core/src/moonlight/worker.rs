@@ -949,8 +949,19 @@ fn worker_audio_retries_late_devices_but_never_extends_spent_budget() {
 /// Only called after the distribution verifies the worker token, interactive
 /// session, private pipe server and the exclusive selector's local capability.
 pub fn run_desktop_worker(
+    pipe: impl Read + Write,
+    host: NetworkHost,
+    configure: impl FnOnce(Pairing) -> Result<Pairing, Error>,
+) -> Result<(), Error> {
+    run_desktop_worker_with_ports(pipe, host, |_| None, configure)
+}
+
+/// The installed provider may reserve a standard port group for an
+/// authenticated peer. Neither the client nor an app supplies port numbers.
+pub fn run_desktop_worker_with_ports(
     mut pipe: impl Read + Write,
     host: NetworkHost,
+    port_base: impl FnOnce(IpAddr) -> Option<u16>,
     configure: impl FnOnce(Pairing) -> Result<Pairing, Error>,
 ) -> Result<(), Error> {
     let (setup, initial) = match read(&mut pipe)? {
@@ -1001,14 +1012,21 @@ pub fn run_desktop_worker(
         };
         let pairing = Arc::new(pairing);
         stage = WorkerStage::Route;
-        let bind = SocketAddr::new(local_ip("0.0.0.0".parse()?, setup.peer)?, 0);
+        let ip = local_ip("0.0.0.0".parse()?, setup.peer)?;
+        let (base, control) = match port_base(setup.peer) {
+            None => (0, 0),
+            Some(base @ 1024..=65514) => (base, base + 21),
+            Some(_) => return Err("Invalid desktop stream port base".into()),
+        };
+        let bind = SocketAddr::new(ip, base);
+        let rtsp = SocketAddr::new(ip, control);
         let mut grants = streaming_host_services::PluginNetworkGrants::default();
-        grants.allow_rtsp(bind, [setup.peer]);
+        grants.allow_rtsp(rtsp, [setup.peer]);
         let network = host.plugin_network(crate::log_owner::core(), grants);
         stage = WorkerStage::Listener;
         let sessions = Sessions::start(
             (bind, 0),
-            bind,
+            rtsp,
             host,
             &network,
             &pairing,

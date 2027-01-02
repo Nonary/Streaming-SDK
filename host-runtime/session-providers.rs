@@ -191,20 +191,25 @@ pub(super) fn command(_args: &[String]) -> Result<bool, Error> {
             }
             let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(1024).unwrap()));
             let host = NetworkHost::new(audit, Arc::new(StderrEmergencyLog));
-            streaming_host_core::run_desktop_worker(pipe, host, |pairing| {
-                #[cfg(feature = "bundled")]
-                let pairing = pairing.with_client_protocol(
-                    streaming_host_apollo::MODULE_ID,
-                    streaming_host_apollo::Apollo,
-                )?;
-                let mut pairing = pairing;
-                pairing.register_linux_desktop(
-                    linux::ID,
-                    linux::Screen::open,
-                    linux::Input::open,
-                )?;
-                pairing.with_client_feature(feature)
-            })?;
+            streaming_host_core::run_desktop_worker_with_ports(
+                pipe,
+                host,
+                linux::port_policy()?,
+                |pairing| {
+                    #[cfg(feature = "bundled")]
+                    let pairing = pairing.with_client_protocol(
+                        streaming_host_apollo::MODULE_ID,
+                        streaming_host_apollo::Apollo,
+                    )?;
+                    let mut pairing = pairing;
+                    pairing.register_linux_desktop(
+                        linux::ID,
+                        linux::Screen::open,
+                        linux::Input::open,
+                    )?;
+                    pairing.with_client_feature(feature)
+                },
+            )?;
             return Ok(true);
         }
     }

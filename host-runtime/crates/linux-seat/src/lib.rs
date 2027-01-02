@@ -20,7 +20,7 @@ use streaming_host_sdk::{
 
 mod connectivity;
 pub use connectivity::fields;
-pub use registration::configure_with_settings;
+pub use registration::{configure_with_settings, port_policy};
 mod image;
 #[cfg(seat_native)]
 mod native;
@@ -222,6 +222,11 @@ fn start(
             "--dir",
             &runtime,
         ]);
+    if mode == "serve"
+        && let Some(group) = env::var_os(registration::PORT_GROUP)
+    {
+        cmd.env(registration::PORT_GROUP, group);
+    }
     if check && env::var_os("AMATERASU_SEAT_CHECK_CADENCE").is_some() {
         cmd.env("SEAT_CHECK_CADENCE", "1");
     }

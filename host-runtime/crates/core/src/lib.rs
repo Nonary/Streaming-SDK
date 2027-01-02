@@ -46,7 +46,7 @@ mod moonlight;
 #[cfg(moonlight_host)]
 pub use moonlight::extensions::ClientFeature;
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
-pub use moonlight::worker::{DesktopChannel, run_desktop_worker};
+pub use moonlight::worker::{DesktopChannel, run_desktop_worker, run_desktop_worker_with_ports};
 use streaming_host_module_state::logging::owner as log_owner;
 pub use streaming_sdk::logs as logging;
 mod pairing;

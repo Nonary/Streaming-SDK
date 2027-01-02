@@ -15,6 +15,10 @@ In Amaterasu’s **Multiuser** plugin settings, **Automatic** (default) requests
 
 **Always offline** keeps Steam and its games on loopback only. Neither choice changes the console profile or switches a running desktop. End the isolated desktop and start a new one to apply changes. Steam still needs a remembered login and may require interactive sign-in. Qualification checks always stay offline.
 
+## Firewall-limited clients
+
+By default the worker binds ephemeral ports. To reserve one predictable group for a paired client with a stable IP, set `AMATERASU_SEAT_PORT_GROUP=192.0.2.1:49020` on the host service, replacing the example address with the client IP. For that peer only, permit TCP base + 21 (49041) and UDP base + 9 through + 11 (49029–49031) to the host. Other peers keep ephemeral ports. This does not grant pairing or launch access. A busy group fails the launch rather than silently picking blocked ports.
+
 ## Setup and checks
 
 Build with KWin and Qt 6 development headers, XCB with XTEST, GBM, EGL, GLESv2 and optionally FUSE 3 for gamepads. The private session needs bubblewrap with overlay support, KWin Wayland, Xwayland, PipeWire, WirePlumber and PulseAudio tools. The system needs the host's Virtual Screen driver and a compatible render node.

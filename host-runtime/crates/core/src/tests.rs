@@ -3090,6 +3090,18 @@ fn one_pin_routes_only_verified_desktop_requests_to_the_worker() {
     check_desktop_requests(simulated_desktop);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_worker_reserves_the_configured_rtsp_group_and_releases_it() {
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let base = port.checked_sub(21).unwrap();
+    drop(tcp);
+    let address =
+        check_desktop_requests(move |feature| simulated_desktop_port(feature, Some(base)));
+    assert_eq!(address.port(), port);
+}
+
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 fn check_desktop_requests(
     launch: impl Fn(ClientFeature) -> std::io::Result<streaming_host_sdk::session::WorkerChannel>
@@ -3292,20 +3304,33 @@ fn trusted_desktop_callback_routes_an_authenticated_launch_and_retires_its_chann
 fn simulated_desktop(
     feature: ClientFeature,
 ) -> std::io::Result<streaming_host_sdk::session::WorkerChannel> {
+    simulated_desktop_port(feature, None)
+}
+
+#[cfg(target_os = "linux")]
+fn simulated_desktop_port(
+    feature: ClientFeature,
+    base: Option<u16>,
+) -> std::io::Result<streaming_host_sdk::session::WorkerChannel> {
     let (mut parent, child) = std::os::unix::net::UnixStream::pair()?;
     thread::spawn(move || {
         let host = NetworkHost::new(
             Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(32).unwrap())),
             Arc::new(StderrEmergencyLog),
         );
-        crate::moonlight::worker::run_desktop_worker(child, host, |p| {
-            let p = apollo::install(p);
-            client_integration::disable_capture(&p)?;
-            p.with_client_feature(ClientFeature {
-                capability: || Some("isolated"),
-                ..feature
-            })
-        })
+        crate::moonlight::worker::run_desktop_worker_with_ports(
+            child,
+            host,
+            |_| base,
+            |p| {
+                let p = apollo::install(p);
+                client_integration::disable_capture(&p)?;
+                p.with_client_feature(ClientFeature {
+                    capability: || Some("isolated"),
+                    ..feature
+                })
+            },
+        )
         .unwrap();
     });
     Ok(Box::new(move |bytes, timeout, reply| {

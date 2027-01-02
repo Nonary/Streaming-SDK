@@ -5,6 +5,34 @@ use std::ffi::OsStr;
 
 const TARGET: &str = "isolated";
 
+pub(crate) const PORT_GROUP: &str = "AMATERASU_SEAT_PORT_GROUP";
+
+fn group(value: &OsStr) -> io::Result<std::net::SocketAddr> {
+    value
+        .to_str()
+        .and_then(|v| v.parse::<std::net::SocketAddr>().ok())
+        .filter(|a| {
+            (1024..=65514).contains(&a.port()) && !a.ip().is_unspecified() && !a.ip().is_multicast()
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a seat peer IP and unprivileged stream port base",
+            )
+        })
+}
+
+pub fn port_policy() -> io::Result<impl Fn(std::net::IpAddr) -> Option<u16>> {
+    policy_for(env::var_os(PORT_GROUP).as_deref())
+}
+
+fn policy_for(
+    value: Option<&OsStr>,
+) -> io::Result<impl Fn(std::net::IpAddr) -> Option<u16> + use<>> {
+    let configured = value.map(group).transpose()?;
+    Ok(move |peer| configured.filter(|a| a.ip() == peer).map(|a| a.port()))
+}
+
 fn feature(worker: bool) -> ClientFeature {
     ClientFeature {
         provider: ID,
@@ -66,6 +94,7 @@ fn registration(
         warn(reason);
         return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
     }
+    let _policy = port_policy()?;
     Ok(Registration {
         feature: feature(false),
         status: managed_status(),
@@ -166,6 +195,18 @@ fn dispatch(args: &[String]) -> io::Result<Invocation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_ports_require_an_explicit_peer_and_room_for_rtsp() {
+        for value in ["bad", "0.0.0.0:49020", "192.0.2.1:0", "192.0.2.1:65515"] {
+            assert!(group(OsStr::new(value)).is_err());
+        }
+        let peer = "192.0.2.1".parse().unwrap();
+        let policy = policy_for(Some(OsStr::new("192.0.2.1:49020"))).unwrap();
+        assert_eq!(policy(peer), Some(49020));
+        assert_eq!(policy("192.0.2.2".parse().unwrap()), None);
+        assert_eq!(policy_for(None).unwrap()(peer), None);
+    }
 
     #[test]
     fn only_our_commands_are_claimed_and_invalid_arguments_never_start_a_worker() {
