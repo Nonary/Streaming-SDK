@@ -2512,3 +2512,5 @@ release	release.owner	host.session.seats
 tsuki.LauncherPreferences.property	tsuki.pref-admin	automaticPluginUpdates
 tsuki.LauncherPreferences.signal	tsuki.pref-admin	automaticPluginUpdatesChanged
 tsuki.WorkerBridge.signal	tsuki.pref-display	windowModeRequested
+contract	owner.console	owner-console/1
+amaterasu.module	host.linux-seat-image	host.session.seats@linux-seat-worker/1

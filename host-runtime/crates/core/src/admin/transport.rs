@@ -16,9 +16,11 @@ use streaming_host_sdk::network::TcpConnection;
 #[cfg(unix)]
 mod process {
     use super::*;
+    use std::{os::unix::net::UnixStream, process::Child};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::{
-        os::{fd::OwnedFd, unix::net::UnixStream},
-        process::{Child, Command, Stdio},
+        os::fd::OwnedFd,
+        process::{Command, Stdio},
         time::Duration,
     };
     pub(super) struct Worker {
@@ -31,6 +33,14 @@ mod process {
             let _ = self.child.wait();
         }
     }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn spawn() -> io::Result<Worker> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Owner console isolation is unavailable on this platform",
+        ))
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn spawn() -> io::Result<Worker> {
         let binary = include_bytes!(concat!(env!("OUT_DIR"), "/console-transport"));
         #[cfg(target_os = "linux")]

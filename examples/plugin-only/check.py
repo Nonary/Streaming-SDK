@@ -346,7 +346,9 @@ def providers(test, levels, frame):
           "bad ABI must be rejected before open")
     shutil.copyfile(levels / "video-filter.json", clash / "video-filter.levels.json")
     shutil.copyfile(levels / (LEVELS + EXT), clash / (LEVELS + EXT))
-    (clash / "video-filter.marker.json").write_text(marker, encoding="utf-8")
+    # Default filters stack. Only an explicit exclusive claim should require a choice.
+    exclusive = dict(json.loads(marker), claims={"video-filter": "exclusive"})
+    (clash / "video-filter.marker.json").write_text(json.dumps(exclusive), encoding="utf-8")
     sp.check_call([*test.cc, *SHARED, HERE / "marker.c", "-o", clash / (MARKER + EXT)])
     test.seal(clash)
     question, = test.manage(clash, "state")["choices"]

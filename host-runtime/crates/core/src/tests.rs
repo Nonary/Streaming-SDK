@@ -63,7 +63,6 @@ impl ProtectedStateStore for TestVault {
 }
 pub(super) struct Database(pub(super) PathBuf, TestVault);
 impl Database {
-    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
     pub(super) fn capture_pairing(&self) -> Pairing {
         Pairing::open_with_protected(&self.0, &self.1, |_| {
             panic!("capture fixture unexpectedly requested pair approval")
@@ -3410,6 +3409,7 @@ fn greeter_only_admits_the_enrolled_desktop_and_observes_revocation() {
     assert!(request(&enrolled, "/applist").contains("status_code=\"403\""));
 }
 
+#[cfg(moonlight_host)]
 #[test]
 fn greeter_accepts_all_paired_desktops_but_never_pairs_or_admits_revoked_clients() {
     let database = Database::new();

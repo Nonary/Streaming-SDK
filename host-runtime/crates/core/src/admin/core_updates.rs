@@ -221,7 +221,8 @@ mod tests {
 
     #[test]
     fn completed_jobs_only_and_rollback_cancels_retirement() {
-        let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+        let db = crate::tests::Database::new();
+        let pairing = db.capture_pairing();
         let queue = CoreUpdates::new(|_, _| unreachable!());
         let poll = || queue.activate(&pairing, |report| report["restart"] == true, || {});
         assert!(!poll());

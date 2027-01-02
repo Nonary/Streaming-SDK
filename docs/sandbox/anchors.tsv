@@ -746,3 +746,6 @@ linux-seat-image	host-runtime/crates/linux-seat/src/image.rs	fn selected()	Resol
 linux-seat-bind	host-runtime/crates/linux-seat/src/lib.rs	let worker_exe = selected	Select once when the host creates a new desktop namespace
 tsuki-auto-setting	Tsuki/ui/windows/launcherpreferences.h	void setAutomaticPluginUpdates(	Reject isolated changes to the plugin update schedule
 tsuki-window-mode	Tsuki/ui/windows/isolated/scene.cpp	kind == "windowMode" && !LauncherDefaults::validMode(mode)	Check the hosted scene's requested presentation mode
+owner.ready	host-runtime/crates/core/src/admin/transport.rs	fn ready()	Require the exact owner console transport greeting
+owner.validate	host-runtime/crates/core/src/admin/transport.rs	pub(super) fn validated(	Check IPC operation, fields and limits before dispatch
+owner.worker	host-runtime/crates/core/console-transport/src/main.rs	fn run()	Process one connection over inherited IPC

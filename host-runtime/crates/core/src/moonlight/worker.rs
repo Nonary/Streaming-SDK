@@ -1131,6 +1131,7 @@ pub fn run_desktop_worker_with_ports(
         )?;
         // A new desktop has no earlier discovery interval: reserve() snapshots
         // the verified offer immediately after this startup handoff.
+        #[cfg(not(target_os = "macos"))]
         sessions.capabilities.warm_desktop(&sessions.logger);
         #[cfg(windows)]
         sessions
