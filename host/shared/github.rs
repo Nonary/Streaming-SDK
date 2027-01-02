@@ -54,6 +54,14 @@ pub fn release_redirect(request: &str, from: &str, to: &str) -> bool {
         .split_once("/releases/download/")
         .and_then(|(repo, tail)| {
             let (tag, asset) = tail.split_once('/')?;
+            if matches!(
+                tag,
+                "process-v1-pre-release-linux-x64" | "process-v1-pre-release-windows-x64"
+            ) {
+                return (repo.eq_ignore_ascii_case("https://github.com/Nonary/Tsuki-Modules")
+                    && matches!(asset, "generation.v1" | "image.bin"))
+                .then_some((repo, asset));
+            }
             matches!(
                 tag,
                 "modules-pre-release"
@@ -139,4 +147,33 @@ fn github_release_download_does_not_enable_general_redirects() {
         req,
         asset
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn process_feeds_only_redirect_exact_tsuki_assets_once() {
+    let cdn = "https://release-assets.githubusercontent.com/assets/123?token=example";
+    for platform in ["linux-x64", "windows-x64"] {
+        let base = format!(
+            "https://github.com/Nonary/Tsuki-Modules/releases/download/process-v1-pre-release-{platform}"
+        );
+        for name in ["generation.v1", "image.bin"] {
+            let url = format!("{base}/{name}");
+            assert!(release_redirect(&url, &url, cdn));
+            assert!(!release_redirect(&url, cdn, cdn));
+            assert!(!release_redirect(
+                &url,
+                &url,
+                "https://release-assets.githubusercontent.com.invalid/x"
+            ));
+            for other in [
+                url.replace("Nonary", "another"),
+                url.replace("pre-release", "stable"),
+                url.replace(platform, "macos"),
+                format!("{url}.other"),
+            ] {
+                assert!(!release_redirect(&other, &other, cdn));
+            }
+        }
+    }
 }
