@@ -32,6 +32,7 @@ mod profile;
 mod providers;
 mod registration;
 mod session;
+mod steam_network;
 mod verification;
 type VerifyServer = fn(UnixStream) -> io::Result<()>;
 #[path = "../../multiuser/src/viewer.rs"]
@@ -288,6 +289,7 @@ fn start(
         overlay(&mut cmd, &steam)?;
         if online.is_some() && mode == "serve" {
             cmd.env("SEAT_STEAM_ONLINE", "1");
+            steam_network::mount(&mut cmd, exe);
             // /run is private; retain DNS on systemd-resolved hosts.
             if let Ok(target) = Path::new("/etc/resolv.conf").canonicalize()
                 && target.starts_with("/run")
@@ -561,12 +563,18 @@ fn steam(args: &[String]) -> io::Result<()> {
         warn("A private Steam profile is unavailable or incompatible options were requested");
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    if online && args.is_empty() && Path::new(steam_network::HELPER).is_file() {
+        return steam_network::start();
+    }
     Err(steam_command(online, args).exec())
 }
 
 fn steam_command(online: bool, args: &[String]) -> Command {
     let mut launcher = Command::new("/usr/bin/bwrap");
-    if !online {
+    let private = online && args.is_empty() && Path::new(steam_network::HELPER).is_file();
+    if private {
+        steam_network::prepare(&mut launcher);
+    } else if !online {
         launcher.arg("--unshare-net");
     }
     launcher.args([
@@ -578,9 +586,11 @@ fn steam_command(online: bool, args: &[String]) -> Command {
         "/dev",
         "--proc",
         "/proc",
-        "--",
-        "/tmp/steam-native",
     ]);
+    if private {
+        steam_network::resolver(&mut launcher);
+    }
+    launcher.args(["--", "/tmp/steam-native"]);
     if !matches!(args, [arg] if arg=="-shutdown") {
         if !online {
             launcher.arg("-offlinemode");

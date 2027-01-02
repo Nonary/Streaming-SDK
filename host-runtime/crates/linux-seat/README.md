@@ -19,6 +19,8 @@ In Amaterasu’s **Multiuser** plugin settings, **Automatic** (default) requests
 
 By default the worker binds ephemeral ports. To reserve one predictable group for a paired client with a stable IP, set `AMATERASU_SEAT_PORT_GROUP=192.0.2.1:49020` on the host service, replacing the example address with the client IP. For that peer only, permit TCP base + 21 (49041) and UDP base + 9 through + 11 (49029–49031) to the host. Other peers keep ephemeral ports. This does not grant pairing or launch access. A busy group fails the launch rather than silently picking blocked ports.
 
+For an online client alongside console Steam, an optional trusted `pasta` executable beside the host binary gives the private Steam bootstrap its own network namespace. It needs `/dev/net/tun`, Bubblewrap user namespaces and an IPv4 resolver. TCP and UDP port forwarding are disabled; outbound DNS uses the host resolver. Without the packaged helper, online mode uses the host network. Offline mode never runs this helper.
+
 ## Setup and checks
 
 Build with KWin and Qt 6 development headers, XCB with XTEST, GBM, EGL, GLESv2 and optionally FUSE 3 for gamepads. The private session needs bubblewrap with overlay support, KWin Wayland, Xwayland, PipeWire, WirePlumber and PulseAudio tools. The system needs the host's Virtual Screen driver and a compatible render node.
