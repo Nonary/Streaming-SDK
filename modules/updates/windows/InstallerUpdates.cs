@@ -9,6 +9,9 @@ using System.Net;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
+#if !LINUX_SETUP
+using System.Security.AccessControl;
+#endif
 using System.Security.Principal;
 using System.Text.RegularExpressions;
 #if !LINUX_SETUP
@@ -118,16 +121,41 @@ namespace Streaming.Distribution {
                 return ReadOffer(response.GetResponseStream(), channel);
         }
         static string Channel() { return Registry.GetValue(Key, "Channel", Off) as string ?? Off; }
-        static void Apply(Offer offer, string channel) {
+        static bool Trusted(SecurityIdentifier sid) =>
+            sid.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
+            sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+            sid.Value == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+        internal static bool ProtectedCache(DirectoryInfo directory) {
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            var acl = directory.GetAccessControl();
+            if (!Trusted((SecurityIdentifier)acl.GetOwner(typeof(SecurityIdentifier))) ||
+                new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl == null)
+                return false;
+            const FileSystemRights change = FileSystemRights.Write | FileSystemRights.Delete |
+                FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
+                FileSystemRights.TakeOwnership;
+            foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
+                if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & change) != 0 &&
+                    (rule.PropagationFlags & PropagationFlags.InheritOnly) == 0 &&
+                    !Trusted((SecurityIdentifier)rule.IdentityReference)) return false;
+            }
+            return true;
+        }
+        static int Apply(Offer offer, string channel) {
             // Only the installed, elevated helper writes to the protected cache.
             // A second invocation after UAC re-fetches all metadata and checks
             // preferences again. Never elevate a download from a user directory.
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) {
-                Process.Start(new ProcessStartInfo(Application.ExecutablePath, "/upgrade") { Verb = "runas", UseShellExecute = true });
-                return;
+                // The installed image must exit before MSI replaces it. A dispatch
+                // is pending, never evidence that Windows installed the update.
+                using (var child = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "/upgrade") { Verb = "runas", UseShellExecute = true })) {
+                    if (child == null) throw new InvalidOperationException("Elevation did not start.");
+                    return Pending;
+                }
             }
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Name + " Setup Cache");
-            if ((Directory.CreateDirectory(root).Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Invalid setup directory.");
+            if (!ProtectedCache(Directory.CreateDirectory(root))) throw new IOException("Invalid setup directory.");
             string pending = Path.Combine(root, Guid.NewGuid().ToString("N") + ".tmp");
             string dest = Path.Combine(root, Setup);
             try {
@@ -136,15 +164,55 @@ namespace Streaming.Distribution {
                     Copy(response.GetResponseStream(), file, offer.File.size);
                     if (!Matches(file, offer.File)) throw new InvalidDataException("The installer did not match the published SHA-256.");
                 }
-                if (Channel() != channel) return;
+                if (Channel() != channel) return 1602;
                 if (File.Exists(dest)) File.Replace(pending, dest, null); else File.Move(pending, dest);
                 using (var locked = File.Open(dest, FileMode.Open, FileAccess.Read, FileShare.Read)) {
                     var info = FileVersionInfo.GetVersionInfo(dest);
                     if (!Matches(locked, offer.File) || info.ProductName != Name || info.FileVersion != offer.Version + ".0")
                         throw new InvalidDataException("Wrong installer product or version.");
-                    Process.Start(new ProcessStartInfo(dest, "/install /quiet") { UseShellExecute = false, WorkingDirectory = root });
+                }
+                // The staged cache copy waits for this process, then runs setup
+                // after the installed helper has exited and can be replaced by MSI.
+                foreach (var stale in Directory.GetFiles(root, "InstallerRunner-*.exe")) {
+                    try {
+                        if (File.GetLastWriteTimeUtc(stale) < DateTime.UtcNow.AddDays(-7)) File.Delete(stale);
+                    } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                }
+                string runner = Path.Combine(root, "InstallerRunner-" + Guid.NewGuid().ToString("N") + ".exe");
+                File.Copy(Application.ExecutablePath, runner);
+                try {
+                    Registry.SetValue(Key, "LastSetupExitCode", Pending);
+                    using (StartRunner(runner, Process.GetCurrentProcess().Id, offer.File.digest, offer.Version, Process.Start)) {}
+                    return Pending;
+                } catch {
+                    File.Delete(runner);
+                    throw;
                 }
             } finally { File.Delete(pending); }
+        }
+        // Setup's own exit code is the result. 3010/1641 mean the files are
+        // in place and Windows will restart; every other non-zero code is a
+        // failure the helper must not report as success.
+        internal static Process StartRunner(string runner, int parentPid, string digest, Version version,
+                                             Func<ProcessStartInfo, Process> start) {
+            var worker = start(new ProcessStartInfo(runner, "/setup-worker " + parentPid + " " +
+                digest.Substring("sha256:".Length) + " " + version) {
+                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(runner) });
+            if (worker == null) throw new InvalidOperationException("The setup runner did not start.");
+            return worker;
+        }
+        internal static bool SetupSucceeded(int code) => code == 0 || code == 3010 || code == 1641;
+        internal static string SetupResult(int code) => code == 0 ? "Installation completed." :
+            code == 3010 || code == 1641 ? "Installation completed. Restart Windows to finish applying the update." :
+            code == 32 ? "Setup deferred the update because " + Name + " is still running. Close it and try again." :
+            "Setup failed with exit code " + code + ". Check the setup log for details.";
+        internal static int RunSetup(string dest, string root, Func<ProcessStartInfo, Process> start) {
+            using (var child = start(new ProcessStartInfo(dest, "/install /quiet") {
+                UseShellExecute = false, WorkingDirectory = root })) {
+                if (child == null) throw new InvalidOperationException("Setup did not start.");
+                child.WaitForExit();
+                return child.ExitCode;
+            }
         }
         internal static Process WatchParent(int pid) {
             var parent = Process.GetProcessById(pid);
@@ -159,10 +227,61 @@ namespace Streaming.Distribution {
                 throw;
             }
         }
+        internal const int Pending = 997; // ERROR_IO_PENDING
+        internal static bool SameOffer(Offer current, Version version, string digest) =>
+            current != null && current.Version == version && current.File.digest == "sha256:" + digest;
+
+        static int RunWorker(string[] args) {
+            int parentPid;
+            Version version;
+            if (!int.TryParse(args[1], out parentPid) || parentPid <= 0 ||
+                !Regex.IsMatch(args[2], @"\A[0-9a-f]{64}\z") || !Version.TryParse(args[3], out version)) return 87;
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Name + " Setup Cache");
+            string dest = Path.Combine(root, Setup);
+            try {
+                using (var parent = Process.GetProcessById(parentPid))
+                    if (!parent.WaitForExit(30000)) throw new IOException("The installed update helper is still running.");
+            } catch (ArgumentException) { /* original helper already exited */ }
+            try {
+                if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator) ||
+                    !String.Equals(Path.GetDirectoryName(Application.ExecutablePath), root, StringComparison.OrdinalIgnoreCase) ||
+                    !ProtectedCache(new DirectoryInfo(root)) ||
+                    (File.GetAttributes(dest) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Invalid protected setup cache.");
+                // Arguments identify the handoff, never authorize the payload.
+                var channel = Channel();
+                var current = Check(channel);
+                if (!SameOffer(current, version, args[2]) || Channel() != channel)
+                    throw new InvalidDataException("The selected release changed. Check for updates again.");
+                int code;
+                using (var file = File.Open(dest, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                    var info = FileVersionInfo.GetVersionInfo(dest);
+                    if (!Matches(file, current.File) ||
+                        info.ProductName != Name || info.FileVersion != version + ".0")
+                        throw new InvalidDataException("Staged setup verification failed.");
+                    // Keep the verified cache artifact stable while CreateProcess starts it.
+                    code = RunSetup(dest, root, Process.Start);
+                }
+                Registry.SetValue(Key, "LastSetupExitCode", code);
+                if (code == 0) return 0;
+                MessageBox.Show(SetupResult(code), Name + (code == 3010 || code == 1641 ? " update requires restart" : " update"),
+                    MessageBoxButtons.OK, code == 3010 || code == 1641 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                return code;
+            } catch (Exception error) {
+                Registry.SetValue(Key, "LastSetupExitCode", 1);
+                MessageBox.Show(error.Message, Name + " update failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+        }
         [STAThread]
         static int Main(string[] args) {
             bool background = args.Length == 2 && args[0] == "/watch";
             try {
+                if (args.Length == 4 && args[0] == "/setup-worker") {
+                    int result = RunWorker(args);
+                    Registry.SetValue(Key, "LastSetupExitCode", result);
+                    return result;
+                }
                 if (args.Length == 0) {
                     using (var form = new Form { Text = Name + " installer updates", Width = 455, Height = 210,
                         StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false }) {
@@ -198,10 +317,12 @@ namespace Streaming.Distribution {
                     }
                 }
                 var offer = Check(channel);
-                if (offer != null && Channel() == channel) Apply(offer, channel);
+                if (offer != null && Channel() == channel) return Apply(offer, channel);
                 return 0;
             } catch (Exception error) {
-                if (!background) MessageBox.Show(error.Message, Name + " update failed");
+                if (background || (args.Length == 1 && args[0] == "/upgrade") || (args.Length == 4 && args[0] == "/setup-worker"))
+                    Registry.SetValue(Key, "LastSetupExitCode", 1);
+                MessageBox.Show(error.Message, Name + " update failed");
                 return 1;
             }
         }

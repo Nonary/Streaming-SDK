@@ -29,6 +29,53 @@ namespace Streaming.Distribution {
                     Expect(I.ReadOffer(feed, "Stable") == null);
             }
         }
+        static void CheckSetupResult() {
+            int[] codes = { 0, 3010, 1641, 32, 1603 };
+            bool[] ok = { true, true, true, false, false };
+            Expect(!I.SetupSucceeded(I.Pending));
+            var offer = I.Select(new[] { Make("v80.1.0") }, "Stable");
+            string hash = offer.File.digest.Substring(7);
+            Expect(I.SameOffer(offer, offer.Version, hash));
+            Expect(!I.SameOffer(null, offer.Version, hash));
+            Expect(!I.SameOffer(offer, new Version("80.1.1"), hash));
+            Expect(!I.SameOffer(offer, offer.Version, hash + "a"));
+            Expect(I.SetupResult(0).Contains("completed"));
+            Expect(I.SetupResult(3010).Contains("Restart Windows"));
+            Expect(I.SetupResult(1641).Contains("Restart Windows"));
+            Expect(I.SetupResult(32).Contains("deferred"));
+            Expect(I.SetupResult(1603).Contains("1603"));
+            string runner = typeof(InstallerTests).Assembly.Location;
+            using (var child = Process.Start(new ProcessStartInfo(runner, "--exit-test 0") {
+                UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
+                var started = I.StartRunner(runner, child.Id, "sha256:" + new string('a', 64), new Version("1.2.3"), info => {
+                    Expect(info.FileName == runner && info.Arguments == "/setup-worker " + child.Id + " " +
+                        new string('a', 64) + " 1.2.3" && !info.UseShellExecute &&
+                        info.WorkingDirectory == Path.GetDirectoryName(runner));
+                    return child;
+                });
+                Expect(Object.ReferenceEquals(started, child));
+                child.StandardInput.Close();
+                child.WaitForExit();
+            }
+            try { I.StartRunner(runner, 1, "sha256:" + new string('a', 64), new Version("1.2.3"), info => null); throw new Exception("missing runner accepted"); }
+            catch (InvalidOperationException) {}
+            try { I.RunSetup("bad", "cache", info => null); throw new Exception("missing setup process accepted"); }
+            catch (InvalidOperationException) {}
+            try { I.RunSetup("bad", "cache", info => { throw new IOException("launch failed"); }); throw new Exception("launch failure accepted"); }
+            catch (IOException error) { Expect(error.Message == "launch failed"); }
+            for (int i = 0; i < codes.Length; i++) {
+                using (var child = Process.Start(new ProcessStartInfo(typeof(InstallerTests).Assembly.Location,
+                        "--exit-test " + codes[i]) { UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
+                    child.StandardInput.Close();
+                    int code = I.RunSetup("AmaterasuSetup.exe", "cache", info => {
+                        Expect(info.FileName == "AmaterasuSetup.exe" && info.Arguments == "/install /quiet" &&
+                            !info.UseShellExecute && info.WorkingDirectory == "cache");
+                        return child;
+                    });
+                    Expect(code == codes[i] && I.SetupSucceeded(code) == ok[i]);
+                }
+            }
+        }
         static void CheckAttachedExit(int code) {
             var info = new ProcessStartInfo(typeof(InstallerTests).Assembly.Location, "--exit-test " + code) {
                 UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true
@@ -48,6 +95,7 @@ namespace Streaming.Distribution {
             }
             CheckAttachedExit(0);
             CheckAttachedExit(17);
+            CheckSetupResult();
             CheckFeed();
             var release = Make("v80.1.0");
             var preview = Make("v80.2.0-beta.1");
