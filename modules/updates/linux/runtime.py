@@ -1,7 +1,29 @@
 """Run the desktop application with a private /usr, leaving host files untouched."""
+import json
 import os
 from pathlib import Path
 import sys
+
+
+def vulkan_icds(directory):
+    # The loader resolves absolute library_path entries without consulting
+    # LD_LIBRARY_PATH. Keep vendor manifests and driver selection intact,
+    # changing only paths hidden by the private /usr in this mount namespace.
+    for path in sorted(directory.glob("*.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_bytes())
+            library = Path(data["ICD"]["library_path"])
+            relative = library.relative_to("/usr")
+            if ".." in relative.parts or not library.is_file():
+                continue
+        except (OSError, ValueError, TypeError, KeyError):
+            # Leave malformed or non-absolute entries to the Vulkan loader.
+            continue
+        data["ICD"]["library_path"] = str(Path("/host-usr") / relative)
+        yield path, json.dumps(data).encode()
+
 
 app = Path(__file__).resolve().parent
 usr = app / "runtime"
@@ -42,6 +64,14 @@ for name in ("glvnd", "egl", "vulkan", "libdrm", "drirc.d"):
     path = Path("/usr/share") / name
     if path.is_dir():
         args.extend(["--ro-bind", path, path])
+# Bubblewrap consumes these descriptors before starting the application.
+# Overlay existing files rather than creating links in the read-only runtime.
+for path, content in vulkan_icds(Path("/usr/share/vulkan/icd.d")):
+    fd = os.memfd_create("vulkan-icd", flags=0)
+    with os.fdopen(fd, "wb", closefd=False) as out:
+        out.write(content)
+        out.seek(0)
+    args.extend(["--ro-bind-data", str(fd), path])
 extra = [p for p in os.environ.get("PATH", "").split(":") if p.startswith("/") and
          p.split("/")[1] not in ("bin", "usr", "sbin")]
 env = {
