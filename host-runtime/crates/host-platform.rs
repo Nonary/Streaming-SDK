@@ -21,7 +21,17 @@ fn main() {
         let dir = out.join("transport");
         // A separate dependency graph keeps host code and plugins out of
         // the worker. Its exact bytes are covered by the host signature.
+        // The host's signed DLL graph uses prefer-dynamic. This standalone,
+        // panic=abort worker must not inherit a dependency on the host's
+        // panic_unwind runtime. Preserve the cross sysroot and linker flags.
+        let flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+        let flags = flags
+            .split('\x1f')
+            .filter(|flag| !matches!(*flag, "-Cprefer-dynamic" | "-Cprefer-dynamic=yes"))
+            .collect::<Vec<_>>()
+            .join("\x1f");
         let status = std::process::Command::new(env::var_os("CARGO").unwrap())
+            .env("CARGO_ENCODED_RUSTFLAGS", flags)
             .args([
                 "build",
                 "--manifest-path",
