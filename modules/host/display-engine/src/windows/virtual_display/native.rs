@@ -25,6 +25,7 @@ use topology::{Target, Topology};
 pub(super) struct Native {
     driver: Driver,
     identity: Option<MonitorIdentity>,
+    scale_percent: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -44,6 +45,7 @@ struct LeaseState {
 pub(super) fn open(
     selection: &Selection,
     identity: Option<MonitorIdentity>,
+    scale_percent: Option<u32>,
 ) -> Result<Native, Failure> {
     Ok(Native {
         driver: Driver::open(matches!(
@@ -51,6 +53,7 @@ pub(super) fn open(
             Selection::Create | Selection::CreateIsolated | Selection::CreateExclusive
         ))?,
         identity,
+        scale_percent,
     })
 }
 
@@ -278,6 +281,25 @@ impl Backend for Native {
         .map_err(|cause| cause.to_string())
     }
 
+    fn apply_scale(&self, lease: &Lease, logger: &Logger) {
+        let Some(target_percent) = self.scale_percent else {
+            return;
+        };
+        let Some(target) = lease.state.target.get() else {
+            return;
+        };
+        let result = Topology::active()
+            .map_err(|_| -1)
+            .and_then(|topo| topo.apply_dpi_scale(target, target_percent));
+        if let Err(code) = result {
+            let _ = logger.log_warning(
+                "Windows virtual display scaling unavailable",
+                &format!("Could not apply {target_percent}% DPI scale (status {code})"),
+                "Capture continues using the display scale Windows selected",
+            );
+        }
+    }
+
     fn release(&self, lease: &Lease) -> Result<(), Failure> {
         if !lease.state.attempted.get() {
             return Ok(());
@@ -331,7 +353,7 @@ fn check(stop: &Stop) -> Result<(), Failure> {
 pub(super) fn native_round_trip(selection: Selection) {
     use super::{Ownership, Request, prepare};
     let exclusive = matches!(selection, Selection::CreateExclusive);
-    let native = open(&selection, None).expect("installed signed Sunshine driver");
+    let native = open(&selection, None, None).expect("installed signed Sunshine driver");
     let driver_baseline = native.driver.inventory_counts().unwrap();
     let desktop_baseline = Topology::active().unwrap();
     let hdr = std::env::var_os("STREAMING_TEST_WINDOWS_VDD_HDR").is_some();

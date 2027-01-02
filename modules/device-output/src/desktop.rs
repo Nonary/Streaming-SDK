@@ -14,6 +14,7 @@ const KEY: u8 = 0;
 const BUTTON: u8 = 1;
 const MOTION: u8 = 2;
 const WHEEL: u8 = 3;
+const UNICODE: u8 = 4;
 
 /// ABI v1. Key codes are Win32 virtual keys, buttons are 1 through 5.
 /// Motion is relative. Wheel amounts retain signed Windows wheel units.
@@ -60,6 +61,14 @@ impl Event {
             ..Default::default()
         }
     }
+    pub fn unicode(code_unit: u16, down: bool) -> Self {
+        Self {
+            kind: UNICODE,
+            code: code_unit,
+            down: u8::from(down),
+            ..Default::default()
+        }
+    }
 
     fn count(self) -> Option<u32> {
         match self.kind {
@@ -67,6 +76,7 @@ impl Event {
                 let end = if self.kind == KEY { 254 } else { 5 };
                 (1..=end).contains(&self.code).then_some(1)
             }
+            UNICODE if self.x == 0 && self.y == 0 && self.down <= 1 => Some(1),
             MOTION if self.code == 0 && self.down == 0 => Some(1),
             WHEEL if self.code == 0 && self.down == 0 => {
                 Some(u32::from(self.x != 0) + u32::from(self.y != 0))
@@ -109,7 +119,16 @@ impl Desktop {
         if expected == 0 {
             return Ok(());
         }
-        let accepted = if let Some(loaded) = &self.0 {
+        let accepted = if event.kind == UNICODE {
+            // Older desktop-input/1 DLLs predate UNICODE (kind 4); route UTF-16 text
+            // directly through the bundled Windows SendInput path.
+            #[cfg(windows)]
+            {
+                submit(&event)
+            }
+            #[cfg(not(windows))]
+            return Err(io::ErrorKind::Unsupported.into());
+        } else if let Some(loaded) = &self.0 {
             // SAFETY: The event remains aligned and live until submit returns.
             unsafe { (loaded.submit)(&event) }
         } else {
@@ -145,6 +164,7 @@ pub fn submit(event: &Event) -> u32 {
     let down = event.down != 0;
     match event.kind {
         KEY => records[0] = keyboard(event.code, down),
+        UNICODE => records[0] = unicode_key(event.code, down),
         BUTTON => {
             let (pressed, released, data) = match event.code {
                 1 => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
@@ -170,11 +190,64 @@ pub fn submit(event: &Event) -> u32 {
     }
     // SAFETY: The initialized prefix has one INPUT per requested event and
     // stays borrowed until Windows returns its accepted count.
-    unsafe {
+    let sent = unsafe {
         SendInput(
             &records[..count as usize],
             std::mem::size_of::<INPUT>() as i32,
         )
+    };
+    if sent != 0 {
+        return sent;
+    }
+    // Mirror Vibepollo's single desktop-sync retry (handles desktop transitions such as UAC).
+    if sync_thread_desktop() {
+        // SAFETY: Same initialized prefix and size as the first call.
+        return unsafe {
+            SendInput(
+                &records[..count as usize],
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+    }
+    0
+}
+
+#[cfg(windows)]
+fn sync_thread_desktop() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, DESKTOP_ACCESS_FLAGS, OpenInputDesktop, SetThreadDesktop,
+    };
+    // SAFETY: OpenInputDesktop returns an owned desktop handle closed on every path.
+    unsafe {
+        let Ok(desktop) = OpenInputDesktop(
+            Default::default(),
+            false,
+            DESKTOP_ACCESS_FLAGS(0x01FF),
+        ) else {
+            return false;
+        };
+        let ok = SetThreadDesktop(desktop).is_ok();
+        let _ = CloseDesktop(desktop);
+        ok
+    }
+}
+
+#[cfg(windows)]
+fn unicode_key(scan: u16, pressed: bool) -> INPUT {
+    let mut flags = KEYEVENTF_UNICODE;
+    if !pressed {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: scan,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
     }
 }
 
@@ -214,5 +287,28 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
                 ..Default::default()
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_event_validates_payload_and_counts_single_input() {
+        let down = Event::unicode('A' as u16, true);
+        let up = Event::unicode('A' as u16, false);
+        assert_eq!(down.count(), Some(1));
+        assert_eq!(up.count(), Some(1));
+        let invalid = Event {
+            x: 1,
+            ..down
+        };
+        assert_eq!(invalid.count(), None);
+        let invalid_down = Event {
+            down: 2,
+            ..down
+        };
+        assert_eq!(invalid_down.count(), None);
     }
 }
