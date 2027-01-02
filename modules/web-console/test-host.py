@@ -12,6 +12,10 @@ import sys
 import time
 
 
+SERVICE = 12001
+ACCOUNT = {"user": SERVICE, "group": SERVICE, "extra_groups": []}
+
+
 def isolate():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("broker", type=Path)
@@ -22,7 +26,9 @@ def isolate():
     here = Path(__file__).resolve()
     # Same private state, PID and network isolation as the host portable tests.
     os.execvp("bwrap", [
-        "bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0",
+        "bwrap", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--die-with-parent",
+        "--cap-add", "CAP_CHOWN", "--cap-add", "CAP_DAC_OVERRIDE",
+        "--cap-add", "CAP_SETUID", "--cap-add", "CAP_SETGID", "--tmpfs", "/",
         "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
         "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
         "--dev", "/dev", "--proc", "/proc", "--dir", "/var/lib", "--dir", "/run",
@@ -31,7 +37,7 @@ def isolate():
         "--ro-bind", here, "/test.py", "--ro-bind", here.parent / "pack.py", "/pack.py",
         "--ro-bind", here.parents[1] / "publish.py", "/publish.py", "--chdir", "/",
         *build, "--clearenv", "--setenv", "PATH", "/usr/bin", "--setenv", "HOME", "/tmp",
-        "--setenv", "STREAMING_WEB_DIR", "/web", "--setenv", "STREAMING_MODULES", "/pins.json",
+        "--setenv", "STREAMING_WEB_DIR", "/web", "--setenv", "STREAMING_MODULES", "/state/pins.json",
         "/usr/bin/python3", "-B", "/test.py",
     ])
 
@@ -61,16 +67,21 @@ def probing(pid):
 class Console:
     route = "/api/core-updates"
 
+    codes = []  # one isolated profile across service restarts
+
     def __init__(self, address, context):
         self.address = address
         self.context = context
         self.cookie = ""
         self.csrf = ""
 
-    def request(self, path, status=200, *, post=None):
+    def request(self, path, status=200, *, post=None, approval=None):
         conn = http.client.HTTPSConnection(*self.address, context=self.context, timeout=5)
         try:
             headers = {"Cookie": self.cookie, "X-CSRF-Token": self.csrf}
+            if approval:
+                headers["X-Owner-Challenge"] = approval["challenge"]
+                headers["X-Owner-Code"] = self.codes.pop()
             if post is None:
                 conn.request("GET", path, headers=headers)
             else:
@@ -89,21 +100,26 @@ class Console:
         password = "integration-test-password"
         if not json.loads(self.request("/api/auth/status"))["credentials_configured"]:
             self.csrf = json.loads(self.request("/api/csrf-token"))["csrf_token"]
-            self.request("/api/password", post={"newUsername": "operator", "newPassword": password,
+            setup = self.request("/api/password", post={"newUsername": "operator", "newPassword": password,
                                             "confirmNewPassword": password})
+            self.codes.extend(json.loads(setup)["ownerCodes"])
         self.csrf = json.loads(self.request("/api/csrf-token"))["csrf_token"]
         self.request("/api/auth/login", post={"username": "operator", "password": password})
         self.csrf = json.loads(self.request("/api/csrf-token"))["csrf_token"]
 
     def updates(self, **command):
         if command:
-            assert json.loads(self.request(self.route, post=command))["busy"]
+            approval = None
+            if command["action"] != "check":
+                approval = json.loads(self.request(self.route, 428, post=command))
+                assert approval["offline"] and self.codes
+            assert json.loads(self.request(self.route, post=command, approval=approval))["busy"]
         for _ in range(200):
             result = json.loads(self.request(self.route))
             if not result["busy"] and result["report"] is not None:
                 assert not result["error"], result
                 report = result["report"]
-                assert "/tmp" not in json.dumps(report) and "/pins.json" not in json.dumps(report)
+                assert "/tmp" not in json.dumps(report) and "/state/pins.json" not in json.dumps(report)
                 entry, = (m for m in report["modules"] if m["id"] == "host.management.console")
                 assert entry["configured"]
                 return report, entry
@@ -115,7 +131,7 @@ class Console:
 def serve():
     log = Path("/tmp/host.log")
     args = ["/core", "serve", "/tmp/profile.sqlite", "--init-port", "49500"]
-    with log.open("w") as out, subprocess.Popen(args, stderr=out) as proc:
+    with log.open("w") as out, subprocess.Popen(args, stderr=out, **ACCOUNT) as proc:
         try:
             wait(proc, lambda: "Web console https://127.0.0.1:49501/" in log.read_text()
                  and not probing(proc.pid))
@@ -142,12 +158,15 @@ def exercise():
     from pack import pack
     from publish import publish
 
+    os.umask(0o022)
+    Path("/state").mkdir(mode=0o700)
+    os.chown("/state", SERVICE, SERVICE)
     key = Path("/tmp/publisher.pem")
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
     der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "der"])
     name = "host.management.console"
     feed = Path("/tmp/repository")
-    Path("/pins.json").write_text(json.dumps({name: {"key": der[-32:].hex(), "repository": str(feed)}}))
+    Path("/state/pins.json").write_text(json.dumps({name: {"key": der[-32:].hex(), "repository": str(feed)}}))
     Path("/web/index.html").write_bytes(b"bundled")
     Path("/web/original.js").write_bytes(b"original")
     dist = Path("/tmp/dist")
@@ -156,7 +175,7 @@ def exercise():
     archive = Path("/tmp/ui.web")
 
     def command(action, ok=True):
-        p = subprocess.run(["/core", "modules", action, name], capture_output=True, timeout=15)
+        p = subprocess.run(["/core", "modules", action, name], capture_output=True, timeout=15, **ACCOUNT)
         assert p.returncode >= 0 and (p.returncode == 0) == ok, (action, p.stdout, p.stderr)
         return p.stdout
 
@@ -169,7 +188,7 @@ def exercise():
         publish(feed, key, archive, name, contract, "any", version)
         return hashlib.sha256(blob).hexdigest()
 
-    assert b"host.management.console\tweb-console/1\tany\t0.1.0" in subprocess.check_output(["/core", "modules", "list"])
+    assert b"host.management.console\tweb-console/1\tany\t0.1.0" in subprocess.check_output(["/core", "modules", "list"], **ACCOUNT)
     offer("0.1.1")
     assert b"available" in command("check")
     with serve() as console:
@@ -215,7 +234,7 @@ def exercise():
         assert report["next_check"] is None
     with serve() as console:
         assert console.request("/assets/ui.js") == b"0.1.2"
-        path, = Path("/pins.installed/host.management.console/any").glob(digest + ".*")
+        path, = Path("/state/pins.installed/host.management.console/any").glob(digest + ".*")
         path.write_bytes(b"corrupt")
         assert console.request("/assets/ui.js") == b"0.1.2"
     with serve() as console:
@@ -252,7 +271,7 @@ def exercise():
 if __name__ == "__main__":
     if Path(__file__) != Path("/test.py"):
         isolate()
-    with subprocess.Popen(["/broker", "protect-core", "0"]) as broker:
+    with subprocess.Popen(["/broker", "protect-core", str(SERVICE)]) as broker:
         try:
             wait(broker, Path("/run/vibeshine-protected/core.sock").is_socket)
             exercise()

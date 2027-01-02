@@ -52,6 +52,26 @@ pub struct AdminService {
     console: Arc<Console>,
 }
 
+// These fixtures must all exercise real listener startup. On FreeBSD no
+// console isolation implementation exists yet. Require the specific refusal
+// there, and fail if an unisolated listener ever starts.
+#[cfg(test)]
+pub(crate) fn test_console(result: Result<AdminService, Error>) -> Option<AdminService> {
+    #[cfg(target_os = "freebsd")]
+    {
+        let err = result.err().expect("unisolated console started");
+        let cause = err.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(cause.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(
+            cause.to_string(),
+            "Owner console isolation is unavailable on this platform"
+        );
+        None
+    }
+    #[cfg(not(target_os = "freebsd"))]
+    Some(result.unwrap())
+}
+
 impl AdminService {
     pub fn start(
         pairing: Arc<Pairing>,
@@ -420,9 +440,11 @@ impl Console {
             req,
             audience,
             peer,
-            session,
-            bearer.is_some(),
-            configured,
+            guard::Authentication {
+                session,
+                bearer: bearer.is_some(),
+                configured,
+            },
             id,
         )? {
             guard::Gate::Challenge(response) => return Ok(response),

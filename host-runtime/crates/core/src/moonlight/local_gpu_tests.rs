@@ -25,7 +25,7 @@ fn wait_for<T>(mut poll: impl FnMut() -> Option<T>) -> T {
 }
 
 #[test]
-#[ignore = "requires hardware D3D11 and TSUKI_DXGI_PROBE built from Tsuki client/native/tests/dxgi_local.c"]
+#[ignore = "requires hardware D3D11 and a compiled client DXGI probe"]
 fn hosted_d3d11_roundtrip() -> io::Result<()> {
     let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>()? };
     let luid = unsafe { factory.EnumAdapters1(0)?.GetDesc1()?.AdapterLuid };

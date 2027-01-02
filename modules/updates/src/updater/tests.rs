@@ -242,20 +242,20 @@ fn protocol_update_waits_for_exact_permission_review() -> Result<()> {
         .with_extension("installed")
         .join(module.id)
         .join(module.target);
-    let state: Value =
-        serde_json::from_slice(&fs::read(store_root.join("state.json"))?)?;
+    let state: Value = serde_json::from_slice(&fs::read(store_root.join("state.json"))?)?;
     let current = &state["current"];
-    let manifest: Value = serde_json::from_str(current["manifest"].as_str().ok_or("no selected manifest")?)?;
+    let manifest: Value =
+        serde_json::from_str(current["manifest"].as_str().ok_or("no selected manifest")?)?;
     assert_eq!(manifest["version"], "6.0.0");
     assert_eq!(manifest["contract"], module.contract);
     // The signature, digest and validator all bind the blob to this offer.
     let signature = ed25519_dalek::Signature::from_slice(&hex::decode(
-        current["signature"].as_str().ok_or("no selected signature")?,
+        current["signature"]
+            .as_str()
+            .ok_or("no selected signature")?,
     )?)?;
-    key.verifying_key().verify_strict(
-        current["manifest"].as_str().unwrap().as_bytes(),
-        &signature,
-    )?;
+    key.verifying_key()
+        .verify_strict(current["manifest"].as_str().unwrap().as_bytes(), &signature)?;
     let sha256 = manifest["sha256"].as_str().ok_or("no selected digest")?;
     let bytes = fs::read(store_root.join(format!("{sha256}.json")))?;
     assert_eq!(bytes.len(), manifest["size"].as_u64().unwrap() as usize);
@@ -263,10 +263,14 @@ fn protocol_update_waits_for_exact_permission_review() -> Result<()> {
     (module.validate)(&bytes)?;
     let declaration = Protocol::from_declaration(&bytes, &[])?;
     let plan = declaration.transport();
-    assert!(plan.viewer.contains(&streaming_client_plugins::negotiation::ViewerGrant::FrameRead));
-    assert!(plan
-        .viewer
-        .contains(&streaming_client_plugins::negotiation::ViewerGrant::AudioSamples));
+    assert!(
+        plan.viewer
+            .contains(&streaming_client_plugins::negotiation::ViewerGrant::FrameRead)
+    );
+    assert!(
+        plan.viewer
+            .contains(&streaming_client_plugins::negotiation::ViewerGrant::AudioSamples)
+    );
     // A declaration the runtime would reject is never selected, even with
     // no new rights: viewer grants without a poll interval are invalid.
     offer(

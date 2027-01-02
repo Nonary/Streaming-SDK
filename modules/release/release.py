@@ -60,6 +60,16 @@ def inventory(pins):
 
 def checked(name, data, target):
     require(0 < len(data) <= 128 << 20, "invalid payload size")
+    if name == "host.session.seats":
+        # Match host-runtime/crates/linux-seat/src/image.rs. Hash and sign
+        # the entire framed payload, including the versioned contract.
+        header = b"LINUX-SEAT-1\n"
+        elf = data[len(header):]
+        require(target == "x86_64-unknown-linux-gnu" and data.startswith(header)
+                and len(elf) >= 64 and elf.startswith(b"\x7fELF\x02\x01\x01")
+                and elf[16:20] in (b"\x02\0\x3e\0", b"\x03\0\x3e\0")
+                and any(elf[24:32]), "bad Linux seat worker")
+        return
     if name.startswith("client.worker."):
         role = "core." + name.removeprefix("client.worker.")
         header = f"STCORE03\n{role}\n".encode()

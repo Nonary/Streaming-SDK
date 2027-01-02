@@ -116,7 +116,7 @@ mod tests {
     fn owned_tsuki_launcher_receives_only_the_bound_host_and_exits_normally() {
         use std::io::Write;
         let (db, _) = crate::tests::moonlight_pairing_fixture();
-        let file = db.0.with_extension("Tsuki user's $launcher");
+        let file = db.0.with_extension("Viewer user's $launcher");
         let mut script = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -138,7 +138,7 @@ mod tests {
         };
         app.bind_viewer(48089, "example");
         app.local_video = Some(crate::moonlight::local::Source::new(640, 480).unwrap());
-        let logger = Logger::stderr("Tsuki launch");
+        let logger = Logger::stderr("host.viewer.launch");
         let mut running = application::launch(
             library::Provider::new(app.clone(), vec![], logger.clone(), None),
             LaunchRequest::new(id, Arc::new(AtomicBool::new(false))),

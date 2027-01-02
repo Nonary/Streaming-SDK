@@ -196,9 +196,9 @@ impl Sender {
             }
             GamepadEffect::HapticsPcm(bytes) => {
                 const N: usize = PcmObservation::MAX_FRAMES;
-                for (i, frames) in bytes.chunks_exact(N * 4).enumerate() {
+                for (i, frames) in bytes.as_chunks::<{ N * 4 }>().0.iter().enumerate() {
                     let mut samples = [[0; 2]; N];
-                    for (pair, f) in samples.iter_mut().zip(frames.chunks_exact(4)) {
+                    for (pair, f) in samples.iter_mut().zip(frames.as_chunks::<4>().0) {
                         *pair = [
                             i16::from_le_bytes([f[0], f[1]]),
                             i16::from_le_bytes([f[2], f[3]]),

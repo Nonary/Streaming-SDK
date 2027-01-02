@@ -19,6 +19,11 @@ const MISSING: &str = "The independent desktop has no matching retained applicat
 const START: Duration = Duration::from_secs(80);
 const RESUME: Duration = Duration::from_secs(120);
 
+pub(crate) struct LaunchMode {
+    pub resume: bool,
+    pub hosted: bool,
+}
+
 pub(crate) struct Broker {
     pub selector: &'static str,
     pub capability: &'static str,
@@ -466,8 +471,7 @@ impl Broker {
         peer: IpAddr,
         cert: &[u8],
         fields: &compatibility::Fields<'_>,
-        resume: bool,
-        hosted: bool,
+        LaunchMode { resume, hosted }: LaunchMode,
     ) -> Result<LaunchReply, Failure> {
         let activity = pairing
             .activity

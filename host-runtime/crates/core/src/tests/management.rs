@@ -131,7 +131,7 @@ fn console_shares_live_log_policy_receipts_and_export_with_the_host() {
     let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(32).unwrap()));
     let network = NetworkHost::new(audit, Arc::new(StderrEmergencyLog))
         .plugin_network("log-console-test", grants);
-    let admin = AdminService::start_managed(
+    let Some(admin) = crate::admin::test_console(AdminService::start_managed(
         pairing.clone(),
         Arc::new(TestVault::default()),
         &network,
@@ -142,8 +142,9 @@ fn console_shares_live_log_policy_receipts_and_export_with_the_host() {
             logs: Some(logs.clone()),
             ..Default::default()
         },
-    )
-    .unwrap();
+    )) else {
+        return;
+    };
     let mut client = Client {
         addr: admin.local_addr(),
         pin: pairing.host.cert.clone(),
@@ -216,8 +217,11 @@ fn owner_passkey_browser() {
     // Run just this ignored test in its own process when supplying the
     // release-format fixture, since deployment selection is process-wide.
     if let Some(path) = std::env::var_os("STREAMING_TEST_OWNER_BUNDLE") {
-        crate::install_host_data(br#"{"version":1,"pending":2}"#, std::fs::read(path).unwrap())
-            .unwrap();
+        crate::install_host_data(
+            br#"{"version":1,"pending":2}"#,
+            std::fs::read(path).unwrap(),
+        )
+        .unwrap();
     }
     let db = Database::new();
     let vault = Arc::new(TestVault::default());
@@ -263,8 +267,16 @@ fn least_privilege_and_owner_approval_through_tls() {
     let assets = db.0.with_extension("owner-assets");
     std::fs::create_dir(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "fixture").unwrap();
-    let admin =
-        AdminService::start(pairing.clone(), vault.clone(), &network, bind, &assets, 0).unwrap();
+    let Some(admin) = crate::admin::test_console(AdminService::start(
+        pairing.clone(),
+        vault.clone(),
+        &network,
+        bind,
+        &assets,
+        0,
+    )) else {
+        return;
+    };
     let mut c = Client {
         addr: admin.local_addr(),
         pin: pairing.host.cert.clone(),

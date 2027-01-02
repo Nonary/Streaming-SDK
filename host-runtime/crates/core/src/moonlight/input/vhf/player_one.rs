@@ -123,14 +123,14 @@ impl Backend for Vhf {
     }
     fn park(&mut self) -> Decision {
         let mut pads = self.0.borrow_mut();
-        let decision;
+
         // A secondary controller belongs only to this stream.
         while let Some(&pad) = pads.slots.keys().next_back().filter(|&&id| id != 0) {
             let _ = pads.remove(pad);
         }
-        if pads.neutralize_first().is_err() {
+        let decision = if pads.neutralize_first().is_err() {
             let _ = pads.remove(0);
-            decision = Decision::explained(
+            Decision::explained(
                 &pads.logger,
                 Warning::new(
                     "Player one could not release held input",
@@ -138,10 +138,10 @@ impl Backend for Vhf {
                     "The failed device is retired. A fresh controller can open on resume",
                 )
                 .for_operation("client.gamepad", FailureAction::Degrade),
-            );
+            )
         } else {
-            decision = Decision::fulfilled();
-        }
+            Decision::fulfilled()
+        };
         pads.pending.clear();
         pads.skipped.clear();
         decision

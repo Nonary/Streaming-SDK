@@ -156,9 +156,7 @@ fn graphs(root: &Path) -> Result<()> {
         assert_eq!(saved.plugins[0].config["brightness"], 112);
         assert_eq!(frame(&mut picture)?[0], 112);
     }
-    println!(
-        "test-effects graph denied=blank approved=7+5+11 menu=off keyboard=on brightness=112"
-    );
+    println!("test-effects graph denied=blank approved=7+5+11 menu=off keyboard=on brightness=112");
     Ok(())
 }
 

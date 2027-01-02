@@ -1857,7 +1857,7 @@ fn stream(
                 if let Some(settings) = config.rtx_hdr
                     && let Some(observer) = desktop.as_mut().and_then(|d| d.foreground.as_mut())
                 {
-                    observer.poll(now, settings, &encoder, ctx.logger);
+                    observer.poll(now, settings, encoder, ctx.logger);
                 }
                 if let Some(result) = ready(&mut keyframe_control) {
                     match result {
@@ -1865,12 +1865,12 @@ fn stream(
                             if let Err(error) = completion.result {
                                 runtime_error(
                                     ctx,
-                                    &encoder,
+                                    encoder,
                                     &LayerError::Provider("encoder", error),
                                 );
                             }
                         }
-                        Err(error) => runtime_error(ctx, &encoder, &error),
+                        Err(error) => runtime_error(ctx, encoder, &error),
                     }
                 }
                 tuning.poll(
@@ -1903,7 +1903,7 @@ fn stream(
                         }
                         Err(LayerError::Busy(_)) => {}
                         Err(error) => {
-                            runtime_error(ctx, &encoder, &error);
+                            runtime_error(ctx, encoder, &error);
                             keyframe_pending = false;
                         }
                     }
@@ -1924,7 +1924,7 @@ fn stream(
                             if let Some(stamp) = stamp {
                                 video_output.traces.failed(stamp);
                             }
-                            runtime_error(ctx, &encoder, &error);
+                            runtime_error(ctx, encoder, &error);
                         }
                     }
                 }
@@ -1942,7 +1942,7 @@ fn stream(
                             &mut hdr_states,
                             transition.filter(units),
                         )?,
-                        Err(error) => runtime_error(ctx, &encoder, &error),
+                        Err(error) => runtime_error(ctx, encoder, &error),
                     }
                 }
             }
@@ -1968,13 +1968,13 @@ fn stream(
                                 });
                             }
                             Err(LayerError::Busy(_)) => (),
-                            Err(error) => runtime_error(ctx, &encoder, &error),
+                            Err(error) => runtime_error(ctx, encoder, &error),
                         }
                     } else if now >= next_poll && encoder.has_pending_output() {
                         match encoder.request_output_and_wake(&media_thread) {
                             Ok(receipt) => poll_pending = Some(receipt),
                             Err(LayerError::Busy(_)) => (),
-                            Err(error) => runtime_error(ctx, &encoder, &error),
+                            Err(error) => runtime_error(ctx, encoder, &error),
                         }
                         next_poll = now + cadence / 2;
                     }
@@ -2185,14 +2185,14 @@ fn stream(
                         }
                         Err((error, _)) => {
                             flow.finish(Outcome::Failed);
-                            runtime_error(ctx, &encoder, &error);
+                            runtime_error(ctx, encoder, &error);
                         }
                     }
                 } else if now >= next_poll && encoder.has_pending_output() {
                     match encoder.request_output_and_wake(&media_thread) {
                         Ok(receipt) => poll_pending = Some(receipt),
                         Err(LayerError::Busy(_)) => {}
-                        Err(error) => runtime_error(ctx, &encoder, &error),
+                        Err(error) => runtime_error(ctx, encoder, &error),
                     }
                     next_poll = now + cadence / 2;
                 }

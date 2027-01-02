@@ -42,6 +42,10 @@ pub use registration::{Invocation, Registration, command, configure};
 const AVAILABLE: bool = cfg!(seat_native);
 pub const ID: &str = "multiuser";
 const WORKER: &str = "linux-seat-worker";
+// The worker and older launchers share this mount point. Existing
+// profiles must remain reachable when the embedding app supplies no root.
+const WORKER_MOUNT: &str = "/tmp/amaterasu-worker";
+const DEFAULT_PROFILES: &str = ".local/state/amaterasu/linux-seats";
 const CHECK: &str = "linux-seat-check";
 
 fn warn(reason: &str) {
@@ -59,9 +63,7 @@ fn factory_at(
 ) -> DesktopWorkerFactory {
     Box::new(move |id, mode, _settings| {
         let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
-        let root = state
-            .clone()
-            .unwrap_or_else(|| home.join(".local/state/amaterasu/linux-seats"));
+        let root = state.clone().unwrap_or_else(|| home.join(DEFAULT_PROFILES));
         let profile = profile::Profile::claim(&root, id)
             .inspect_err(|_| warn("The private profile is busy or its storage is unavailable"))?;
         let online = reader
@@ -355,9 +357,9 @@ fn start(
     }
     cmd.arg("--ro-bind")
         .arg(worker_exe)
-        .args(["/tmp/amaterasu-worker", "--chdir"])
+        .args([WORKER_MOUNT, "--chdir"])
         .arg(home)
-        .args(["--", "/tmp/amaterasu-worker", WORKER, mode])
+        .args(["--", WORKER_MOUNT, WORKER, mode])
         // Separate bwrap setup diagnostics from the worker logger. The
         // worker restores stderr from stdout before acknowledging startup.
         .stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?))
@@ -541,7 +543,7 @@ fn channel() -> io::Result<UnixStream> {
         || Path::new("/dev/uinput").exists()
         || Path::new("/dev/uhid").exists()
         || (Path::new("/dev/input").exists() && !Path::new("/dev/input/.control").is_file())
-        || !Path::new("/tmp/amaterasu-worker").is_file()
+        || !Path::new(WORKER_MOUNT).is_file()
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -666,7 +668,7 @@ mod tests {
     // A separate probe from paired PLAY. The title runs only when the
     // operator explicitly supplies its installed app ID.
     #[test]
-    #[ignore = "requires AMATERASU_SEAT_HOST and AMATERASU_SEAT_GAME with an offline-capable game"]
+    #[ignore = "requires a built seat host and an offline-capable game"]
     fn same_profile_opens_game_window_in_two_fresh_namespaces() {
         let exe = PathBuf::from(env::var_os("AMATERASU_SEAT_HOST").unwrap());
         let game = env::var("AMATERASU_SEAT_GAME")

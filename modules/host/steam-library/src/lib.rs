@@ -1224,5 +1224,7 @@ mod tests {
 }
 pub fn indexed_roots(root: &Path) -> Option<Vec<PathBuf>> {
     let doc = read_document(&root.join("steamapps/libraryfolders.vdf")).ok()?;
-    library_paths(&doc).ok().filter(|paths| paths.len() <= MAX_LIBRARIES)
+    library_paths(&doc)
+        .ok()
+        .filter(|paths| paths.len() <= MAX_LIBRARIES)
 }

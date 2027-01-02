@@ -3000,7 +3000,7 @@ fn desktop_retained_worker_exposes_generation_and_only_accepts_matching_quit() {
     assert!(!https(&svc.server, pin, Some(&other), info).contains("WorkerGeneration"));
     let quit = format!("/seat-v1/isolated/cancel?pairedSessionApp=1&workerGeneration={generation}");
     for bad in [
-        quit.replace(&generation, "00000000000000000000000000000000"),
+        quit.replace(generation, "00000000000000000000000000000000"),
         quit.replace("App=1", "App=2"),
         quit.replace("/seat-v1/isolated", ""),
         quit.replace("isolated", "console"),

@@ -6,6 +6,12 @@ use auth::{Action, Audience, Role};
 // Never serialize this dispatch capability onto a worker channel. The
 // manager bridge consumes it once, on the same stack as the verified request.
 pub(super) struct Grant(Action);
+
+pub(super) struct Authentication {
+    pub session: bool,
+    pub bearer: bool,
+    pub configured: bool,
+}
 pub(super) enum Gate {
     Challenge(Response),
     Allowed(Grant),
@@ -144,11 +150,14 @@ impl Console {
         req: &Request,
         audience: &Audience,
         peer: std::net::IpAddr,
-        session: bool,
-        bearer: bool,
-        configured: bool,
+        authentication: Authentication,
         id: &str,
     ) -> Result<Gate, Fault> {
+        let Authentication {
+            session,
+            bearer,
+            configured,
+        } = authentication;
         let role = audience.role;
         let local = role == Role::Local;
         let action = self.action(req, configured)?;

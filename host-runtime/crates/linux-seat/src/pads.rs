@@ -3,6 +3,11 @@ use super::*;
 use streaming_host_gamepad_reports::snapshot::{BUTTONS, Snapshot};
 use streaming_host_sdk::stream::{GamepadEffect, GamepadFeedback, InputEvent};
 
+// Version 1 of the deployed socket service transmits only the suffix.
+// Keep both ends on the same prefix, including across mixed upgrades.
+#[cfg(seat_fuse)]
+const MOUNT_PREFIX: &str = "amaterasu-pads-";
+
 pub(super) struct Mount {
     path: PathBuf,
     metadata: Option<tempfile::TempDir>,
@@ -32,7 +37,7 @@ pub(super) fn serve_connection(mut socket: UnixStream) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let mount = tempfile::Builder::new()
-        .prefix("amaterasu-pads-")
+        .prefix(MOUNT_PREFIX)
         .rand_bytes(16)
         .tempdir_in("/tmp")?;
     let name = mount.path().file_name().unwrap().as_encoded_bytes();
@@ -134,13 +139,13 @@ impl Mount {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let name = std::str::from_utf8(&suffix).map_err(|_| io::ErrorKind::InvalidData)?;
-        Ok((PathBuf::from(format!("/tmp/amaterasu-pads-{name}")), life))
+        Ok((PathBuf::from(format!("/tmp/{MOUNT_PREFIX}{name}")), life))
     }
 
     #[cfg(seat_fuse)]
     fn local(count: u8) -> io::Result<(PathBuf, UnixStream, std::sync::mpsc::Receiver<()>)> {
         let path = tempfile::Builder::new()
-            .prefix("amaterasu-pads-")
+            .prefix(MOUNT_PREFIX)
             .tempdir_in("/tmp")?
             .keep();
         let (life, server) = UnixStream::pair()?;

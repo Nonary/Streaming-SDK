@@ -199,13 +199,13 @@ fn hosted_tsuki_is_opt_in_and_never_a_worker_target() {
 }
 
 #[test]
-#[ignore = "requires a built Tsuki client, seat worker and private Virtual Screen"]
+#[ignore = "requires a built viewer client, seat worker and private Virtual Screen"]
 fn hosted_tsuki_playback() -> Result<(), Error> {
     playback(true)
 }
 
 #[test]
-#[ignore = "requires a built Tsuki client, seat worker and private Virtual Screen"]
+#[ignore = "requires a built viewer client, seat worker and private Virtual Screen"]
 fn hosted_tsuki_encoded_fallback() -> Result<(), Error> {
     playback(false)
 }
@@ -219,7 +219,7 @@ fn playback(shared: bool) -> Result<(), Error> {
     let worker =
         std::env::var_os("STREAMING_TEST_SEAT_HOST").ok_or("Set STREAMING_TEST_SEAT_HOST")?;
     let console = Database::new();
-    let root = console.0.with_extension("tsuki");
+    let root = console.0.with_extension("viewer");
     std::fs::DirBuilder::new().mode(0o700).create(&root)?;
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
@@ -228,7 +228,9 @@ fn playback(shared: bool) -> Result<(), Error> {
         }
     }
     let _cleanup = Cleanup(root.clone());
-    std::fs::create_dir_all(root.join("config/tsuki"))?;
+    // test-multiseat.py reads the paired client's deployed profile layout.
+    const CLIENT_PROFILE: &str = "config/tsuki";
+    std::fs::create_dir_all(root.join(CLIENT_PROFILE))?;
 
     let mut s = Service::configure(&console, |p| {
         let p = apollo::install(p);

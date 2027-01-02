@@ -74,7 +74,6 @@ fn parse(text: &str, verify: bool, online: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     fn offline(text: &str) -> Option<String> {
         super::view(text, false)
     }

@@ -132,6 +132,12 @@ def client(target, scratch):
 
 def host(target, scratch):
     if target == LINUX:
+        yield from host_seat(target, scratch)
+    yield from host_platform(target, scratch)
+
+
+def host_platform(target, scratch):
+    if target == LINUX:
         # Build the stock console and export the bundled keyboard map, never a local selection.
         web = scratch / "web"
         shutil.copytree("web", web, ignore=shutil.ignore_patterns(
@@ -151,11 +157,17 @@ def host(target, scratch):
         yield from host_native(platform)
 
 
+def host_seat(target, scratch):
+    if target != LINUX:
+        raise ValueError("the seat worker requires Linux")
+    worker = cargo_example(target, "streaming-host-runtime", "linux_seat_worker",
+                           manifest=MODULES.parent / "host-runtime/Cargo.toml")
+    if subprocess.check_output([worker, "--contract"], timeout=15).strip() != b"STREAMING_LINUX_SEAT_WORKER_V1":
+        raise ValueError("wrong Linux seat worker contract")
+    yield "host.session.seats", target, worker
+
+
 def host_native(target):
-    if target == LINUX:
-        yield "host.session.seats", target, cargo_example(
-            target, "streaming-host-runtime", "linux_seat_worker",
-            manifest=MODULES.parent / "host-runtime/Cargo.toml")
     # Linking the host updater into the converter changes the Linux exception
     # table on unrelated updater edits. Keep the converter independent.
     yield "host.input.pointer", target, cargo_example(
@@ -172,7 +184,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     # Existing distribution workflows pass their product name. Keep the SDK
     # role names as well for independent consumers.
-    builders = {"Tsuki": client, "client": client, "Amaterasu": host, "host": host}
+    builders = {"Tsuki": client, "client": client, "Amaterasu": host, "host": host,
+                "host-platform": host_platform, "host-seat": host_seat}
     parser.add_argument("app", choices=builders)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()

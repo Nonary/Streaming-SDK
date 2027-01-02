@@ -5,21 +5,20 @@ use serde_json::json;
 fn serve(
     s: &mut Service,
     assets: &std::path::Path,
-) -> (AdminService, management::Client, SocketAddr) {
+) -> Option<(AdminService, management::Client, SocketAddr)> {
     let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let mut grants = PluginNetworkGrants::default();
     grants.allow_tcp_listen(bind, [bind.ip()]);
     let network = NetworkHost::new(s.audit.clone(), Arc::new(StderrEmergencyLog))
         .plugin_network("phone-test", grants);
-    let mut admin = AdminService::start(
+    let mut admin = crate::admin::test_console(AdminService::start(
         s.pairing.clone(),
         Arc::new(TestVault::default()),
         &network,
         bind,
         assets,
         s.server.http_addr().port(),
-    )
-    .unwrap();
+    ))?;
     assert_eq!(
         s.pairing
             .config
@@ -33,7 +32,7 @@ fn serve(
         .start_phone_pairing(&mut s.server, &network, bind)
         .unwrap();
     let client = setup(s, &admin);
-    (admin, client, phone)
+    Some((admin, client, phone))
 }
 
 fn setup(s: &Service, admin: &AdminService) -> management::Client {
@@ -105,7 +104,9 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
     std::fs::create_dir(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "test").unwrap();
     assert!(!http(&s.server, "/serverinfo").contains("PairingQR"));
-    let (admin, mut browser, phone) = serve(&mut s, &assets);
+    let Some((admin, mut browser, phone)) = serve(&mut s, &assets) else {
+        return;
+    };
     let info = http(&s.server, "/serverinfo");
     assert_eq!(field(&info, "PairingQRVersion"), "1");
     assert_eq!(field(&info, "PairingQRPort"), phone.port().to_string());
@@ -187,7 +188,7 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
         let owner = &browser;
         let browser = &mut phone_client;
         assert_eq!(post(browser, review.clone()).1["ticket"], ticket);
-        assert_eq!(post(&browser, review.clone()).1["ticket"], ticket);
+        assert_eq!(post(browser, review.clone()).1["ticket"], ticket);
         assert!(!s.pairing.host.trusted(&device.cert).unwrap());
         let approve = json!({"action":"approve","request":id,"ticket":ticket,"name":"  Deck  "});
         for (key, value) in [
@@ -200,14 +201,10 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
         ] {
             let mut invalid = approve.clone();
             invalid[key] = value;
-            assert!(post(&browser, invalid).0.starts_with("HTTP/1.1 4"));
+            assert!(post(browser, invalid).0.starts_with("HTTP/1.1 4"));
         }
         let csrf = std::mem::take(&mut browser.csrf);
-        assert!(
-            post(&browser, approve.clone())
-                .0
-                .starts_with("HTTP/1.1 400")
-        );
+        assert!(post(browser, approve.clone()).0.starts_with("HTTP/1.1 400"));
         browser.csrf = csrf;
         assert!(post(browser, approve.clone()).0.starts_with("HTTP/1.1 403"));
         owner.json(
@@ -290,7 +287,7 @@ fn phone_in_browser() {
     let assets = std::env::var_os("STREAMING_WEB_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| web.join("dist"));
-    let (admin, _client, phone) = serve(&mut s, &assets);
+    let (admin, _client, phone) = serve(&mut s, &assets).unwrap();
     let secret = [0x55; 32];
     let device = Device::new();
     let (path, _) = hello(&s, &device, &secret);

@@ -23,6 +23,12 @@ class Workflow(unittest.TestCase):
                 self.assertEqual({name for name, platform, source in entries if source == platform == target}, expected)
 
 
+    def test_linux_seat_requires_a_working_contract(self):
+        with patch.object(build, "cargo_example", return_value=Path("worker")), \
+                patch.object(build.subprocess, "check_output", return_value=b"unavailable"):
+            with self.assertRaisesRegex(ValueError, "contract"):
+                list(build.host_seat(build.LINUX, None))
+
     def test_build_arguments(self):
         for app, role, target in [('Tsuki', 'client', build.MAC[0]),
                                   ('Amaterasu', 'host', build.WINDOWS),
@@ -84,6 +90,29 @@ class Publisher(unittest.TestCase):
         timestamp = datetime.fromtimestamp(self.now + 60, timezone.utc).isoformat()
         self.assets[tag][name] = dict(data=data, size=len(data), name=name,
                                       state='uploaded', created_at=timestamp)
+
+    def test_seat_worker_promotion_and_invalid_images(self):
+        name = "host.session.seats"
+        self.pins["modules"].append(dict(id=name, contract="linux-seat-worker/1", targets=[build.LINUX]))
+        elf = bytearray(64)
+        elf[:7] = b"\x7fELF\x02\x01\x01"
+        elf[16:20] = b"\x03\0\x3e\0"
+        elf[24] = 1
+        header = b"LINUX-SEAT-1\n"
+        worker = header + elf
+        key = name + "--" + build.LINUX
+        (self.directory / (key + ".bin")).write_bytes(worker)
+        _, preview = self.run_job("pre-release")
+        self.assertEqual(preview[key]["sha256"], r.digest(worker))
+        _, stable = self.run_job("stable", requested=str(self.now))
+        self.assertEqual(stable, preview)
+        self.assertEqual(self.assets["modules-stable"][r.digest(worker)]["data"], worker)
+        for invalid in [bytes(elf), header, worker[:-1], worker.replace(b"SEAT-1", b"SEAT-2"),
+                        worker.replace(b"\x3e", b"\xb7"), header + elf[:24] + bytes(40)]:
+            with self.assertRaisesRegex(ValueError, "seat worker"):
+                r.checked(name, invalid, build.LINUX)
+        with self.assertRaisesRegex(ValueError, "seat worker"):
+            r.checked(name, worker, build.WINDOWS)
 
     def test_worker_role_and_platform(self):
         linux = "x86_64-unknown-linux-gnu"

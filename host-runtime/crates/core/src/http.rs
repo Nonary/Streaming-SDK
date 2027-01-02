@@ -1207,8 +1207,10 @@ impl PairingHandler {
                     ip,
                     leaf,
                     &fields,
-                    path == "/resume",
-                    delegated.is_some(),
+                    crate::moonlight::worker::LaunchMode {
+                        resume: path == "/resume",
+                        hosted: delegated.is_some(),
+                    },
                 )?;
                 let xml = std::mem::take(&mut reply.xml);
                 *launch = Some(reply);

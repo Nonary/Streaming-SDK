@@ -16,13 +16,13 @@ use streaming_host_sdk::network::TcpConnection;
 #[cfg(unix)]
 mod process {
     use super::*;
-    use std::{os::unix::net::UnixStream, process::Child};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::{
         os::fd::OwnedFd,
         process::{Command, Stdio},
         time::Duration,
     };
+    use std::{os::unix::net::UnixStream, process::Child};
     pub(super) struct Worker {
         pub(super) pipe: UnixStream,
         pub(super) child: Child,

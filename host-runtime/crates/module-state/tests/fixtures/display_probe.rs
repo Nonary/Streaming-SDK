@@ -90,7 +90,7 @@ pub fn worker(grants: EffectiveGrants) -> Result<(), Error> {
             ),
             Err(InterfaceError::InvalidPayload)
         );
-        let reply = PREPARE.call_reported(host, &()).map_err(|error| {
+        let reply = PREPARE.call_reported(host, &()).inspect_err(|_error| {
             *decision = streaming_host_sdk::outcome::Decision::explained(
                 ctx.logger(),
                 streaming_host_sdk::logging::Warning::new(
@@ -103,7 +103,6 @@ pub fn worker(grants: EffectiveGrants) -> Result<(), Error> {
                     streaming_host_sdk::logging::FailureAction::FailOperation,
                 ),
             );
-            error
         })?;
         *decision = reply.decision;
         let lease = reply.result?;

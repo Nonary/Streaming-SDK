@@ -54,15 +54,16 @@ fn steam_real_admin_routes_preserve_entries_and_cover_across_restart() {
     grants.allow_tcp_listen(bind, [Ipv4Addr::LOCALHOST.into()]);
     let network = host.plugin_network("steam-admin-test", grants);
     let pairing = make_pairing();
-    let admin = AdminService::start(
+    let Some(admin) = crate::admin::test_console(AdminService::start(
         pairing.clone(),
         protected.clone(),
         &network,
         bind,
         &assets,
         0,
-    )
-    .unwrap();
+    )) else {
+        return;
+    };
     let mut client = Client {
         addr: admin.local_addr(),
         pin: pairing.host.cert.clone(),

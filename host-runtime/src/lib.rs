@@ -287,6 +287,10 @@ impl Application {
     /// Opt into idle activation. True means all listeners have been retired
     /// for a process-bound change and the distribution should relaunch.
     /// The decision callback must only inspect the latest completed report.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the existing public distribution callback signature source-compatible"
+    )]
     pub fn run_managed(
         self,
         args: impl IntoIterator<Item = String>,

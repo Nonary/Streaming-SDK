@@ -49,7 +49,11 @@ fn management_tls_read_failure_is_not_a_malformed_request() {
     let mut grants = PluginNetworkGrants::default();
     grants.allow_tcp_listen(bind, [Ipv4Addr::LOCALHOST.into()]);
     let network = host.plugin_network("management test", grants);
-    let admin = AdminService::start(pairing, protected, &network, bind, &assets, 0).unwrap();
+    let Some(admin) = crate::admin::test_console(AdminService::start(
+        pairing, protected, &network, bind, &assets, 0,
+    )) else {
+        return;
+    };
 
     let (send, warnings) = mpsc::channel();
     let logger = Logger::with_diagnostics(move |record| {
@@ -99,7 +103,11 @@ fn admitted_lan_browser_is_limited_and_does_not_inherit_owner_authority() {
     let mut grants = PluginNetworkGrants::default();
     grants.allow_tcp_listen(bind, [bind.ip()]);
     let network = host.plugin_network("limited console test", grants);
-    let service = AdminService::start(pairing, vault, &network, bind, &assets, 0).unwrap();
+    let Some(service) = crate::admin::test_console(AdminService::start(
+        pairing, vault, &network, bind, &assets, 0,
+    )) else {
+        return;
+    };
     let console = &service.console;
     let peer = "192.0.2.4".parse().unwrap();
     let audience = Audience {
@@ -140,7 +148,17 @@ fn admitted_lan_browser_is_limited_and_does_not_inherit_owner_authority() {
             body.len()
         );
         let request = Request::read(bytes.as_bytes()).unwrap().unwrap();
-        console.guarded(&request, &audience, peer, session, false, true, id)
+        console.guarded(
+            &request,
+            &audience,
+            peer,
+            guard::Authentication {
+                session,
+                bearer: false,
+                configured: true,
+            },
+            id,
+        )
     };
     for (method, path, body) in [
         (

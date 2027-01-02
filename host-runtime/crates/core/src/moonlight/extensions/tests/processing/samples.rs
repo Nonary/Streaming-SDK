@@ -219,7 +219,7 @@ fn signed_samples_scope_composition_and_withdrawal() {
     if let InputEvent::GamepadState { active_mask, .. } = &mut inactive {
         *active_mask = 0;
     }
-    submit(&mut events, inactive.clone(), inactive);
+    submit(&mut events, inactive, inactive);
     settled();
     assert!(metadata::<Audio>(&f, "pcm").is_none());
     assert!(metadata::<Pad>(&f, "pad").is_none());
@@ -245,7 +245,7 @@ fn signed_samples_scope_composition_and_withdrawal() {
             },
         ),
     ] {
-        submit(&mut events, event.clone(), event);
+        submit(&mut events, event, event);
         wait(|| metadata::<Pad>(&f, "pad") == Some((gen1, kind, kind, 0, kind as u8)));
     }
     let client = b.client.as_ref().unwrap();
@@ -465,7 +465,7 @@ fn signed_samples_filter_preserves_release_presence_and_other_slots() {
     if let InputEvent::GamepadState { active_mask, .. } = &mut disconnected {
         *active_mask = 0;
     }
-    submit(&mut events, disconnected.clone(), disconnected);
+    submit(&mut events, disconnected, disconnected);
     let mut decision = Decision::default();
     events
         .run(button(1, true), &mut decision, Result::is_ok, |_, _| {
@@ -483,7 +483,7 @@ fn signed_samples_filter_preserves_release_presence_and_other_slots() {
             value: 123,
         },
     ] {
-        submit(&mut events, event.clone(), event);
+        submit(&mut events, event, event);
     }
     let client = b.client.as_ref().unwrap();
     client.update(Grants(VIEW));

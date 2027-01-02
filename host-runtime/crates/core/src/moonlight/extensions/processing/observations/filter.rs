@@ -408,7 +408,9 @@ impl Dispatch<'_> {
                 && Instant::now() < self.deadline
         };
         for (i, chunk) in output.samples[..route.frames]
-            .chunks_exact_mut(PcmObservation::MAX_FRAMES)
+            .as_chunks_mut::<{ PcmObservation::MAX_FRAMES }>()
+            .0
+            .iter_mut()
             .enumerate()
         {
             if !authorized() || !route.live.ready() {
