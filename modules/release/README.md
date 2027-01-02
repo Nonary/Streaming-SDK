@@ -38,8 +38,9 @@ the [separate distribution publisher](../README.md).
 
 From **each application checkout**, run `python3 -B sdk/modules/release/check_beta.py`
 with Python and `cryptography`. This read-only check uses no GitHub credentials.
-It downloads the Windows x64 installer from the most recent public release
-(including a beta), checks the GitHub asset size and digest, then verifies both
+It checks both Linux and Windows x64 installers, including betas. A platform-only
+release must be immutable. The other platform keeps its previous release. The
+checker verifies file format, size and GitHub digest for each, then verifies both
 signed catalogs, exact target sets, contracts and payloads. It doesn't execute
 anything or establish installer publisher identity. Empty Stable is a valid
 bootstrap state, **not** a passing beta. A green check is only a prerequisite.

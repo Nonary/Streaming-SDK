@@ -224,7 +224,7 @@ class Publisher(unittest.TestCase):
         from io import BytesIO
         data = b'MZdemo'
         asset = dict(name='TsukiSetup.exe', state='uploaded', size=len(data), digest='sha256:' + r.digest(data))
-        items = [dict(tag_name='v1.0.0', draft=False, assets=[asset])]
+        items = [dict(tag_name='v1.0.0', draft=False, immutable=True, assets=[asset])]
         with patch.object(check_beta, 'read', side_effect=lambda *args: r.encode(items)), \
                 patch.object(check_beta, 'urlopen', side_effect=lambda *args, **kw: BytesIO(data)):
             self.assertIn('TsukiSetup.exe', check_beta.installer('Nonary/Tsuki'))
@@ -233,6 +233,31 @@ class Publisher(unittest.TestCase):
                 check_beta.installer('Nonary/Tsuki')
             items.clear()
             with self.assertRaisesRegex(ValueError, 'no public'):
+                check_beta.installer('Nonary/Tsuki')
+
+    def test_split_platform_releases_require_both_real_installers(self):
+        from io import BytesIO
+        items = []
+        data = {'TsukiSetup.run': b'\x7fELF\x02\x01demo', 'TsukiSetup.exe': b'MZdemo'}
+        for name, payload in data.items():
+            asset = dict(name=name, state='uploaded', size=len(payload), digest='sha256:' + r.digest(payload))
+            items.append(dict(tag_name=f'v1.0.{2 - len(items)}', draft=False, immutable=True, assets=[asset]))
+
+        def download(url, **kw):
+            return BytesIO(data[url.split('/')[-1]])
+
+        with patch.object(check_beta, 'read', side_effect=lambda *args: r.encode(items)), \
+                patch.object(check_beta, 'urlopen', side_effect=download):
+            self.assertIn('v1.0.1 TsukiSetup.exe', check_beta.installer('Nonary/Tsuki'))
+            self.assertIn('v1.0.2 TsukiSetup.run', check_beta.installer('Nonary/Tsuki', linux=True))
+            items[0]['assets'][0]['digest'] = 'sha256:' + '0' * 64
+            with self.assertRaisesRegex(ValueError, 'digest'):
+                check_beta.installer('Nonary/Tsuki', linux=True)
+            items[0]['assets'].append(dict(items[1]['assets'][0], state='incomplete'))
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                check_beta.installer('Nonary/Tsuki')
+            items[0]['immutable'] = False
+            with self.assertRaisesRegex(ValueError, 'mutable'):
                 check_beta.installer('Nonary/Tsuki')
 
     def test_wrong_key(self):
