@@ -2923,6 +2923,9 @@ fn retired_fields_import_once_and_stay_out_of_core_edits() {
 }
 
 #[cfg(target_os = "linux")]
+mod desktop_lifecycle;
+
+#[cfg(target_os = "linux")]
 #[test]
 fn desktop_retained_worker_exposes_generation_and_only_accepts_matching_quit() {
     use serde_json::{Value, json};

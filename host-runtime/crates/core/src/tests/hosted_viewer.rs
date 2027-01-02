@@ -230,23 +230,12 @@ fn playback(shared: bool) -> Result<(), Error> {
     let _cleanup = Cleanup(root.clone());
     std::fs::create_dir_all(root.join("config/tsuki"))?;
 
-    let r = streaming_host_linux_seat::configure(
-        "1".as_ref(),
-        worker.into(),
-        Some(root.join("seat-profiles")),
-    )?;
     let mut s = Service::configure(&console, |p| {
-        let p = apollo::install(p)
-            .with_client_feature(r.feature)
-            .unwrap()
-            .with_device_status(r.status, r.device_status)
-            .unwrap()
-            .with_desktop_worker(ID, "seat-v1", r.target, r.factory)
-            .unwrap();
+        let p = apollo::install(p);
         let reader = p
             .register_plugin_settings_with_peer_edits(
                 ID,
-                Schema::from_fields("Multiuser", viewer::fields()).unwrap(),
+                Schema::from_fields("Multiuser", streaming_host_linux_seat::fields()).unwrap(),
                 PeerEdits::Deny,
             )
             .unwrap();
@@ -255,13 +244,28 @@ fn playback(shared: bool) -> Result<(), Error> {
                 ID,
                 1,
                 [
+                    ("steam_connectivity".into(), serde_json::json!("offline")),
                     ("tsuki_as_a_service".into(), serde_json::json!(true)),
                     ("tsuki_launcher_path".into(), serde_json::json!("/bin/true")),
                 ]
                 .into(),
             )
             .unwrap();
-        p.with_local_viewer(ID, "seat-v1", r.target, viewer::launcher(reader))
+        let r = streaming_host_linux_seat::configure_with_settings(
+            crate::serve_desktop_verification,
+            reader.clone(),
+            "1".as_ref(),
+            worker.into(),
+            Some(root.join("seat-profiles")),
+        )
+        .unwrap();
+        p.with_client_feature(r.feature)
+            .unwrap()
+            .with_device_status(r.status, r.device_status)
+            .unwrap()
+            .with_desktop_worker_retention(ID, "seat-v1", r.target, r.factory, r.replace_idle)
+            .unwrap()
+            .with_local_viewer(ID, "seat-v1", r.target, viewer::launcher(reader))
             .unwrap()
     });
     s.enable_streaming();

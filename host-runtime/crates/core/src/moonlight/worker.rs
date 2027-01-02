@@ -26,13 +26,16 @@ pub(crate) struct Broker {
     provider: &'static str,
     feature_grant: Callbacks,
     factory: DesktopWorkerFactory,
+    replace_idle: Option<Duration>,
     seats: Mutex<BTreeMap<Owner, Arc<Seat>>>,
 }
 
 struct Seat {
     generation: String,
     preferences: Values,
-    requests: mpsc::SyncSender<Call>,
+    // A None message asks the worker loop to stop only if still retained.
+    requests: mpsc::SyncSender<Option<Call>>,
+    retiring: AtomicBool,
     entry: protocol::Entry,
     peer: IpAddr,
     ready: AtomicBool,
@@ -195,11 +198,24 @@ impl Pairing {
 
     /// Select a mode-aware worker under the same exclusive feature grant.
     pub fn with_desktop_worker(
+        self,
+        owner: &str,
+        namespace: &str,
+        capability: &'static str,
+        factory: DesktopWorkerFactory,
+    ) -> Result<Self, Error> {
+        self.with_desktop_worker_retention(owner, namespace, capability, factory, None)
+    }
+
+    /// Allow this provider's explicit fresh launches to replace only their own
+    /// retained desktop. Other providers keep exclusive ownership until quit.
+    pub fn with_desktop_worker_retention(
         mut self,
         owner: &str,
         namespace: &str,
         capability: &'static str,
         factory: DesktopWorkerFactory,
+        replace_idle: Option<Duration>,
     ) -> Result<Self, Error> {
         let (feature, feature_grant) = self
             .extensions
@@ -219,6 +235,7 @@ impl Pairing {
             feature_grant,
             provider: feature.provider,
             factory,
+            replace_idle: replace_idle.map(|d| d.min(Duration::from_secs(10))),
             seats: Mutex::default(),
         }));
         Ok(self)
@@ -265,7 +282,7 @@ impl Pairing {
 }
 
 impl Broker {
-    pub(super) fn relay_delivery(&self, owner: &Owner, report: delivery::Report) {
+    pub(crate) fn relay_delivery(&self, owner: &Owner, report: delivery::Report) {
         if let Ok(seats) = self.seats.try_lock()
             && let Some(seat) = seats.get(owner).filter(|seat| seat.peer.is_loopback())
             && let Ok(mut slot) = seat.delivery.try_lock()
@@ -380,12 +397,65 @@ impl Broker {
                 })
                 .ok_or(Failure::StreamTargetUnavailable(MISSING))?;
             seat.requests
-                .try_send(call)
+                .try_send(Some(call))
                 .map_err(|_| Failure::StreamCapacity(BUSY))
         })?;
         rx.recv_timeout(Duration::from_secs(12))
             .map_err(|_| Failure::DesktopWorker("Desktop quit was not confirmed".into()))?
             .map_err(Failure::DesktopWorker)?;
+        Ok(())
+    }
+
+    // Wait outside the pairing and registry locks. A launch cannot bypass
+    // the second policy check or take a profile while its worker is closing.
+    fn finish_previous(
+        &self,
+        pairing: &Pairing,
+        cert: &[u8],
+        client: &client::Client,
+        peer: IpAddr,
+        owner: Owner,
+        wait: Duration,
+    ) -> Result<(), Failure> {
+        let previous = pairing.authorize_launch(cert, || {
+            if !client.current(pairing)? {
+                return Err(Failure::Forbidden("The pairing policy changed"));
+            }
+            let seats = self.seats.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = seats.get(&owner) else {
+                return Ok(None);
+            };
+            if s.peer != peer
+                || s.access.load(Ordering::Acquire) != client.profile.policy.grants().0
+            {
+                return Err(Failure::StreamCapacity(BUSY));
+            }
+            if !s.retiring.load(Ordering::Acquire) && !s.disconnect.load(Ordering::Acquire) {
+                if !s.ready.load(Ordering::Acquire) || s.live.load(Ordering::Acquire) {
+                    return Err(Failure::StreamCapacity(BUSY));
+                }
+                s.requests
+                    .try_send(None)
+                    .map_err(|_| Failure::StreamCapacity(BUSY))?;
+            }
+            Ok(Some(s.clone()))
+        })?;
+        let Some(previous) = previous else {
+            return Ok(());
+        };
+        let end = Instant::now() + wait;
+        while self
+            .seats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&owner)
+            .is_some_and(|s| Arc::ptr_eq(s, &previous))
+        {
+            if Instant::now() >= end {
+                return Err(Failure::StreamCapacity(BUSY));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         Ok(())
     }
 
@@ -522,6 +592,8 @@ impl Broker {
                     settings[key] = v.clone();
                 }
             }
+            #[cfg(target_os = "linux")]
+            copy_limiter_settings(&options, &mut settings);
             let apps = if app == 1 {
                 Vec::new()
             } else {
@@ -545,6 +617,9 @@ impl Broker {
         };
         let message = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| Failure::Invalid)?);
         drop(request);
+        if !resume && let Some(wait) = self.replace_idle {
+            self.finish_previous(pairing, cert, &client, peer, owner, wait)?;
+        }
         let (result, rx) = mpsc::channel();
         let (ack, delivered) = mpsc::channel();
         let call = Call {
@@ -573,7 +648,7 @@ impl Broker {
                     .ok_or(Failure::StreamTargetUnavailable(MISSING))?;
                 return seat
                     .requests
-                    .try_send(call)
+                    .try_send(Some(call))
                     .map_err(|_| Failure::StreamCapacity(BUSY));
             }
             if seats.contains_key(&owner) {
@@ -588,6 +663,7 @@ impl Broker {
                 generation: data_encoding::HEXLOWER.encode(&generation),
                 preferences,
                 requests,
+                retiring: AtomicBool::new(false),
                 entry,
                 peer,
                 ready: AtomicBool::new(false),
@@ -615,7 +691,11 @@ impl Broker {
                                 .upgrade()
                                 .is_some_and(|p| p.host.trusted(&cert) == Ok(true))
                     };
-                    let channel = if authorized() {
+                    use std::panic::{AssertUnwindSafe, catch_unwind};
+                    // Keep the transport outside the callback unwind boundary: a
+                    // provider's Drop can also fail. Withdraw resume before logoff.
+                    let mut channel = None;
+                    let result = catch_unwind(AssertUnwindSafe(|| {
                         let requested = DesktopMode {
                             width: mode.width,
                             height: mode.height,
@@ -623,36 +703,42 @@ impl Broker {
                             hdr,
                             playstation_mask: psmap,
                         };
-                        (broker.factory)(&id, requested, &seat.preferences)
-                            .map_err(|e| diagnostic("Desktop worker startup", &e))
-                    } else {
-                        Err("Desktop worker authorization was withdrawn before startup".into())
-                    };
-                    let result = match channel {
-                        Ok(mut channel) => {
-                            let result = manage(&mut channel, &seat, call, queue, authorized);
-                            // Stop advertising resume before Windows begins logoff.
-                            seat.ready.store(false, Ordering::Release);
-                            seat.live.store(false, Ordering::Release);
-                            result
-                        }
-                        Err(reason) => {
+                        let opened = if authorized() {
+                            (broker.factory)(&id, requested, &seat.preferences)
+                                .map_err(|e| diagnostic("Desktop worker startup", &e))
+                        } else {
+                            Err("Desktop worker authorization was withdrawn before startup".into())
+                        };
+                        let worker = opened.inspect_err(|reason| {
                             let _ = call.result.send(Err(reason.clone()));
-                            Err(reason)
-                        }
-                    };
-                    if let Err(reason) = result {
-                        let _ = logger.log_warning(
-                            "Desktop worker unavailable",
-                            &reason,
-                            "The independent desktop is retiring. The console stream is unchanged",
-                        );
-                    }
+                        })?;
+                        manage(channel.insert(worker), &seat, call, queue, authorized)
+                    }));
+                    seat.retiring.store(true, Ordering::Release);
+                    seat.ready.store(false, Ordering::Release);
+                    seat.live.store(false, Ordering::Release);
+                    let cleanup = catch_unwind(AssertUnwindSafe(|| drop(channel)));
                     broker
                         .seats
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&owner);
+                    if let Err(reason) =
+                        result.unwrap_or_else(|_| Err("Desktop worker callback panicked".into()))
+                    {
+                        let _ = logger.log_warning(
+                            "Desktop worker unavailable",
+                            &reason,
+                            "The independent desktop stopped. The console stream is unchanged",
+                        );
+                    }
+                    if cleanup.is_err() {
+                        let _ = logger.log_warning(
+                            "Desktop worker cleanup incomplete",
+                            "The private channel panicked during release",
+                            "The host released the reservation. Other streams are unchanged",
+                        );
+                    }
                 });
             if let Err(error) = spawn {
                 seats.remove(&owner);
@@ -734,7 +820,7 @@ fn manage(
     channel: &mut WorkerChannel,
     seat: &Seat,
     first: Call,
-    queue: mpsc::Receiver<Call>,
+    queue: mpsc::Receiver<Option<Call>>,
     authorized: impl Fn() -> bool,
 ) -> Result<(), String> {
     let mut next = Some(first);
@@ -781,6 +867,7 @@ fn manage(
                 let response = exchange(channel, &call.message, short, "Desktop quit");
                 let result = match response {
                     Ok(Reply::Cancelled) => {
+                        seat.retiring.store(true, Ordering::Release);
                         seat.ready.store(false, Ordering::Release);
                         Ok(0)
                     }
@@ -879,7 +966,13 @@ fn manage(
             Reply::Empty => break,
             _ => return Err("Unexpected desktop status response".into()),
         }
-        next = queue.recv_timeout(Duration::from_millis(400)).ok();
+        match queue.recv_timeout(Duration::from_millis(400)) {
+            // Poll is serialized with reservations. A racing resume may have
+            // moved the worker to Pending or Live since our admission check.
+            Ok(None) if idle.is_some() => break,
+            Ok(Some(call)) => next = Some(call),
+            _ => (),
+        }
     }
     Ok(())
 }
@@ -1193,4 +1286,39 @@ pub fn run_desktop_worker_with_ports(
     }
     sessions.shutdown();
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_limiter_settings(options: &crate::config::Settings, settings: &mut Value) {
+    for (key, value) in &options.options {
+        if frame_limiter::is_application_option(key)
+            || matches!(
+                key.as_str(),
+                "mangohud_preset" | "mangohud_limiter_method" | "mangohud_always_show_graph"
+            )
+        {
+            settings[key] = value.clone();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn private_limiter_keeps_explicit_settings_and_excludes_unrelated_fields() {
+    let mut options = crate::config::Settings::default();
+    let expected = serde_json::json!({
+        "frame_limiter_enable": false, "frame_limiter_auto_virtual_framegen": "disabled",
+        "frame_limiter_provider": "mangohud", "frame_limiter_fps_limit": 116,
+        "frame_limiter_disable_vsync": true, "mangohud_preset": "2",
+        "mangohud_limiter_method": "early", "mangohud_always_show_graph": true
+    });
+    options
+        .options
+        .extend(expected.as_object().unwrap().clone());
+    options
+        .options
+        .insert("global_prep_cmd".into(), serde_json::json!([]));
+    let mut settings = serde_json::json!({});
+    copy_limiter_settings(&options, &mut settings);
+    assert_eq!(settings, expected);
 }

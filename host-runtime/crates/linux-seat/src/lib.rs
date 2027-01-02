@@ -190,6 +190,7 @@ fn start(
         .env("XAUTHORITY", "/tmp/seat/Xauthority")
         .env("XDG_RUNTIME_DIR", &runtime)
         .env("XDG_SESSION_TYPE", "wayland")
+        .env("VIBESHINE_PRIVATE_PROTON", "1")
         .env("XDG_CURRENT_DESKTOP", "KDE")
         .env("WAYLAND_DISPLAY", "kwin-seat")
         .env("SEAT_HDR", if hdr { "1" } else { "0" })
@@ -229,10 +230,12 @@ fn start(
             "--dir",
             &runtime,
         ]);
-    if mode == "serve"
-        && let Some(group) = env::var_os(registration::PORT_GROUP)
-    {
-        cmd.env(registration::PORT_GROUP, group);
+    if mode == "serve" {
+        for key in [registration::PORT_GROUP, registration::RTSP_PEERS] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
     }
     if check && env::var_os("AMATERASU_SEAT_CHECK_CADENCE").is_some() {
         cmd.env("SEAT_CHECK_CADENCE", "1");

@@ -39,7 +39,13 @@ pub(super) fn configure(pairing: Pairing, _host: &NetworkHost) -> Result<(Pairin
         let pairing = pairing
             .with_client_feature(r.feature)?
             .with_device_status(r.status, r.device_status)?
-            .with_desktop_worker(linux::ID, binding.namespace, r.target, r.factory)?
+            .with_desktop_worker_retention(
+                linux::ID,
+                binding.namespace,
+                r.target,
+                r.factory,
+                r.replace_idle,
+            )?
             .with_local_viewer(
                 linux::ID,
                 binding.namespace,

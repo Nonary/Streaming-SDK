@@ -83,7 +83,9 @@ impl Lease {
             );
             return None;
         }
-        match Self::listen(&address(), app_id, reply, applied, logger) {
+        let lease =
+            address().and_then(|address| Self::listen(&address, app_id, reply, applied, logger));
+        match lease {
             Ok(lease) => Some(lease),
             Err(_) => {
                 warn_launch(
@@ -96,13 +98,16 @@ impl Lease {
     }
 
     fn listen(
-        address: &str,
+        address: &SocketAddr,
         app_id: &str,
         reply: Vec<u8>,
         applied: Option<Delivery>,
         logger: &Logger,
     ) -> io::Result<Self> {
-        let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(address)?)?;
+        let listener = UnixListener::bind_addr(address)?;
+        let _guard = address
+            .as_pathname()
+            .map(|path| SocketFile(path.to_owned(), logger.clone()));
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
@@ -111,6 +116,7 @@ impl Lease {
         let worker = thread::Builder::new()
             .name("proton-frame-limiter".into())
             .spawn(move || {
+                let _guard = _guard;
                 let empty = payload(serde_json::Value::Null);
                 let mut warn_at = Some(Instant::now() + Duration::from_secs(20));
                 while !cancelled.load(Ordering::Acquire) {
@@ -185,11 +191,36 @@ impl Drop for Lease {
     }
 }
 
-fn address() -> String {
-    format!(
+// The private .steam mount is recreated for each worker. Only unlink a
+// socket after a successful bind, including on thread startup failure.
+struct SocketFile(std::path::PathBuf, Logger);
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_file(&self.0)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            let _ = self.1.log_warning(
+                "Proton policy socket cleanup failed",
+                "The private launch socket could not be removed",
+                "The policy is retired. New launches may lack limits until the worker exits",
+            );
+        }
+    }
+}
+
+fn address() -> io::Result<SocketAddr> {
+    if std::env::var_os("VIBESHINE_PRIVATE_PROTON").as_deref() == Some("1".as_ref()) {
+        let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
+        return private_address(std::path::Path::new(&home));
+    }
+    SocketAddr::from_abstract_name(format!(
         "vibeshine.frame-limiter.v1.{}",
         rustix::process::geteuid().as_raw()
-    )
+    ))
+}
+
+fn private_address(home: &std::path::Path) -> io::Result<SocketAddr> {
+    SocketAddr::from_pathname(home.join(".steam/vibeshine.frame-limiter.v1"))
 }
 
 type Delivery = (Backend, Arc<OnceLock<Backend>>);
@@ -385,7 +416,14 @@ mod tests {
         let logger = Logger::with_diagnostics(|_| Ok(()));
         let (reply, delivery) =
             launch_policy(None, Some(LaunchColor::WaylandHdr), &logger).unwrap();
-        let _lease = Lease::listen(&address, "427", reply, delivery, &logger).unwrap();
+        let _lease = Lease::listen(
+            &SocketAddr::from_abstract_name(&address).unwrap(),
+            "427",
+            reply,
+            delivery,
+            &logger,
+        )
+        .unwrap();
         let result = std::process::Command::new("python3")
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../proton"))
             .args(["-B", "-c", r#"
@@ -414,6 +452,86 @@ assert env == dict(expected, SteamAppId="427", MANGOHUD_CONFIG="keep")
     }
 
     #[test]
+    fn private_steam_hook_receives_its_own_mangohud_limit_and_sdr() {
+        let logger = Logger::with_diagnostics(|_| Ok(()));
+        struct Home(std::path::PathBuf);
+        impl Home {
+            fn new() -> Self {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut nonce = [0; 12];
+                aws_lc_rs::rand::fill(&mut nonce).unwrap();
+                let path = std::env::temp_dir().join(data_encoding::HEXLOWER.encode(&nonce));
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&path)
+                    .unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for Home {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let homes = [Home::new(), Home::new()];
+        let mut leases = Vec::new();
+        for (home, fps) in homes.iter().zip([60, 116]) {
+            std::fs::create_dir(home.0.join(".steam")).unwrap();
+            let endpoint = private_address(&home.0).unwrap();
+            let mut policy = Policy::read(&crate::config::Settings::default(), None).unwrap();
+            policy.provider = "auto".into();
+            let mut fields =
+                policy_payload(&policy, Backend::MangoHud, fps * 1000, &logger).unwrap();
+            fields["color_mode"] = json!("sdr10");
+            fields["wayland_hdr_compatibility"] = json!(false);
+            leases.push(Lease::listen(&endpoint, "427", payload(fields), None, &logger).unwrap());
+        }
+        for (home, fps) in homes.iter().zip(["60", "116"]) {
+            let output = std::process::Command::new("python3")
+                .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../proton"))
+                .env("HOME", &home.0)
+                .env("VIBESHINE_PRIVATE_PROTON", "1")
+                .args([
+                    "-B",
+                    "-c",
+                    r#"
+import sys, types
+import vibeshine_limiter as hook
+env = {"SteamAppId": "428"}
+ns = {"g_session": types.SimpleNamespace(env=env)}
+assert not hook.apply(ns)
+env["SteamAppId"] = "427"
+assert hook.apply(ns)
+assert env["MANGOHUD"] == "1" and env["MANGOHUD_FPS_LIMIT"] == sys.argv[1]
+assert "no_display=0" in env["MANGOHUD_CONFIG"]
+assert env["DXVK_HDR"] == env["PROTON_ENABLE_HDR"] == "0"
+"#,
+                    fps,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        drop(leases);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for home in homes {
+            while private_address(&home.0)
+                .unwrap()
+                .as_pathname()
+                .unwrap()
+                .exists()
+            {
+                assert!(Instant::now() < deadline);
+                thread::sleep(POLL_INTERVAL);
+            }
+        }
+    }
+
+    #[test]
     fn only_the_owned_steam_app_receives_policy_until_retirement() {
         let address = format!("vibeshine.test.proton.{}", std::process::id());
         let socket_address = SocketAddr::from_abstract_name(&address).unwrap();
@@ -427,7 +545,7 @@ assert env == dict(expected, SteamAppId="427", MANGOHUD_CONFIG="keep")
         assert!(policy_payload(&policy, Backend::ProtonWithMangoHud, 59_940, &logger).is_none());
         let reply = policy_payload(&policy, Backend::Proton, 59_940, &logger).unwrap();
         let lease = Lease::listen(
-            &address,
+            &socket_address,
             "427",
             payload(reply),
             Some((Backend::Proton, applied.clone())),

@@ -7,6 +7,8 @@ const TARGET: &str = "isolated";
 
 pub(crate) const PORT_GROUP: &str = "AMATERASU_SEAT_PORT_GROUP";
 
+pub(crate) const RTSP_PEERS: &str = "VIBESHINE_WORKER_RTSP_PEERS";
+
 fn group(value: &OsStr) -> io::Result<std::net::SocketAddr> {
     value
         .to_str()
@@ -23,14 +25,41 @@ fn group(value: &OsStr) -> io::Result<std::net::SocketAddr> {
 }
 
 pub fn port_policy() -> io::Result<impl Fn(std::net::IpAddr) -> Option<u16>> {
-    policy_for(env::var_os(PORT_GROUP).as_deref())
+    policy_for(
+        env::var_os(PORT_GROUP).as_deref(),
+        env::var_os(RTSP_PEERS).as_deref(),
+    )
 }
 
 fn policy_for(
     value: Option<&OsStr>,
+    legacy: Option<&OsStr>,
 ) -> io::Result<impl Fn(std::net::IpAddr) -> Option<u16> + use<>> {
-    let configured = value.map(group).transpose()?;
-    Ok(move |peer| configured.filter(|a| a.ip() == peer).map(|a| a.port()))
+    let mut groups = std::collections::BTreeMap::new();
+    // Older installations specified the actual control port (+21), not its
+    // base. Preserve first-match behavior and skip invalid legacy entries.
+    if let Some(text) = legacy.and_then(OsStr::to_str) {
+        for entry in text.split(',') {
+            if let Ok(addr) = entry.trim().parse::<std::net::SocketAddr>()
+                && addr.port() >= 1045
+                && !addr.ip().is_unspecified()
+                && !addr.ip().is_multicast()
+            {
+                groups.entry(addr.ip()).or_insert(addr.port() - 21);
+            }
+        }
+    }
+    if let Some(value) = value {
+        for entry in value
+            .to_str()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .split(',')
+        {
+            let addr = group(OsStr::new(entry.trim()))?;
+            groups.insert(addr.ip(), addr.port());
+        }
+    }
+    Ok(move |peer| groups.get(&peer).copied())
 }
 
 fn feature(worker: bool) -> ClientFeature {
@@ -66,6 +95,7 @@ pub struct Registration {
     pub device_status: fn(&str) -> &'static str,
     pub target: &'static str,
     pub factory: DesktopWorkerFactory,
+    pub replace_idle: Option<Duration>,
 }
 
 /// A qualification run may supply its own disposable state directory.
@@ -102,6 +132,8 @@ fn registration(
         status: managed_status(),
         device_status: |_| "session-worker",
         target: TARGET,
+        // Flush Steam and release the private profile before a fresh start.
+        replace_idle: Some(Duration::from_secs(10)),
         factory: factory_at(exe, state, reader, verifier),
     })
 }
@@ -206,10 +238,26 @@ mod tests {
             assert!(group(OsStr::new(value)).is_err());
         }
         let peer = "192.0.2.1".parse().unwrap();
-        let policy = policy_for(Some(OsStr::new("192.0.2.1:49020"))).unwrap();
+        let policy = policy_for(Some(OsStr::new("192.0.2.1:49020")), None).unwrap();
         assert_eq!(policy(peer), Some(49020));
         assert_eq!(policy("192.0.2.2".parse().unwrap()), None);
-        assert_eq!(policy_for(None).unwrap()(peer), None);
+        assert_eq!(policy_for(None, None).unwrap()(peer), None);
+    }
+
+    #[test]
+    fn peer_groups_preserve_legacy_rtsp_offsets_and_current_overrides() {
+        let select = policy_for(
+            Some(OsStr::new("192.0.2.3:49060, [2001:db8::1]:49080")),
+            Some(OsStr::new(
+                "bad,192.0.2.1:1025,192.0.2.2:49041, 192.0.2.3:49061",
+            )),
+        )
+        .unwrap();
+        assert_eq!(select("192.0.2.1".parse().unwrap()), None);
+        assert_eq!(select("192.0.2.2".parse().unwrap()), Some(49020));
+        assert_eq!(select("192.0.2.3".parse().unwrap()), Some(49060));
+        assert_eq!(select("2001:db8::1".parse().unwrap()), Some(49080));
+        assert!(policy_for(Some(OsStr::new("192.0.2.2:49020, bad")), None).is_err());
     }
 
     #[test]
@@ -243,6 +291,7 @@ mod tests {
             assert_eq!((r.feature.capability)(), Some("console"));
             assert_eq!((feature(true).capability)(), Some(r.target));
             assert_eq!(r.feature.provider, ID);
+            assert_eq!(r.replace_idle, Some(Duration::from_secs(10)));
             assert_eq!(r.status.provider, ID);
             assert_eq!((r.device_status)("paired"), "session-worker");
         }

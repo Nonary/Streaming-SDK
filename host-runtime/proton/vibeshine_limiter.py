@@ -34,7 +34,12 @@ def read_message(connection, limit, timeout):
 def _request_policy(app_id):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(0.2)
-        connection.connect("\0vibeshine.frame-limiter.v1." + str(os.getuid()))
+        # Abstract sockets are scoped to a network namespace. The private
+        # Steam home survives pressure-vessel and belongs to this seat alone.
+        if os.environ.get("VIBESHINE_PRIVATE_PROTON") == "1":
+            connection.connect(str(Path.home() / ".steam/vibeshine.frame-limiter.v1"))
+        else:
+            connection.connect("\0vibeshine.frame-limiter.v1." + str(os.getuid()))
         _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         if uid != os.getuid():
             raise ValueError("policy peer belongs to another user")

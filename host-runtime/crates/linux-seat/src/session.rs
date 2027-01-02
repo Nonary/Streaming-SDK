@@ -294,6 +294,7 @@ pub fn initialize(
         fs::write(
             "/tmp/steam-native",
             r#"#!/bin/sh
+test "$VIBESHINE_PRIVATE_PROTON" = 1 &&
 test "$1" = "-offlinemode" && test "$3" = "-applaunch" && test "$4" = "42" &&
 test "$(awk 'NR > 2 {print $1}' /proc/net/dev)" = "lo:" &&
 test ! -e /dev/uinput && test ! -e "$HOME/.steam/steam.pipe" &&
