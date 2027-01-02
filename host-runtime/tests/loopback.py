@@ -54,7 +54,34 @@ def launch(binary, root, port, expected, assets, portable=False):
                 raise RuntimeError(f"host exited with status {status}")
 
 
-def isolated(binary, broker, name, assets):
+def user_namespace(hosted):
+    if not hosted:
+        return ["unshare", "--user", "--map-root-user", "--map-auto"]
+    # Ubuntu hosted runners restrict user namespace creation by unshare.
+    # Have the distro tools create only the ID map, without changing runner
+    # policy. No host root ID or supplementary group reaches bubblewrap.
+    import pwd
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or pwd.getpwuid(os.getuid()).pw_name != "runner"
+            or min(os.getuid(), os.getgid()) == 0):
+        raise RuntimeError("expected an unprivileged GitHub hosted runner")
+
+    def subordinate(path):
+        for line in Path(path).read_text().splitlines():
+            owner, first, count = line.split(":")
+            if owner in ("runner", str(os.getuid())) and int(first) >= 65536 and int(count) > 0:
+                return int(first)
+        raise RuntimeError(f"runner needs a subordinate ID in {path}")
+
+    return ["/usr/bin/sudo", "-n", "/usr/bin/setpriv", "--clear-groups",
+            "/usr/bin/unshare", "--user", f"--map-users=0:{os.getuid()}:1",
+            f"--map-users=12001:{subordinate('/etc/subuid')}:1",
+            f"--map-groups=0:{os.getgid()}:1", f"--map-groups=12001:{subordinate('/etc/subgid')}:1",
+            "--setuid=0", "--setgid=0", "--"]
+
+
+def isolated(binary, broker, name, assets, hosted):
     """Use the production storage broker inside a disposable user namespace.
 
     Namespace root maps to the unprivileged caller and runs only the broker.
@@ -63,8 +90,8 @@ def isolated(binary, broker, name, assets):
     """
     if os.geteuid() == 0:
         raise RuntimeError("run the namespace fixture from an unprivileged account")
-    args = ["unshare", "--user", "--map-root-user", "--map-auto",
-            "bwrap", "--die-with-parent", "--unshare-pid", "--unshare-net",
+    args = user_namespace(hosted) + [
+            "/usr/bin/bwrap", "--die-with-parent", "--unshare-pid", "--unshare-net",
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
             "--cap-add", "CAP_CHOWN", "--cap-add", "CAP_DAC_OVERRIDE",
             "--cap-add", "CAP_SETUID", "--cap-add", "CAP_SETGID",
@@ -105,11 +132,14 @@ def main():
     modes.add_argument("--portable", action="store_true", help="use a private profile without a broker")
     modes.add_argument("--broker", type=Path, help="start the state broker in a disposable Linux namespace")
     parser.add_argument("--assets", type=Path, help="use the packaged console instead of placeholder HTML")
+    parser.add_argument("--hosted-runner", action="store_true", help="map only the runner and one subordinate ID on GitHub Ubuntu")
     args = parser.parse_args()
+    if args.hosted_runner and not args.broker:
+        parser.error("--hosted-runner requires --broker")
     binary = args.binary.resolve(strict=True)
     assets = args.assets.resolve(strict=True) if args.assets else None
     if args.broker:
-        return isolated(binary, args.broker.resolve(strict=True), args.name, assets)
+        return isolated(binary, args.broker.resolve(strict=True), args.name, assets, args.hosted_runner)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         (root / "index.html").write_text("<title>Host fixture</title>")

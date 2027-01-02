@@ -23,6 +23,22 @@ class Workflow(unittest.TestCase):
                 self.assertEqual({name for name, platform, source in entries if source == platform == target}, expected)
 
 
+    def test_host_mingw_linker_omits_private_symbols_and_timestamps(self):
+        observation = ('{"reason":"compiler-artifact","target":{"name":"fixture"},'
+                       '"filenames":["fixture.dll"],"executable":null}')
+        with patch.object(build.subprocess, 'check_output', return_value=observation) as command:
+            for target in (build.MINGW, build.WINDOWS):
+                with self.subTest(target=target):
+                    dll = build.cargo_example(target, 'host-example', 'fixture')
+                    self.assertEqual(dll, Path("fixture.dll"))
+                    key = 'CARGO_TARGET_' + target.upper().replace('-', '_') + '_RUSTFLAGS'
+                    flags = command.call_args.kwargs['env'][key].split()
+                    if target == build.MINGW:
+                        self.assertIn('strip=symbols', flags)
+                        self.assertIn('link-arg=-Wl,--no-insert-timestamp', flags)
+                    else:
+                        self.assertEqual(flags, ['-C', 'link-arg=/Brepro'])
+
     def test_linux_seat_requires_a_working_contract(self):
         with patch.object(build, "cargo_example", return_value=Path("worker")), \
                 patch.object(build.subprocess, "check_output", return_value=b"unavailable"):

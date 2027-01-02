@@ -40,7 +40,13 @@ def cargo_example(target, crate, name, *flags, manifest=MODULES / "Cargo.toml"):
     # Use Cargo's actual artifact, including when a CI cache changes the target directory.
     env = os.environ.copy()
     if target in (WINDOWS, MINGW):
-        env["CARGO_TARGET_" + target.upper().replace("-", "_") + "_RUSTFLAGS"] = " ".join(rust_flags(target))
+        options = rust_flags(target)
+        if target == MINGW:
+            # Match the packaged host. MinGW can reorder private COFF symbols
+            # across clean builds even when every loaded section is identical.
+            # Remove them at link time, before hashing and signing the DLL.
+            options += ["-C", "strip=symbols"]
+        env["CARGO_TARGET_" + target.upper().replace("-", "_") + "_RUSTFLAGS"] = " ".join(options)
     results = subprocess.check_output([
         "cargo", "build", "--manifest-path", manifest, "--release", "--locked",
         "--target", target, "-p", crate, "--example", name, *flags,
