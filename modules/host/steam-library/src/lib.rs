@@ -657,16 +657,25 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "vibeshine-steam-test-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            // Concurrent tests can observe the same clock tick on macOS.
+            // Own a new directory before any fixture can write or remove it.
+            let root = std::env::temp_dir();
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            for attempt in 0..1024 {
+                let path = root.join(format!(
+                    "vibeshine-steam-test-{}-{stamp}-{attempt}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create Steam fixture: {error}"),
+                }
+            }
+            panic!("could not allocate a unique Steam fixture")
         }
         fn library(&self, name: &str) -> PathBuf {
             let path = self.0.join(name);

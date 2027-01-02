@@ -43,7 +43,7 @@ jobs:
       - run: sh ../scripts/ci-desktop.sh
       - run: cargo test --workspace --all-features --locked -- --test-threads=1
       - run: cargo build -p streaming-host-runtime -p streaming-host-module-state --bins --locked
-      - run: python3 -B tests/loopback.py target/debug/streaming-host "Streaming Host" --broker target/debug/streaming-host-module-state --hosted-runner
+      - run: python3 -B tests/loopback.py target/debug/streaming-host "Streaming Host" --broker target/debug/streaming-host-module-state
       - name: Verify signed client roles through local HTTP and TLS
         env:
           STREAMING_SDK_REQUIRE_BWRAP: "1"
