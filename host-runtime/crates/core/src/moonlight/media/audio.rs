@@ -802,6 +802,7 @@ mod tests {
             let mut transport = test_transport(duration);
             let prior = Instant::now() - Duration::from_millis(100);
             transport.last_packet = Some(prior);
+            let mut first_capture = None;
             let opens = Arc::new(AtomicUsize::new(0));
             let receive = UdpSocket::bind("127.0.0.1:0").unwrap();
             let send = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -825,14 +826,25 @@ mod tests {
                             })
                         },
                     );
+                    if transport.source_sequence.is_none() {
+                        assert_eq!(transport.last_packet, Some(prior));
+                        assert_eq!(transport.packetizer.next_sequence(), 0);
+                    } else if first_capture.is_none() {
+                        first_capture = transport.last_packet;
+                    }
                 });
             assert_eq!(opens.load(Ordering::SeqCst), 3);
             assert_eq!(data.len(), 4);
             let first = data[0].0;
             assert_eq!(first % 4, 0);
             assert_eq!(parity, [(0, first), (1, first)]);
-            assert!(
-                first >= 100 / duration as u16 - 1 && first <= 100 / duration as u16 + 4,
+            // Worker startup can take multiple packet intervals. Account
+            // for the actual outage once, rounded to the next FEC group.
+            let elapsed = first_capture.unwrap().duration_since(prior).as_millis();
+            let missing = elapsed / u128::from(duration) - 1;
+            assert_eq!(
+                u128::from(first),
+                missing.div_ceil(4) * 4,
                 "duplicate outage: {data:?}"
             );
             for (i, (sequence, timestamp)) in data.iter().enumerate() {
