@@ -321,6 +321,8 @@ impl Display {
         filters: &Filters,
         overlay: Option<Overlay>,
         initially_hidden: bool,
+        display_name: Option<&str>,
+        display_origin: Option<(i32, i32)>,
     ) -> Result<Rc<Self>> {
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
@@ -358,11 +360,8 @@ impl Display {
             mode.width,
             mode.height,
         );
-        builder
-            .vulkan()
-            .allow_highdpi()
-            .position_centered()
-            .resizable();
+        builder.vulkan().allow_highdpi().resizable();
+        position_window_on_display(&video, &mut builder, display_name, display_origin);
         if initially_hidden {
             builder.hidden();
         }

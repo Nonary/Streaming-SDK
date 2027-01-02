@@ -127,7 +127,7 @@ const USAGE: &str = "Usage: {program} <command>\n\
     quit IP[:PORT] (paired hosts)\n\
     quit --search (configured Windows launcher)\n\
     resume-status IP[:PORT]\n\
-    stream ADDRESS APP-ID [--launch | --resume] [--profile=CODEC] [--mode=WIDTHxHEIGHTxFPS]
+    stream ADDRESS APP-ID [--launch | --resume] [--display-name=SCREEN (Linux)] [--display-origin=X,Y (Linux)] [--profile=CODEC] [--mode=WIDTHxHEIGHTxFPS]
       [--decoder=auto|software|hardware] [--packet-pace=MBPS] [--bitrate=KBPS]
       [--presentation=MODE,VSYNC,PACING] [--vrr=SETTINGS] [--ultra-low-latency | --fixed-composition-control (Windows)]
       [--stats] [--overlay] [--stats-layout=JSON-FILE] [--timing-feed=NEW-FILE] [--trace-dir=DIR]

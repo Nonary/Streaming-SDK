@@ -36,6 +36,16 @@ impl VaapiDevice {
     }
 }
 
+fn parse_display_origin(value: &str) -> Result<(i32, i32)> {
+    let parsed = value.split_once(',').and_then(|(x, y)| {
+        if y.contains(',') {
+            return None;
+        }
+        Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))
+    });
+    parsed.ok_or_else(|| "invalid output display origin".into())
+}
+
 pub use streaming_client_plugins::PostProcess;
 
 /// Settings for a blocking session. Unspecified values follow the backend CLI.
@@ -63,6 +73,10 @@ pub struct Stream {
     /// Missing policy preserves the selected provider’s default. A hardware
     /// requirement also applies to packaged decoders.
     pub decoder: Option<DecoderPolicy>,
+    /// Name of the local SDL display selected by the Linux launcher window.
+    pub display_name: Option<String>,
+    /// Global logical origin of the launcher display, used when SDL names differ.
+    pub display_origin: Option<(i32, i32)>,
     /// Request Linux VA-API decoding for H.264, HEVC or AV1. Set [Self::decoder]
     /// to [DecoderPolicy::Hardware] to forbid software fallback.
     pub vaapi: Option<VaapiDevice>,
@@ -157,6 +171,19 @@ impl Stream {
         {
             return Err("invalid frame smoothing tolerance".into());
         }
+        if self
+            .display_name
+            .as_ref()
+            .is_some_and(|name| name.is_empty() || name.len() > 256)
+        {
+            return Err("invalid output display name".into());
+        }
+        if self
+            .display_origin
+            .is_some_and(|(x, y)| x.unsigned_abs() > 1_000_000 || y.unsigned_abs() > 1_000_000)
+        {
+            return Err("invalid output display origin".into());
+        }
         if !cfg!(target_os = "linux") && self.wayland_feedback {
             return Err("Wayland feedback requires Linux".into());
         }
@@ -217,6 +244,8 @@ impl Stream {
         }
         options.desktop = self.desktop;
         options.mode = self.mode;
+        options.display_name = self.display_name;
+        options.display_origin = self.display_origin;
         options.profile_name = self.profile;
         options.bitrate_kbps = self.bitrate_kbps;
         options.pace = self.packet_pace_mbps;
@@ -285,6 +314,19 @@ impl Stream {
                     if cfg!(streaming_media) && request.decoder.is_none() =>
                 {
                     request.decoder = Some(DecoderPolicy::parse(value)?)
+                }
+                ("--display-name", Some(value))
+                    if cfg!(target_os = "linux")
+                        && request.display_name.is_none()
+                        && !value.is_empty()
+                        && value.len() <= 256 =>
+                {
+                    request.display_name = Some(value.to_owned())
+                }
+                ("--display-origin", Some(value))
+                    if cfg!(target_os = "linux") && request.display_origin.is_none() =>
+                {
+                    request.display_origin = Some(parse_display_origin(value)?)
                 }
                 ("--trace-dir", Some(value))
                     if cfg!(streaming_media) && request.trace_dir.is_none() =>
@@ -380,6 +422,8 @@ mod tests {
             profile: Some("pyrowave".into()),
             packet_pace_mbps: Some(120),
             decoder: Some(DecoderPolicy::Hardware),
+            display_name: cfg!(target_os = "linux").then(|| "DP-5".into()),
+            display_origin: cfg!(target_os = "linux").then_some((256, 0)),
             channel_mask: Some("0x33".into()),
             host_speakers: true,
             mute_inactive: true,
@@ -405,7 +449,7 @@ mod tests {
             invocation: Some(vec![0, 0xff]),
             ..Default::default()
         };
-        let flags = [
+        let mut flags = vec![
             "--mode=1280x720x60",
             "--profile=pyrowave",
             "--packet-pace=120",
@@ -423,11 +467,23 @@ mod tests {
             "--library-host=61",
             "--invocation=00ff",
         ];
+        if cfg!(target_os = "linux") {
+            flags.push("--display-name=DP-5");
+            flags.push("--display-origin=256,0");
+        }
         for options in [typed.into_options().unwrap(), Stream::cli(&flags).unwrap()] {
             assert_eq!(options.mode, Some(Mode::default()));
             assert_eq!(options.profile_name.as_deref(), Some("pyrowave"));
             assert_eq!(options.pace, Some(120));
             assert_eq!(options.decoder_policy, Some(DecoderPolicy::Hardware));
+            assert_eq!(
+                options.display_name.as_deref(),
+                cfg!(target_os = "linux").then_some("DP-5")
+            );
+            assert_eq!(
+                options.display_origin,
+                cfg!(target_os = "linux").then_some((256, 0))
+            );
             assert_eq!(options.channel_layout.as_deref(), Some("0x33"));
             assert!(options.host_speakers && options.mute_inactive && options.optimize);
             assert!(options.stats && options.overlay);
@@ -444,6 +500,33 @@ mod tests {
             assert_eq!(options.library_host.as_deref(), Some("a"));
             assert_eq!(options.invocation, Some(vec![0, 0xff]));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_invalid_display_names() {
+        assert!(Stream::cli(&["--display-name="]).is_err());
+        assert!(Stream::cli(&["--display-name=DP-5", "--display-name=DP-4"]).is_err());
+        assert!(Stream::cli(&["--display-origin="]).is_err());
+        assert!(Stream::cli(&["--display-origin=256"]).is_err());
+        assert!(Stream::cli(&["--display-origin=256,0,1"]).is_err());
+        assert!(Stream::cli(&["--display-origin=1000001,0"]).is_err());
+        assert!(
+            Stream {
+                display_name: Some("x".repeat(257)),
+                ..Default::default()
+            }
+            .into_options()
+            .is_err()
+        );
+        assert!(
+            Stream {
+                display_origin: Some((1_000_001, 0)),
+                ..Default::default()
+            }
+            .into_options()
+            .is_err()
+        );
     }
 
     #[test]

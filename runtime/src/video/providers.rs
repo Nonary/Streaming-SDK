@@ -285,7 +285,13 @@ pub(super) fn with_renderer<T>(
     let video = sdl.video()?;
     require_display(fixture, video.current_video_driver())?;
     let mut builder = video.window(crate::application().name, mode.width, mode.height);
-    builder.allow_highdpi().position_centered();
+    builder.allow_highdpi();
+    position_window_on_display(
+        &video,
+        &mut builder,
+        config.display_name.as_deref(),
+        config.display_origin,
+    );
     if config.hide_until_connected {
         builder.hidden();
     }

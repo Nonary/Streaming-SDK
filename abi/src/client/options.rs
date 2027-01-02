@@ -146,6 +146,8 @@ impl Options {
             mode: v.mode,
             profile: v.profile,
             decoder: v.decoder,
+            display_name: None,
+            display_origin: None,
             vaapi: v.vaapi,
             wayland_feedback: v.wayland_feedback,
             overlay: v.overlay,

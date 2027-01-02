@@ -232,6 +232,8 @@ pub struct Options {
     pub bitrate_kbps: Option<u64>,
     pub presentation: Option<crate::video::Presentation>,
     pub decoder_policy: Option<crate::video::DecoderPolicy>,
+    pub display_name: Option<String>,
+    pub display_origin: Option<(i32, i32)>,
     pub layout: streaming_client_sdk::timing_feed::StatsLayout,
     pub timing_file: Option<std::path::PathBuf>,
     pub trace_dir: Option<std::path::PathBuf>,
@@ -287,6 +289,8 @@ impl Options {
             // The launcher keeps the progress screen until the viewer takes focus.
             hide_until_connected: defer_viewer(self.launcher_handoff),
             placement: self.placement.clone(),
+            display_name: self.display_name.clone(),
+            display_origin: self.display_origin,
             #[cfg(sdl_presenter)]
             repair_tolerance_us: self.repair_tolerance_us,
             vrr: self.vrr,
