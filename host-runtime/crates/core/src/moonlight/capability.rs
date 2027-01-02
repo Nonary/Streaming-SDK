@@ -147,6 +147,10 @@ impl State {
         false
     }
 
+    fn qualifying(&self) -> bool {
+        self.in_flight && self.finished_qualification.is_none()
+    }
+
     fn slow_phase(&mut self, now: Instant) -> Option<SlowPhase> {
         let since = self.finished_qualification.or(self.started)?;
         if !self.in_flight
@@ -177,6 +181,28 @@ pub(super) struct Capabilities {
 }
 
 impl Capabilities {
+    /// Sessions::start already initiated the probe. Wait only for its
+    /// published result, never for native resource retirement.
+    pub(super) fn warm_desktop(&self, logger: &Logger) {
+        let until = Instant::now() + Duration::from_secs(4);
+        while self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .qualifying()
+        {
+            if Instant::now() >= until {
+                let _ = logger.log_warning(
+                    "Desktop PyroWave discovery is still running",
+                    "The worker reached its initial codec qualification deadline",
+                    "Only profiles verified so far are available for this connection",
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Return only verified profiles for the current committed settings.
     /// A single background probe can be outstanding, even across settings changes.
     pub fn profiles(
@@ -454,6 +480,22 @@ mod tests {
             Check::Ready(profiles) => profiles,
             Check::Start(_) => panic!("unexpected probe"),
         }
+    }
+
+    #[test]
+    fn desktop_waits_for_ten_bit_qualification_but_not_retirement() {
+        let now = Instant::now();
+        let key = key();
+        let mut state = State::default();
+        assert!(!state.qualifying());
+        assert!(matches!(state.check(&key, true, now), Check::Start(0)));
+        state.publish(&key, Progress::Partial(SDR_420), 0, now);
+        assert!(state.qualifying());
+        let verified = SDR_420 | TEN_BIT_420;
+        state.publish(&key, Progress::Complete(verified), 0, now);
+        assert!(!state.qualifying());
+        assert!(state.in_flight);
+        assert_eq!(ready(&mut state, &key, false, now), verified);
     }
 
     #[test]

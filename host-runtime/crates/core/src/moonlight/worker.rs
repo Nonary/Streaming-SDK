@@ -511,6 +511,9 @@ impl Broker {
                 "capture",
                 "dd_hdr_option",
                 "dd_use_sunshine_virtual_display_driver",
+                "pyrowave",
+                "pyrowave_critical_fec_percentage",
+                "adapter_name",
                 "hevc_mode",
                 "av1_mode",
                 "max_bitrate",
@@ -1033,6 +1036,9 @@ pub fn run_desktop_worker_with_ports(
             Arc::new(AtomicBool::new(false)),
             None,
         )?;
+        // A new desktop has no earlier discovery interval: reserve() snapshots
+        // the verified offer immediately after this startup handoff.
+        sessions.capabilities.warm_desktop(&sessions.logger);
         #[cfg(windows)]
         sessions
             .standard_capabilities

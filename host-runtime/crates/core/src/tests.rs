@@ -3167,6 +3167,18 @@ fn check_desktop_requests(
             )
             .unwrap()
     });
+    svc.pairing
+        .config
+        .save(
+            &serde_json::json!({
+                "pyrowave": false,
+                "pyrowave_critical_fec_percentage": 37,
+                "adapter_name": "test-adapter",
+            }),
+            false,
+            None,
+        )
+        .unwrap();
     svc.enable_streaming();
     let device = Device::new();
     svc.pairing.host.trust(&device.cert, None).unwrap();
@@ -3246,6 +3258,9 @@ fn trusted_desktop_callback_routes_an_authenticated_launch_and_retires_its_chann
             let request: Value = serde_json::from_slice(message)?;
             let reply = if let Some(start) = request.get("Start") {
                 assert!(reservation.is_none());
+                assert_eq!(start[0]["settings"]["pyrowave"], false);
+                assert_eq!(start[0]["settings"]["pyrowave_critical_fec_percentage"], 37);
+                assert_eq!(start[0]["settings"]["adapter_name"], "test-adapter");
                 assert_eq!(start[0]["width"], 1280);
                 assert_eq!(start[0]["height"], 720);
                 assert!(start[0]["apps"].as_array().unwrap().is_empty());
