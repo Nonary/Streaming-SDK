@@ -1,17 +1,18 @@
 //! Steam can attempt an online login despite -offlinemode. Build only the
 //! remembered-user preferences for the isolated view, never a credential
 //! store. Refuse unknown layouts instead of copying arbitrary profile data.
-/// Accept an already-offline profile regardless of VDF whitespace and
-/// key ordering. Every listed user must opt in to prevent a login fallback.
-pub(crate) fn selected(text: &str) -> bool {
-    parse(text, true).is_some()
+/// Verify the requested mode regardless of VDF whitespace and
+/// key ordering. Every listed user must match to prevent a login fallback.
+pub(crate) fn selected(text: &str, online: bool) -> bool {
+    parse(text, true, online).is_some()
 }
 
-pub(crate) fn offline(text: &str) -> Option<String> {
-    parse(text, false)
+pub(crate) fn view(text: &str, online: bool) -> Option<String> {
+    parse(text, false, online)
 }
 
-fn parse(text: &str, verify: bool) -> Option<String> {
+fn parse(text: &str, verify: bool, online: bool) -> Option<String> {
+    let flag = if online { "0" } else { "1" };
     let mut lines = text
         .trim_start_matches('\u{feff}')
         .lines()
@@ -47,7 +48,7 @@ fn parse(text: &str, verify: bool) -> Option<String> {
             }
             match key.trim_matches('"').to_ascii_lowercase().as_str() {
                 "wantsofflinemode" => {
-                    if verify && (value != "1" || wants_offline) {
+                    if verify && (value != flag || wants_offline) {
                         return None;
                     }
                     wants_offline = true;
@@ -64,9 +65,7 @@ fn parse(text: &str, verify: bool) -> Option<String> {
         if !name || (verify && !wants_offline) {
             return None;
         }
-        out.push_str(
-            "\t\t\"WantsOfflineMode\"\t\t\"1\"\n\t\t\"SkipOfflineModeWarning\"\t\t\"1\"\n\t}\n",
-        );
+        out.push_str(&format!("\t\t\"WantsOfflineMode\"\t\t\"{flag}\"\n\t\t\"SkipOfflineModeWarning\"\t\t\"{flag}\"\n\t}}\n"));
         count += 1;
     }
     out.push_str("}\n");
@@ -76,6 +75,12 @@ fn parse(text: &str, verify: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn offline(text: &str) -> Option<String> {
+        super::view(text, false)
+    }
+    fn selected(text: &str) -> bool {
+        super::selected(text, false)
+    }
     #[test]
     fn offline_view_preserves_user_selection_and_rejects_unknown_data() {
         let one = "\"1\"\n{\n\"AccountName\" \"test\"\n\"WantsOfflineMode\" \"0\"\n\"AutoLogin\" \"1\"\n}";
@@ -83,6 +88,10 @@ mod tests {
         let text = format!("\"users\"\n{{\n{one}\n{two}\n}}");
         let view = offline(&text).unwrap();
         assert!(!selected(&text));
+        let online = super::view(&view, true).unwrap();
+        assert!(super::selected(&online, true));
+        assert!(!selected(&online));
+        assert_eq!(offline(&online).unwrap(), view);
         assert!(selected(&view.replace('\t', " ").replace('\n', "\r\n")));
         assert!(!selected(&view.replacen(
             "\"WantsOfflineMode\"\t\t\"1\"",

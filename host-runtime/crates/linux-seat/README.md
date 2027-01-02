@@ -5,9 +5,15 @@ The optional `multiuser` feature registers the Linux provider on hosts configure
 ## Components
 
 * The console registers the provider's exclusive launch selector and status. On an authorized launch the SDK passes the paired device ID, negotiated mode, controller mask and provider settings to the worker factory. The console retains its pairing database, profile lock and display lease.
-* The worker runs a private KWin compositor and Xwayland, session bus and audio server as the host user. Each pairing has a separate write layer under `~/.local/state/amaterasu/linux-seats`. This separates desktop sessions under one account. Only run trusted applications. Steam uses an offline view, and game writes and saves can differ from the console.
+* The worker runs a private KWin compositor and Xwayland, session bus and audio server as the host user. Each pairing has a separate write layer under `~/.local/state/amaterasu/linux-seats`. This separates desktop sessions under one account. Only run trusted applications. Steam uses a private profile, and game writes and saves can differ from the console.
 * Capture and input are registered together. Reopening capture uses the same private display. The display service assigns a dedicated DRM card and the capture broker verifies the lease. A worker cannot select a console connector.
 * Linux x86-64 builds expose the SDK module `host.session.seats` with contract `linux-seat-worker/1`. The release builder wraps the worker executable in a `LINUX-SEAT-1` line followed by the ELF bytes. Each new desktop selects a signed worker or uses the bundled worker if none was selected. An invalid selected worker fails that launch. An existing desktop keeps its original worker. The host adapter, display helper and capture service are separate installation components.
+
+## Steam connectivity
+
+In Amaterasu’s **Multiuser** plugin settings, **Automatic** (default) requests online mode for the first isolated desktop when no other online Steam client is detected on this Linux host. A live console client counts unless its current login log confirms offline mode. Unrecognized clients or uncertain state count as busy. An online reservation lasts until the desktop exits, including reconnects and the grace period. This prevents two simultaneous isolated launches from both going online. It cannot prevent someone opening Steam manually later or detect logins on other machines.
+
+**Always offline** keeps Steam and its games on loopback only. Neither choice changes the console profile or switches a running desktop. End the isolated desktop and start a new one to apply changes. Steam still needs a remembered login and may require interactive sign-in. Qualification checks always stay offline.
 
 ## Setup and checks
 

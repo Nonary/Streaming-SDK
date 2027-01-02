@@ -42,6 +42,24 @@ pub struct Registration {
 
 /// A qualification run may supply its own disposable state directory.
 pub fn configure(value: &OsStr, exe: PathBuf, state: Option<PathBuf>) -> io::Result<Registration> {
+    registration(value, exe, state, None)
+}
+
+pub fn configure_with_settings(
+    reader: streaming_host_sdk::settings::Reader,
+    value: &OsStr,
+    exe: PathBuf,
+    state: Option<PathBuf>,
+) -> io::Result<Registration> {
+    registration(value, exe, state, Some(reader))
+}
+
+fn registration(
+    value: &OsStr,
+    exe: PathBuf,
+    state: Option<PathBuf>,
+    reader: Option<streaming_host_sdk::settings::Reader>,
+) -> io::Result<Registration> {
     if value != "1" || !AVAILABLE {
         let reason =
             "Linux multiseat requires VIBESHINE_MULTIUSER=1 and the private display backend";
@@ -53,7 +71,7 @@ pub fn configure(value: &OsStr, exe: PathBuf, state: Option<PathBuf>) -> io::Res
         status: managed_status(),
         device_status: |_| "session-worker",
         target: TARGET,
-        factory: factory_at(exe, state),
+        factory: factory_at(exe, state, reader),
     })
 }
 

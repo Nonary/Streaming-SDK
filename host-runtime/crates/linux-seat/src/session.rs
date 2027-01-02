@@ -228,14 +228,14 @@ fn audio() -> io::Result<()> {
     )
 }
 
-fn offline(root: &Path) -> io::Result<()> {
+fn prepare_steam(root: &Path, online: bool) -> io::Result<()> {
     let path = root.join("config/loginusers.vdf");
     let mut text = String::new();
     fs::File::open(&path)?
         .take(256 * 1024 + 1)
         .read_to_string(&mut text)?;
-    let data = preferences::offline(&text)
-        .filter(|s| text.len() <= 256 * 1024 && preferences::selected(s))
+    let data = preferences::view(&text, online)
+        .filter(|s| text.len() <= 256 * 1024 && preferences::selected(s, online))
         .ok_or(io::Error::other(
             "A remembered native Steam profile is required",
         ))?;
@@ -249,7 +249,11 @@ fn offline(root: &Path) -> io::Result<()> {
     for name in ["steam", "root"] {
         symlink(root, profile.join(name))?;
     }
-    fs::File::create_new("/tmp/seat/offline")?;
+    fs::File::create_new(if online {
+        "/tmp/seat/online"
+    } else {
+        "/tmp/seat/offline"
+    })?;
     Ok(())
 }
 
@@ -277,7 +281,7 @@ pub fn initialize(mut pipe: UnixStream, mode: &str) -> io::Result<Option<(UnixSt
             root.join("config/loginusers.vdf"),
             "\"users\"\n{\n\"1\"\n{\n\"AccountName\" \"fixture\"\n}\n}\n",
         )?;
-        offline(&root)?;
+        prepare_steam(&root, false)?;
         fs::write(
             "/tmp/steam-native",
             r#"#!/bin/sh
@@ -504,7 +508,7 @@ xprop -root >/dev/null
         if &request[4..] != b"check" || !matches!(request[..4], [5 | 9, 0, 0, 0]) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        start_steam(&root)?;
+        start_steam(&root, false)?;
         if request[0] == 9 {
             let mut bytes = [0; 4];
             pipe.read_exact(&mut bytes)?;
@@ -513,14 +517,15 @@ xprop -root >/dev/null
         pipe.write_all(b"\x05\0\0\0ready")?;
         return Ok(None);
     }
-    if root.is_dir() && start_steam(&root).is_err() {
-        warn("Offline Steam startup was not confirmed. Standalone applications remain available");
+    let online = mode == "serve" && env::var("SEAT_STEAM_ONLINE").as_deref() == Ok("1");
+    if root.is_dir() && start_steam(&root, online).is_err() {
+        warn("Private Steam startup was not confirmed. Standalone applications remain available");
     }
     Ok(Some((pipe, compositor)))
 }
 
-fn start_steam(root: &Path) -> io::Result<()> {
-    offline(root)?;
+fn start_steam(root: &Path, online: bool) -> io::Result<()> {
+    prepare_steam(root, online)?;
     let log = root.join("logs/steamui_login.txt");
     // Replace the inherited log in the overlay. A successful login from the
     // console must never count as evidence for this worker.
@@ -540,17 +545,43 @@ fn start_steam(root: &Path) -> io::Result<()> {
         if fs::File::open(&log)
             .and_then(|f| f.take(512 * 1024).read_to_string(&mut data))
             .is_ok()
-            && offline_login(&data)
+            && if online {
+                online_login(&data)
+            } else {
+                offline_login(&data)
+            }
         {
             fs::File::create_new("/tmp/seat/ready")?;
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(120));
     }
-    Err(io::Error::other("Steam did not confirm an offline login"))
+    Err(io::Error::other(
+        "Steam did not confirm the requested login mode",
+    ))
 }
 
-fn offline_login(events: &str) -> bool {
+fn online_login(events: &str) -> bool {
+    let mut connecting = false;
+    let mut ready = false;
+    for line in events.lines() {
+        if line.contains("Client version:") || line.ends_with("Start offline - 1") {
+            connecting = false;
+            ready = false;
+        } else if line.contains("SetLoginState:") {
+            if line.contains("WaitingForNetwork") {
+                connecting = false;
+            }
+            if line.ends_with("SetLoginState: WaitingForServerResponse - OK") {
+                connecting = true;
+            }
+            ready = connecting && line.ends_with("SetLoginState: Success - OK");
+        }
+    }
+    ready
+}
+
+pub(super) fn offline_login(events: &str) -> bool {
     let mut offline = false;
     let mut ready = false;
     for line in events.lines() {
@@ -572,6 +603,18 @@ fn offline_login(events: &str) -> bool {
         }
     }
     ready
+}
+
+#[test]
+fn online_requires_a_successful_server_login() {
+    let ok = "SetLoginState: WaitingForServerResponse - OK\nStart offline - 0\nSetLoginState: Success - OK";
+    assert!(online_login(ok));
+    assert!(!offline_login(ok));
+    assert!(!online_login("SetLoginState: Success - OK"));
+    assert!(!online_login(&format!(
+        "{ok}\nStart offline - 1\nSetLoginState: Success - OK"
+    )));
+    assert!(!online_login(&format!("{ok}\nClient version: 2")));
 }
 
 #[test]
@@ -650,7 +693,7 @@ fn game_image(pid: &Path, dir: &Path) -> bool {
         })
 }
 
-/// Ask only the worker's offline Steam to flush its profile. The private
+/// Ask only the worker's private Steam to flush its profile. The private
 /// pipe mount and network namespace are still available at this point.
 pub fn shutdown() {
     if !Path::new("/tmp/seat/ready").exists() {

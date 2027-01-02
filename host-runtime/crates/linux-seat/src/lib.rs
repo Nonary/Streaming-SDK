@@ -18,6 +18,9 @@ use streaming_host_sdk::{
     session::{ClientFeature, DesktopWorkerFactory, ExclusiveLaunch},
 };
 
+mod connectivity;
+pub use connectivity::fields;
+pub use registration::configure_with_settings;
 mod image;
 #[cfg(seat_native)]
 mod native;
@@ -45,14 +48,22 @@ fn warn(reason: &str) {
         "This private operation stops. The console remains unchanged.",
     );
 }
-fn factory_at(exe: PathBuf, state: Option<PathBuf>) -> DesktopWorkerFactory {
+fn factory_at(
+    exe: PathBuf,
+    state: Option<PathBuf>,
+    reader: Option<streaming_host_sdk::settings::Reader>,
+) -> DesktopWorkerFactory {
     Box::new(move |id, mode, _settings| {
-        let home = env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
+        let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
         let root = state
             .clone()
-            .unwrap_or_else(|| PathBuf::from(home).join(".local/state/amaterasu/linux-seats"));
+            .unwrap_or_else(|| home.join(".local/state/amaterasu/linux-seats"));
         let profile = profile::Profile::claim(&root, id)
             .inspect_err(|_| warn("The private profile is busy or its storage is unavailable"))?;
+        let online = reader
+            .as_ref()
+            .filter(|r| connectivity::automatic(r))
+            .and_then(|_| connectivity::reserve(&root, &home));
         let mask = mode.playstation_mask;
         let mut child = start(
             mode.width,
@@ -61,7 +72,7 @@ fn factory_at(exe: PathBuf, state: Option<PathBuf>) -> DesktopWorkerFactory {
             mode.hdr,
             "serve",
             &exe,
-            Some((profile, mask)),
+            Some((profile, mask, online)),
         )
         .inspect_err(|_| warn("The private worker could not be created"))?;
         // The worker cannot launch a game until its first exchange.
@@ -136,9 +147,10 @@ fn start(
     hdr: bool,
     mode: &str,
     exe: &Path,
-    profile: Option<(profile::Profile, u16)>,
+    profile: Option<(profile::Profile, u16, Option<fs::File>)>,
 ) -> io::Result<Worker> {
-    let (profile, mask) = profile.map_or((None, 0), |(p, m)| (Some(p), m));
+    let (profile, mask, online) =
+        profile.map_or((None, 0, None), |(p, m, lease)| (Some(p), m, lease));
     let check = mode == "check";
     let uid = rustix::process::getuid().as_raw();
     let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
@@ -263,6 +275,15 @@ fn start(
             Ok(())
         };
         overlay(&mut cmd, &steam)?;
+        if online.is_some() && mode == "serve" {
+            cmd.env("SEAT_STEAM_ONLINE", "1");
+            // /run is private; retain DNS on systemd-resolved hosts.
+            if let Ok(target) = Path::new("/etc/resolv.conf").canonicalize()
+                && target.starts_with("/run")
+            {
+                cmd.arg("--ro-bind").arg(&target).arg(&target);
+            }
+        }
         let libraries = match env::var_os("AMATERASU_SEAT_LIBRARIES") {
             Some(paths) => env::split_paths(&paths)
                 .filter(|dir| !dir.as_os_str().is_empty())
@@ -377,6 +398,7 @@ fn start(
         socket,
         child,
         _profile: profile,
+        _online: online,
         _output: Some(output),
         _pads: pads,
     })
@@ -388,6 +410,7 @@ struct Worker {
     _pads: Option<pads::Mount>,
     _output: Option<output::Output>,
     _profile: Option<profile::Profile>,
+    _online: Option<fs::File>,
 }
 const LIMIT: usize = 1024 * 1024;
 impl Worker {
@@ -499,10 +522,11 @@ fn channel() -> io::Result<UnixStream> {
 }
 
 // This executable is mounted over the distribution's Steam launcher inside
-// the worker only. The native bootstrap and its games get loopback alone.
+// the worker only. Offline Steam and its games get loopback alone.
 fn steam(args: &[String]) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
-    if !Path::new("/tmp/seat/offline").is_file()
+    let online = Path::new("/tmp/seat/online").is_file();
+    if online == Path::new("/tmp/seat/offline").is_file()
         || (!args.is_empty() && !Path::new("/tmp/seat/ready").is_file())
         || args.iter().any(|a| {
             matches!(
@@ -514,9 +538,15 @@ fn steam(args: &[String]) -> io::Result<()> {
         warn("A private Steam profile is unavailable or incompatible options were requested");
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    Err(steam_command(online, args).exec())
+}
+
+fn steam_command(online: bool, args: &[String]) -> Command {
     let mut launcher = Command::new("/usr/bin/bwrap");
+    if !online {
+        launcher.arg("--unshare-net");
+    }
     launcher.args([
-        "--unshare-net",
         "--bind",
         "/",
         "/",
@@ -529,9 +559,24 @@ fn steam(args: &[String]) -> io::Result<()> {
         "/tmp/steam-native",
     ]);
     if !matches!(args, [arg] if arg=="-shutdown") {
-        launcher.args(["-offlinemode", "-nobootstrapupdate"]);
+        if !online {
+            launcher.arg("-offlinemode");
+        }
+        launcher.arg("-nobootstrapupdate");
     }
-    Err(launcher.args(args).exec())
+    launcher.args(args);
+    launcher
+}
+
+#[test]
+fn offline_only_restricts_network_and_forces_steam_mode() {
+    for online in [true, false] {
+        let command = steam_command(online, &["-applaunch".into(), "42".into()]);
+        let has = |flag: &str| command.get_args().any(|arg| arg == flag);
+        assert_eq!(has("--unshare-net"), !online);
+        assert_eq!(has("-offlinemode"), !online);
+        assert!(has("-applaunch"));
+    }
 }
 
 // Keep ordinary builds usable on distributions without the X11 headers.
@@ -599,8 +644,16 @@ mod tests {
         let id = "cccccccc-5555-4444-9999-000000000000";
         for _ in 0..2 {
             let profile = profile::Profile::claim(&root, id).unwrap();
-            let mut worker =
-                start(960, 540, 60, false, "steam-check", &exe, Some((profile, 0))).unwrap();
+            let mut worker = start(
+                960,
+                540,
+                60,
+                false,
+                "steam-check",
+                &exe,
+                Some((profile, 0, None)),
+            )
+            .unwrap();
             let mut reply = Vec::new();
             worker
                 .exchange(&message, Duration::from_secs(115), &mut reply)

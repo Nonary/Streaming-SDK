@@ -18,20 +18,23 @@ pub(super) fn configure(pairing: Pairing, _host: &NetworkHost) -> Result<(Pairin
 
     #[cfg(all(target_os = "linux", feature = "multiuser"))]
     {
-        let r = linux::configure(&_value, std::env::current_exe()?, None)?;
-        if r.feature.provider != linux::ID || r.status.provider != linux::ID {
-            return Err("Desktop declarations must belong to the linked provider".into());
-        }
-        let binding = r.feature.exclusive.ok_or("Missing desktop selector")?;
-        let schema = streaming_host_sdk::settings::Schema::from_fields(
-            "Multiuser",
-            linux::viewer::fields(),
-        )?;
+        let schema =
+            streaming_host_sdk::settings::Schema::from_fields("Multiuser", linux::fields())?;
         let settings = pairing.register_plugin_settings_with_peer_edits(
             linux::ID,
             schema,
             streaming_host_sdk::settings::PeerEdits::Deny,
         )?;
+        let r = linux::configure_with_settings(
+            settings.clone(),
+            &_value,
+            std::env::current_exe()?,
+            None,
+        )?;
+        if r.feature.provider != linux::ID || r.status.provider != linux::ID {
+            return Err("Desktop declarations must belong to the linked provider".into());
+        }
+        let binding = r.feature.exclusive.ok_or("Missing desktop selector")?;
         let pairing = pairing
             .with_client_feature(r.feature)?
             .with_device_status(r.status, r.device_status)?
