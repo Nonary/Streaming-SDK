@@ -207,7 +207,10 @@ mod linux {
         resume.send(())?;
         let installed = settled(&queue)?;
         assert_eq!(installed.installed.as_deref(), Some("2.0.0"));
-        assert!(installed.restart_required);
+        // A capture-only observer is scoped to its capture. Opening a new
+        // capture must see v2 without restarting the host or the manager.
+        assert!(!installed.restart_required);
+        capture(&mut open(&settings), 19, "v2 connector 3 frame 19")?;
         capture(&mut observers, 19, "v1 connector 3 frame 19")?;
         drop(queue);
         drop(observers);
